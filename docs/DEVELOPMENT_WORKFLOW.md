@@ -1,0 +1,174 @@
+# Dispatch Systems — Standard Development Workflow
+
+This document defines the **process** every feature goes through. It does not restate
+the engineering rules — those live in [`CLAUDE.md`](../CLAUDE.md) and are the source of
+truth this workflow exists to enforce. Read CLAUDE.md first; this file tells you the
+order of operations, not the rules themselves.
+
+Applies to every feature, regardless of size, unless noted otherwise.
+
+---
+
+## The 12-step workflow
+
+| # | Step | Mandatory? |
+|---|---|---|
+| 1 | Feature idea / request | Mandatory |
+| 2 | Spec creation | Mandatory |
+| 3 | MVP scope review | Mandatory |
+| 4 | Engineering review | Mandatory for anything touching architecture/scheduling; optional for trivial changes |
+| 5 | Identify relevant Dispatch checks | Mandatory |
+| 6 | **Human approval gate** | Mandatory, for every feature, including small changes (see note below) |
+| 7 | Implementation | Mandatory |
+| 8 | Tests | Mandatory for scheduling/constraint logic; otherwise standard |
+| 9 | Code review | Mandatory |
+| 10 | Fix/review loop | Conditional — runs only if step 8/9 or any Dispatch check returns FAIL or NEEDS HUMAN DECISION |
+| 11 | Final verification | Mandatory |
+| 12 | Small commit | Mandatory |
+
+**Step 6 note:** the human approval gate stays mandatory for every feature — including
+small ones — for now. This is a deliberate, temporary blanket policy while the project's
+architecture is still settling; it may be relaxed later once that stabilizes.
+
+---
+
+## gstack command per stage
+
+| # | Step | gstack command |
+|---|---|---|
+| 1 | Idea/request | None. `/office-hours` only if the idea itself is genuinely unvalidated — rare, since CLAUDE.md already defines the product. |
+| 2 | Spec creation | `/spec` |
+| 3 | MVP scope review | None (do **not** use `/plan-ceo-review` — it pushes scope expansion, which conflicts with MVP-only) |
+| 4 | Engineering review | `/plan-eng-review` |
+| 5 | Identify relevant checks | None — see selection table below |
+| 6 | Human approval gate | None |
+| 7 | Implementation | None (plain coding) |
+| 8 | Tests | None yet — no test runner is configured in this repo; see "Future deterministic gates" below |
+| 9 | Code review | `/review` |
+| 10 | Fix/review loop | `/review` again after fixes; `/investigate` if a test reveals an actual bug, not just a missing test |
+| 11 | Final verification | `/review` if not already clean; `/qa-only` only if the feature has a UI surface; `/health` optionally for a broader quality snapshot |
+| 12 | Small commit | Plain `git commit`, focused diff. `/ship`'s CHANGELOG/VERSION conventions are a separate, later decision — not part of this per-feature workflow yet |
+
+---
+
+## Step 5 — Dispatch-specific check selection
+
+Do not run all seven Dispatch skills on every feature. Select only what the feature
+actually touches:
+
+| If the feature touches... | Apply |
+|---|---|
+| Anything at all (every feature) | `dispatch-mvp-scope-check` |
+| A new or changed hard constraint (capacity, qualification, pickup window, availability, overlap, ride time) | `dispatch-constraint-audit` + `dispatch-scheduling-test-gate` |
+| Scheduling/optimization/constraint-evaluation code, or any new LLM integration | `dispatch-llm-boundary-check` |
+| A write to trip/vehicle/driver/assignment/schedule state, an external side effect (notification, dispatch call), a new cron/webhook/background job, or an AI-generated recommendation shown to a user | `dispatch-autonomy-guard` |
+| New domain logic, a new API endpoint, or data crossing a module boundary | `dispatch-typed-model-check` |
+| Mock/sample/seed data, or a stub/partial implementation | `dispatch-no-fake-functionality-check` |
+
+Example: a UI copy tweak triggers only `dispatch-mvp-scope-check`. A new hard constraint
+triggers five of the seven.
+
+---
+
+## Stop conditions — where Claude must pause and ask
+
+1. **Step 6, always, no exceptions.** Before any implementation begins, present the
+   spec, the MVP scope verdict, the engineering review summary, and the selected
+   Dispatch checks — then wait for explicit approval. This applies to every feature,
+   including small ones, for now.
+2. **Any `NEEDS HUMAN DECISION` verdict, at any stage.** Never guessed — stop with the
+   specific question.
+3. **Any finding that a path would execute a consequential operational action
+   automatically**, or that an AI recommendation would auto-apply
+   (`dispatch-autonomy-guard`). This requires a human decision on where the approval
+   gate goes; it can't be resolved by continuing.
+4. **Scope changes mid-flight.** If engineering review or implementation reveals the
+   feature actually affects architecture, scheduling logic, operational side effects, or
+   product scope beyond what was approved at step 6, stop and re-confirm rather than
+   silently expanding the approved work.
+5. **Before step 12, if any applicable check is still FAIL** (not just an
+   already-answered NEEDS HUMAN DECISION). Do not commit a failing check — loop back to
+   step 10 instead.
+
+---
+
+## Definition of "done"
+
+A feature is done when:
+
+- The spec's scope matches what was implemented — no silent scope drift.
+- `dispatch-mvp-scope-check` and every Dispatch check selected in step 5 report PASS, or
+  any NEEDS HUMAN DECISION items have an explicit recorded answer from you.
+- Every hard constraint touched has a valid-case and invalid-case test
+  (`dispatch-scheduling-test-gate`), and any bug fix has a regression test.
+- `/review` is clean.
+- No path introduced autonomous execution of a consequential operational action
+  (`dispatch-autonomy-guard` PASS).
+- **Once automated test, typecheck, lint, and formatting commands exist in this repo,
+  all of them pass.** Until that tooling exists, this bullet does not apply — do not
+  invent commands to satisfy it.
+- The change is committed as one or a small number of clearly bisected, logical commits.
+
+---
+
+## Passive safety layer
+
+The `destructive-command-guard` hook (`.claude/hooks/destructive-command-guard.py`,
+wired via `.claude/settings.json`) runs automatically on every Bash command throughout
+this entire workflow. It is **not a workflow step** — it's a passive backstop that
+blocks or asks on destructive commands (broad `rm -rf`, force-push to main/master,
+`git reset --hard`, `--no-verify`, destructive SQL) regardless of which step you're on.
+Nothing in this document needs to invoke it; it's already always running.
+
+---
+
+## Future deterministic gates
+
+Steps 8 and 11 currently have no automated test/typecheck/lint/format command to run,
+because none exists in this repo yet. Once those tools are actually chosen and
+configured, corresponding gates (and possibly hooks) will be added to enforce them
+deterministically — see the "Definition of done" bullet above. Do not invent or assume
+a test/typecheck/lint/format command before that tooling exists.
+
+---
+
+## Example: "add a vehicle capacity constraint"
+
+1. **Idea:** "Prevent assigning more passengers/wheelchair users to a vehicle than it
+   can hold."
+2. **Spec (`/spec`):** defines the constraint's inputs (vehicle capacity by type,
+   current assignment load), its failure shape, and confirms it belongs in the
+   scheduling module — not the UI layer, not an LLM prompt.
+3. **MVP scope review (`dispatch-mvp-scope-check`):** PASS — a capacity constraint is
+   core to Product scope, not speculative.
+4. **Engineering review (`/plan-eng-review`):** confirms where the constraint lives, how
+   `VehicleCapacity`/`Assignment` relate, edge cases (mixed wheelchair + ambulatory
+   passengers), and sketches the test plan.
+5. **Relevant Dispatch checks:** `dispatch-constraint-audit`,
+   `dispatch-scheduling-test-gate`, `dispatch-llm-boundary-check` (confirm no LLM in the
+   decision path), `dispatch-typed-model-check` (confirm `Vehicle`/`Assignment`/
+   `ConstraintViolation` stay typed). `dispatch-autonomy-guard` is flagged too: if this
+   constraint would automatically cancel an *already-scheduled* trip when capacity rules
+   change, that's an operational action needing an approval gate — a specific question
+   for step 6.
+6. **Stop.** Present the spec, scope verdict, eng review notes, and selected checks —
+   including the open question about auto-flag-for-review vs. auto-cancel on an existing
+   assignment — and wait for approval.
+7. **Implementation:** the constraint function is written in the scheduling module,
+   using typed models, returning a structured `ConstraintViolation` naming the specific
+   vehicle/assignment that failed. No LLM call anywhere in the path.
+8. **Tests:** valid case (assignment within capacity passes), invalid case (assignment
+   exceeding capacity fails with the correct reason), plus a regression test if this
+   stems from a reported overbooking incident.
+9. **Code review (`/review`):** runs on the diff.
+10. **Fix loop:** if `dispatch-constraint-audit` flags a too-generic failure reason, or
+    `/review` flags dead code, fix and re-run.
+11. **Final verification:** re-run `dispatch-constraint-audit`,
+    `dispatch-scheduling-test-gate`, `dispatch-llm-boundary-check`,
+    `dispatch-typed-model-check` — all PASS.
+12. **Small commit:** one commit for the constraint + its tests, separate from any
+    unrelated cleanup.
+
+**Done** when: the constraint is implemented and explainable, valid/invalid tests exist,
+all four selected Dispatch checks PASS, `/review` is clean, and the commit is scoped to
+just this constraint.

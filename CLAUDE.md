@@ -1,4 +1,19 @@
 ```
+## Repository Context
+
+Read these documents in order before making architectural or implementation decisions:
+
+1. `CLAUDE.md` — Engineering principles and non-negotiable project rules.
+2. `docs/PRODUCT.md` — Product vision, MVP scope, and customer definition.
+3. `docs/ARCHITECTURE.md` — Current technical architecture and architectural decisions.
+4. `docs/DEVELOPMENT_WORKFLOW.md` — Standard engineering workflow for implementing features.
+
+If there is a conflict between documents, precedence is:
+
+CLAUDE.md
+→ PRODUCT.md
+→ ARCHITECTURE.md
+→ DEVELOPMENT_WORKFLOW.md
 # Dispatch Systems — Claude Code Instructions
 
 This file is the source of truth for how this repository should be built.
@@ -143,4 +158,13 @@ choose the simple implementation.
 
 Dispatch Systems handles operational decisions. Correctness, traceability, and explainability are more important than cleverness.
 ```
+
+  
+
+
+  
+
+
+  
+
 
