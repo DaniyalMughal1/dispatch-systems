@@ -573,8 +573,7 @@ def evaluate_pairing_sequence(
 
     violations: list[ConstraintViolation] = []
 
-    for scheduled in sequence:
-        trip, assignment = scheduled.trip, scheduled.assignment
+    for trip, assignment in sequence:
         for violation in (
             check_hc1_seat_capacity(trip, vehicle),
             check_hc2_wheelchair_capacity(trip, vehicle),

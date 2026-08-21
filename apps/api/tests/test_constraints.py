@@ -924,6 +924,9 @@ def test_evaluate_pairing_sequence_returns_error_on_decreasing_pickup_times() ->
 def test_evaluate_pairing_sequence_allows_equal_pickup_times() -> None:
     # Equal pickup times pass the ordering precondition — HC9 (not the order
     # check) is what determines whether the resulting sequence is feasible.
+    # This fixture is deliberately not otherwise HC12-consistent (dropoff
+    # times are left at their unadjusted default) — only the ordering
+    # precondition itself is under test here.
     provider = FakeTravelTimeProvider()
     trip1 = _valid_trip()
     assignment1 = replace(_valid_assignment(trip1), scheduled_pickup_time=_aware(8, 0))
@@ -955,9 +958,14 @@ def test_evaluate_pairing_sequence_hc8_only_checked_against_first_entry() -> Non
         _valid_assignment(trip1), scheduled_pickup_time=pickup1, scheduled_dropoff_time=dropoff1
     )
 
-    trip2 = replace(_valid_trip(), trip_id=TripId("trip-2"), pickup_window=_window(9, 10))
+    # trip2's pickup is ALSO 08:00 (same pairing.start_location and
+    # pickup_location, so the same travel math applies) — if HC8 were
+    # (incorrectly) checked against every entry instead of only the first,
+    # this entry would produce a violation too. Proves the "only first
+    # entry" scoping, not just that HC8 fires at all.
+    trip2 = replace(_valid_trip(), trip_id=TripId("trip-2"), pickup_window=_window(8, 9))
     est2 = provider.get_travel_estimate(trip2.pickup_location, trip2.dropoff_location)
-    pickup2 = _aware(9, 30)  # comfortably satisfies HC8 if it were wrongly checked here instead
+    pickup2 = _aware(8, 0)
     dropoff2 = datetime.fromtimestamp(pickup2.timestamp() + est2.duration_seconds, tz=UTC)
     assignment2 = replace(
         _valid_assignment(trip2), scheduled_pickup_time=pickup2, scheduled_dropoff_time=dropoff2
@@ -981,10 +989,15 @@ def test_evaluate_pairing_sequence_hc10_only_checked_against_last_entry() -> Non
     driver = replace(_valid_driver(), shift=_window(6, 9))
     vehicle = replace(_valid_vehicle(), availability_window=_window(6, 9))
 
+    # trip1's dropoff is ALSO 08:59 (same pairing.end_location and
+    # dropoff_location, so the same travel math applies) — if HC10 were
+    # (incorrectly) checked against every entry instead of only the last,
+    # this entry would produce a violation too. Proves the "only last
+    # entry" scoping, not just that HC10 fires at all.
     trip1 = _valid_trip()
     est1 = provider.get_travel_estimate(trip1.pickup_location, trip1.dropoff_location)
-    pickup1 = _aware(6, 30)  # early; well clear of the 09:00 window close
-    dropoff1 = datetime.fromtimestamp(pickup1.timestamp() + est1.duration_seconds, tz=UTC)
+    dropoff1 = _aware(8, 59)
+    pickup1 = datetime.fromtimestamp(dropoff1.timestamp() - est1.duration_seconds, tz=UTC)
     assignment1 = replace(
         _valid_assignment(trip1), scheduled_pickup_time=pickup1, scheduled_dropoff_time=dropoff1
     )
