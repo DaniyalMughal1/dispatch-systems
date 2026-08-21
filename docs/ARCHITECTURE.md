@@ -16,9 +16,12 @@ The domain model (`dispatch_api/models.py`) and input validation (`dispatch_api/
 IV1-IV9) are implemented. The hard-constraint layer is fully implemented
 (`dispatch_api/travel.py`'s `TravelTimeProvider`, `dispatch_api/constraints.py`'s
 13 `check_hc<N>_...`/`check_trip_max_ride_time_feasibility` functions with real logic,
-each backed by passing valid- and invalid-case tests). No CP-SAT model, solver
-variables, objective functions, or `dispatch_api.optimizer` package exist yet — the
-constraint layer has no caller until that package is built.
+each backed by passing valid- and invalid-case tests), plus a single-pairing sequence
+evaluator (`evaluate_pairing_sequence`) that composes HC1-HC12 for one driver-vehicle
+pairing's already-decided candidate sequence. No CP-SAT model, solver variables,
+objective functions, or `dispatch_api.optimizer` package exist yet — nothing decides
+which Trips get assigned to which pairing, and nothing assembles a `SchedulingResult`
+across multiple pairings.
 
 No database, API architecture, deployment provider, frontend stack,
 authentication approach, or integration architecture have been chosen yet.
@@ -63,6 +66,8 @@ These are established in `CLAUDE.md` and constrain any future architecture decis
 | 2026-08-21 | Phase 3C Slice 1 ships `travel.py`/`constraints.py` as interfaces only (`NotImplementedError` stub bodies); real HC1-HC13 logic is deferred to the next Phase 3C slice | Scopes the slice to interface design, reviewed and approved separately from implementation. Explicit, accepted consequence: `dispatch-scheduling-test-gate` reports FAIL for this slice (no constraint has a passing test yet) — confirmed twice, including after an outside-voice challenge that proposed implementing HC1-5 now. |
 | 2026-08-21 | Phase 3C Slice 2 implements real HC1-HC13 logic, adding a shared `_resolve_travel_estimate` helper (used by HC8, HC9, HC10, HC12, and the relocated HC13) that centralizes the `TravelTimeUnavailableError` -> `TRAVEL_ESTIMATE_UNAVAILABLE` translation | Closes out the Slice 1 interface layer with working logic and passing tests (`dispatch-scheduling-test-gate` now PASSes). The helper removes 5 near-identical try/except blocks that would otherwise duplicate the exception-translation logic — real, present duplication, not speculative. |
 | 2026-08-21 | `check_trip_max_ride_time_feasibility`'s precheck budget is `max_ride_minutes*60 - HC12_TOLERANCE_SECONDS`, not `max_ride_minutes*60` (Phase 3C Slice 2) | Refines the Slice 1 relocation decision above: HC12's ±60s tolerance means a Trip's actual, HC12-legal scheduled duration is not perfectly pinned to the nominal `travel_estimate + dwell_time` value — it can legally drift up to `HC12_TOLERANCE_SECONDS` later. Subtracting the tolerance from the precheck's budget guarantees no HC12-legal assignment can silently exceed `max_ride_minutes`, closing a gap an outside-voice review caught before implementation (see the Slice 1 row above: the "assignment-independent" framing there holds only at ε=0, not under HC12's actual ±60s tolerance). |
+| 2026-08-21 | Phase 3C Slice 3 adds `evaluate_pairing_sequence` to `constraints.py`, composing HC1-HC12 for one driver-vehicle pairing's ordered candidate sequence (`ScheduledTrip`, a `NamedTuple[Trip, Assignment]`); HC13 stays excluded (per-Trip precheck, not per-assignment) | Scoped narrowly to a single pairing, not multi-pairing `SchedulingResult` assembly or any candidate-generation/decision logic — those remain the not-yet-built optimizer's job. `ScheduledTrip` is a `NamedTuple` (not a bare tuple) for self-documenting field access at every call site and test. |
+| 2026-08-21 | `evaluate_pairing_sequence` requires `sequence` non-decreasing by `scheduled_pickup_time` (equal pickup times pass through; HC9 determines their feasibility) and returns a non-raising `SequenceOrderError` — not an exception — when violated | Mirrors `_resolve_travel_estimate`'s existing `TravelEstimate \| ConstraintViolation` union-return pattern, preserving this module's established convention that only `TravelTimeUnavailableError` (a genuine capability failure) raises — never a business-rule or input-shape mismatch. An outside-voice review caught that the originally planned `ValueError` would have broken this just-established uniformity across every HC-composing function in the module. |
 
 ## Rule
 
