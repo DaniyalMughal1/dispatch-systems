@@ -20,9 +20,10 @@ and contracts only, HC1-HC13 logic itself is not yet implemented (stub bodies ra
 `NotImplementedError`). No CP-SAT model, solver variables, objective functions, or
 `dispatch_api.optimizer` package exist yet.
 
-No database, deployment provider, frontend stack, authentication approach, or
-integration architecture have been chosen yet. Nothing below should be read as
-implying a choice beyond what's listed here has been made.
+No database, API architecture, deployment provider, frontend stack,
+authentication approach, or integration architecture have been chosen yet.
+Nothing below should be read as implying a choice beyond what's listed here
+has been made.
 
 ## Non-Negotiable Architectural Boundaries
 
@@ -52,7 +53,7 @@ These are established in `CLAUDE.md` and constrain any future architecture decis
 | 2026-08-18 | Google OR-Tools (CP-SAT) is the optimization library for the future scheduling module | Satisfies the non-negotiable boundary that scheduling/optimization logic must not depend on an LLM; installation and CP-SAT solve verified working on this stack. |
 | 2026-08-19 | `TripId`/`DriverId`/`VehicleId` use `typing.NewType`, not plain type aliases | Plain aliases are structurally interchangeable under mypy, defeating the exact bug class opaque identifiers exist to catch (crossed-id references between a `DriverId` and a `VehicleId`). |
 | 2026-08-19 | DateTime fields are timezone-aware `datetime.datetime`, UTC-normalized via a shared `_to_aware_utc` helper; `SchedulingRequest.operating_day_timezone` is validated at construction via `zoneinfo.ZoneInfo` | Naive datetimes are Python's most common date-handling footgun; enforcing awareness structurally at construction (not as a business rule) catches it immediately. UTC normalization avoids cross-timezone comparison bugs in later constraint-checking code. |
-| 2026-08-19 | `validate_scheduling_request(request) -> list[InputValidationError]` is pure and non-raising; dataclasses stay permissive at construction (only the datetime-awareness structural rule is enforced in `__post_init__`, never IV1-IV9's business rules) | Lets invalid-case test fixtures be constructed and passed into validation, matching CLAUDE.md §6's structured-reason requirement — a raised exception can't be inspected as data the way a returned violation list can. |
+| 2026-08-19 | `validate_scheduling_request(request) -> list[InputValidationError]` is pure and non-raising; dataclasses stay permissive at construction (only structural representation rules are enforced in `__post_init__` — datetime timezone-awareness/UTC normalization, and `SchedulingRequest.operating_day_timezone`'s IANA-zone validity — never IV1-IV9's business rules) | Lets invalid-case test fixtures be constructed and passed into validation, matching CLAUDE.md §6's structured-reason requirement — a raised exception can't be inspected as data the way a returned violation list can. |
 | 2026-08-19 | `VehicleType`/`DriverQualification` ship with minimal placeholder membership (`AMBULATORY`, `WHEELCHAIR`, `WHEELCHAIR_SERVICE`), documented in-code as temporary | The approved spec deferred real enum membership pending Phase 4's operator-approved fixtures ("do not invent values at implementation time") — placeholders unblock typing the rest of the domain model now without inventing a production taxonomy. |
 | 2026-08-19 | Frozen dataclasses with `set`/`list`/`dict` fields (`Trip`, `Driver`, `SchedulingRequest`, `SchedulingException`, `SchedulingResult`) get an explicit `__hash__` via a shared `_fields_hash` helper (frozenset/tuple conversion at hash time), rather than changing the fields' declared types | Preserves the existing public API and validation behavior untouched while making these types safely usable as dict keys / set members — required once the future optimizer needs to key solver bookkeeping by `Trip`/`Driver` objects. |
 | 2026-08-21 | `TravelTimeProvider.get_travel_estimate` raises `TravelTimeUnavailableError` (carrying origin/destination/reason) on failure, rather than returning `TravelEstimate \| None` | Keeps the failure-translation logic in one place per constraint (catch once, produce a `ConstraintType.TRAVEL_ESTIMATE_UNAVAILABLE` violation) instead of a None-check duplicated at every call site. Both a live routing API and a precomputed matrix have a coherent "could not produce an estimate" failure mode, so the raise-based contract holds regardless of which integration mechanism is chosen later. |

@@ -280,7 +280,7 @@ def test_hc8_invalid_required_departure_before_window_opens() -> None:
     trip = _valid_trip()
     driver = replace(_valid_driver(), shift=_window(8, 14))
     vehicle = replace(_valid_vehicle(), availability_window=_window(8, 18))
-    # pickup at 08:15 with any nonzero travel time from start_location requires
+    # pickup at 08:00 with any nonzero travel time from start_location requires
     # departure before 08:00, which is before the 08:00 window open.
     assignment = replace(_valid_assignment(trip), scheduled_pickup_time=_aware(8, 0))
     provider = FakeTravelTimeProvider()

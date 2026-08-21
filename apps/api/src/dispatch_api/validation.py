@@ -3,7 +3,8 @@
 Not scheduling constraints (HC1-HC13): these run once, before any scheduling
 logic, and reject a malformed SchedulingRequest outright rather than producing
 a per-Trip exception. Every violation is returned as structured data, never
-raised — see Architecture issue 2 (Phase 3B eng review) for why.
+raised — see docs/ARCHITECTURE.md's Architectural Decision Log, the entry on
+validate_scheduling_request's pure/non-raising API shape, for why.
 """
 
 from collections import Counter

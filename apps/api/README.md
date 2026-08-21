@@ -1,9 +1,15 @@
 # dispatch-api
 
-Python backend for Dispatch Systems. This package currently contains only
-project scaffolding (tooling, structure) — no domain logic yet. See
-`../../CLAUDE.md` and `../../docs/ARCHITECTURE.md` for the rules this backend
-must follow as it grows.
+Python backend for Dispatch Systems. This package provides the typed
+scheduling domain model (`dispatch_api/models.py`), input validation for
+`SchedulingRequest` (`dispatch_api/validation.py`, IV1-IV9 plus
+identifier-uniqueness checks), and the hard-constraint layer's interfaces
+(`dispatch_api/travel.py`'s `TravelTimeProvider`, `dispatch_api/constraints.py`'s
+HC1-HC13 function signatures). HC1-HC13 logic itself is not yet implemented
+(stub bodies raise `NotImplementedError`), and no CP-SAT solver, API,
+database, or frontend exist yet. See `../../CLAUDE.md` and
+`../../docs/ARCHITECTURE.md` for the rules this backend must follow as it
+grows.
 
 ## Setup
 

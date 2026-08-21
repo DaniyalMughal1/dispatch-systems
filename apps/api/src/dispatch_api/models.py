@@ -40,9 +40,10 @@ def _to_aware_utc(value: datetime, field_name: str) -> datetime:
     """Normalize a timezone-aware datetime to UTC.
 
     Raises ValueError for a naive datetime — this is a structural
-    representation rule (see Architecture issue 1 in the Phase 3B eng
-    review), not a business invariant, so it belongs at construction time
-    rather than in validate_scheduling_request().
+    representation rule (see docs/ARCHITECTURE.md's Architectural Decision
+    Log entry on DateTime fields / _to_aware_utc), not a business invariant,
+    so it belongs at construction time rather than in
+    validate_scheduling_request().
     """
     if value.tzinfo is None:
         raise ValueError(f"{field_name} must be timezone-aware (naive datetimes are not accepted)")
@@ -237,9 +238,9 @@ class ConstraintViolation:
     """Structured reason a Trip could not be assigned.
 
     RESOURCE_CONTENTION's extra structured-context fields (conflicting_trip_ids,
-    exhausted_pairings) are deliberately NOT included here — the spec marks
-    them provisional pending Phase 3C's solver choice, and they have zero
-    callers until then (see Architecture issue 3, Phase 3B eng review).
+    exhausted_pairings) are deliberately NOT included here — the approved V1
+    spec (GitHub issue #1) marks them provisional pending Phase 3C's solver
+    choice, and they have zero callers until then.
     """
 
     constraint_type: ConstraintType
