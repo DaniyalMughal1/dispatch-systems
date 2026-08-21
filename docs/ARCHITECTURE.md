@@ -3,8 +3,8 @@
 ## Status
 
 Backend foundation, typed domain models, input validation, and the hard-constraint
-interface layer exist. No constraint logic, optimizer, API, database, or frontend
-exist yet.
+layer (HC1-HC13, real logic) exist. No optimizer, API, database, or frontend exist
+yet.
 
 ## Current Architecture
 
@@ -13,12 +13,12 @@ exist yet.
 testing, and Google OR-Tools as the deterministic optimization library.
 
 The domain model (`dispatch_api/models.py`) and input validation (`dispatch_api/validation.py`,
-IV1-IV9) are implemented. The hard-constraint layer's interfaces are implemented
+IV1-IV9) are implemented. The hard-constraint layer is fully implemented
 (`dispatch_api/travel.py`'s `TravelTimeProvider`, `dispatch_api/constraints.py`'s
-13 `check_hc<N>_...`/`check_trip_max_ride_time_feasibility` functions) — signatures
-and contracts only, HC1-HC13 logic itself is not yet implemented (stub bodies raise
-`NotImplementedError`). No CP-SAT model, solver variables, objective functions, or
-`dispatch_api.optimizer` package exist yet.
+13 `check_hc<N>_...`/`check_trip_max_ride_time_feasibility` functions with real logic,
+each backed by passing valid- and invalid-case tests). No CP-SAT model, solver
+variables, objective functions, or `dispatch_api.optimizer` package exist yet — the
+constraint layer has no caller until that package is built.
 
 No database, API architecture, deployment provider, frontend stack,
 authentication approach, or integration architecture have been chosen yet.
@@ -61,6 +61,8 @@ These are established in `CLAUDE.md` and constrain any future architecture decis
 | 2026-08-21 | HC13 (`max_ride_minutes`) is evaluated as `check_trip_max_ride_time_feasibility`, a per-Trip feasibility pre-check, not a per-assignment hard constraint | HC12 already fixes ride duration to `travel_estimate + dwell_time` regardless of which candidate driver/vehicle/time is chosen, so HC13's result is assignment-independent in V1 — checking it once per Trip avoids re-deriving a fixed fact on every candidate. Documented caveat: a future routing model dependent on departure time, vehicle, pooling, or route sequence may require moving it back to per-assignment or sequence-level evaluation. |
 | 2026-08-21 | `dispatch_api/constraints.py`'s 13 check functions are grouped into 4 categories by data dependency (static: HC1-5; per-assignment: HC6/7/11/12; sequence-level: HC8/9/10; per-Trip feasibility: HC13) but share one uniform return contract, `ConstraintViolation \| None`, across all of them | The categorization reflects which spec fields each HC's formula actually references — not an invented structure. The uniform return type lets the future optimizer package compose all 13 checks the same way regardless of category. |
 | 2026-08-21 | Phase 3C Slice 1 ships `travel.py`/`constraints.py` as interfaces only (`NotImplementedError` stub bodies); real HC1-HC13 logic is deferred to the next Phase 3C slice | Scopes the slice to interface design, reviewed and approved separately from implementation. Explicit, accepted consequence: `dispatch-scheduling-test-gate` reports FAIL for this slice (no constraint has a passing test yet) — confirmed twice, including after an outside-voice challenge that proposed implementing HC1-5 now. |
+| 2026-08-21 | Phase 3C Slice 2 implements real HC1-HC13 logic, adding a shared `_resolve_travel_estimate` helper (used by HC8, HC9, HC10, HC12, and the relocated HC13) that centralizes the `TravelTimeUnavailableError` -> `TRAVEL_ESTIMATE_UNAVAILABLE` translation | Closes out the Slice 1 interface layer with working logic and passing tests (`dispatch-scheduling-test-gate` now PASSes). The helper removes 5 near-identical try/except blocks that would otherwise duplicate the exception-translation logic — real, present duplication, not speculative. |
+| 2026-08-21 | `check_trip_max_ride_time_feasibility`'s precheck budget is `max_ride_minutes*60 - HC12_TOLERANCE_SECONDS`, not `max_ride_minutes*60` (Phase 3C Slice 2) | Refines the Slice 1 relocation decision above: HC12's ±60s tolerance means a Trip's actual, HC12-legal scheduled duration is not perfectly pinned to the nominal `travel_estimate + dwell_time` value — it can legally drift up to `HC12_TOLERANCE_SECONDS` later. Subtracting the tolerance from the precheck's budget guarantees no HC12-legal assignment can silently exceed `max_ride_minutes`, closing a gap an outside-voice review caught before implementation (see the Slice 1 row above: the "assignment-independent" framing there holds only at ε=0, not under HC12's actual ±60s tolerance). |
 
 ## Rule
 
