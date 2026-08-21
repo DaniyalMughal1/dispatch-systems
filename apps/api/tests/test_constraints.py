@@ -235,6 +235,14 @@ def test_hc6_invalid_pickup_outside_window() -> None:
     assert violation.candidate_vehicle_id == assignment.vehicle_id
 
 
+def test_hc6_invalid_pickup_before_window() -> None:
+    trip = replace(_valid_trip(), pickup_window=_window(8, 9))
+    assignment = replace(_valid_assignment(trip), scheduled_pickup_time=_aware(7, 0))
+    violation = check_hc6_pickup_window(trip, assignment)
+    assert violation is not None
+    assert violation.constraint_type == ConstraintType.OUTSIDE_PICKUP_WINDOW
+
+
 # --- HC7: dropoff window ----------------------------------------------------
 
 
@@ -253,6 +261,14 @@ def test_hc7_invalid_dropoff_outside_window() -> None:
     assert violation.trip_id == trip.trip_id
     assert violation.candidate_driver_id == assignment.driver_id
     assert violation.candidate_vehicle_id == assignment.vehicle_id
+
+
+def test_hc7_invalid_dropoff_before_window() -> None:
+    trip = replace(_valid_trip(), dropoff_window=_window(8, 9))
+    assignment = replace(_valid_assignment(trip), scheduled_dropoff_time=_aware(7, 0))
+    violation = check_hc7_dropoff_window(trip, assignment)
+    assert violation is not None
+    assert violation.constraint_type == ConstraintType.OUTSIDE_DROPOFF_WINDOW
 
 
 # --- HC8: start-of-day reachability -----------------------------------------
@@ -450,6 +466,33 @@ def test_hc11_invalid_instant_outside_driver_shift() -> None:
     assignment = replace(_valid_assignment(trip), scheduled_dropoff_time=_aware(15, 0))
     driver = replace(_valid_driver(), shift=_window(6, 14))
     vehicle = _valid_vehicle()
+    violation = check_hc11_resource_usable_window(trip, assignment, driver, vehicle)
+    assert violation is not None
+    assert violation.constraint_type == ConstraintType.OUTSIDE_RESOURCE_WINDOW
+    assert violation.trip_id == trip.trip_id
+    assert violation.candidate_driver_id == driver.driver_id
+    assert violation.candidate_vehicle_id == vehicle.vehicle_id
+
+
+def test_hc11_invalid_pickup_instant_outside_driver_shift() -> None:
+    # Isolates the pickup-instant branch of the check (the test above only
+    # exercises the dropoff-instant branch).
+    trip = _valid_trip()
+    assignment = replace(_valid_assignment(trip), scheduled_pickup_time=_aware(5, 0))
+    driver = replace(_valid_driver(), shift=_window(6, 14))
+    vehicle = _valid_vehicle()
+    violation = check_hc11_resource_usable_window(trip, assignment, driver, vehicle)
+    assert violation is not None
+    assert violation.constraint_type == ConstraintType.OUTSIDE_RESOURCE_WINDOW
+
+
+def test_hc11_invalid_instant_outside_vehicle_availability() -> None:
+    # Isolates the vehicle.availability_window branch (the tests above only
+    # exercise driver.shift).
+    trip = _valid_trip()
+    assignment = _valid_assignment(trip)  # pickup 08:15, dropoff 08:30
+    driver = _valid_driver()  # shift 06:00-14:00 covers both instants
+    vehicle = replace(_valid_vehicle(), availability_window=_window(9, 18))
     violation = check_hc11_resource_usable_window(trip, assignment, driver, vehicle)
     assert violation is not None
     assert violation.constraint_type == ConstraintType.OUTSIDE_RESOURCE_WINDOW

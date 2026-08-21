@@ -495,8 +495,8 @@ def check_trip_max_ride_time_feasibility(
         constraint_type=ConstraintType.MAX_RIDE_TIME_EXCEEDED,
         trip_id=trip.trip_id,
         message=(
-            f"nominal ride duration ({nominal_duration_seconds}s) leaves less than "
-            f"HC12_TOLERANCE_SECONDS ({HC12_TOLERANCE_SECONDS}s) of headroom under "
-            f"max_ride_minutes ({trip.max_ride_minutes})"
+            f"nominal ride duration ({nominal_duration_seconds}s) exceeds the allowed budget "
+            f"of {max_duration_seconds}s (max_ride_minutes*60 = {trip.max_ride_minutes * 60}s "
+            f"minus HC12_TOLERANCE_SECONDS = {HC12_TOLERANCE_SECONDS}s)"
         ),
     )
