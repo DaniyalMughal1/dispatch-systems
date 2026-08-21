@@ -2,14 +2,24 @@
 
 ## Status
 
-In design. No implementation exists in this repository yet.
+Backend foundation, typed domain models, input validation, and the hard-constraint
+interface layer exist. No constraint logic, optimizer, API, database, or frontend
+exist yet.
 
 ## Current Architecture
 
-`apps/api` is a Python backend, scaffolded but not yet implemented (no domain models,
-endpoints, or scheduling logic exist). It uses `uv` for dependency/environment
-management, `ruff` for formatting and linting, `mypy` (strict) for type checking,
-`pytest` for testing, and Google OR-Tools as the deterministic optimization library.
+`apps/api` is a Python backend using `uv` for dependency/environment management,
+`ruff` for formatting and linting, `mypy` (strict) for type checking, `pytest` for
+testing, and Google OR-Tools as the deterministic optimization library.
+
+The domain model (`dispatch_api/models.py`) and input validation (`dispatch_api/validation.py`,
+IV1-IV9) are implemented. The hard-constraint layer's interfaces are implemented
+(`dispatch_api/travel.py`'s `TravelTimeProvider`, `dispatch_api/constraints.py`'s
+13 `check_hc<N>_...`/`check_trip_max_ride_time_feasibility` functions) — signatures
+and contracts only, HC1-HC13 logic itself is not yet implemented (stub bodies raise
+`NotImplementedError`). No CP-SAT model, solver variables, objective functions, or
+`dispatch_api.optimizer` package exist yet.
+
 No database, deployment provider, frontend stack, authentication approach, or
 integration architecture have been chosen yet. Nothing below should be read as
 implying a choice beyond what's listed here has been made.
@@ -45,6 +55,11 @@ These are established in `CLAUDE.md` and constrain any future architecture decis
 | 2026-08-19 | `validate_scheduling_request(request) -> list[InputValidationError]` is pure and non-raising; dataclasses stay permissive at construction (only the datetime-awareness structural rule is enforced in `__post_init__`, never IV1-IV9's business rules) | Lets invalid-case test fixtures be constructed and passed into validation, matching CLAUDE.md §6's structured-reason requirement — a raised exception can't be inspected as data the way a returned violation list can. |
 | 2026-08-19 | `VehicleType`/`DriverQualification` ship with minimal placeholder membership (`AMBULATORY`, `WHEELCHAIR`, `WHEELCHAIR_SERVICE`), documented in-code as temporary | The approved spec deferred real enum membership pending Phase 4's operator-approved fixtures ("do not invent values at implementation time") — placeholders unblock typing the rest of the domain model now without inventing a production taxonomy. |
 | 2026-08-19 | Frozen dataclasses with `set`/`list`/`dict` fields (`Trip`, `Driver`, `SchedulingRequest`, `SchedulingException`, `SchedulingResult`) get an explicit `__hash__` via a shared `_fields_hash` helper (frozenset/tuple conversion at hash time), rather than changing the fields' declared types | Preserves the existing public API and validation behavior untouched while making these types safely usable as dict keys / set members — required once the future optimizer needs to key solver bookkeeping by `Trip`/`Driver` objects. |
+| 2026-08-21 | `TravelTimeProvider.get_travel_estimate` raises `TravelTimeUnavailableError` (carrying origin/destination/reason) on failure, rather than returning `TravelEstimate \| None` | Keeps the failure-translation logic in one place per constraint (catch once, produce a `ConstraintType.TRAVEL_ESTIMATE_UNAVAILABLE` violation) instead of a None-check duplicated at every call site. Both a live routing API and a precomputed matrix have a coherent "could not produce an estimate" failure mode, so the raise-based contract holds regardless of which integration mechanism is chosen later. |
+| 2026-08-21 | HC12's rounding tolerance is a module constant, `HC12_TOLERANCE_SECONDS = 60` | Absorbs routing-estimate/arithmetic rounding without hiding real scheduling inconsistencies. A constant, not a runtime parameter — V1 has no per-operator config surface yet. |
+| 2026-08-21 | HC13 (`max_ride_minutes`) is evaluated as `check_trip_max_ride_time_feasibility`, a per-Trip feasibility pre-check, not a per-assignment hard constraint | HC12 already fixes ride duration to `travel_estimate + dwell_time` regardless of which candidate driver/vehicle/time is chosen, so HC13's result is assignment-independent in V1 — checking it once per Trip avoids re-deriving a fixed fact on every candidate. Documented caveat: a future routing model dependent on departure time, vehicle, pooling, or route sequence may require moving it back to per-assignment or sequence-level evaluation. |
+| 2026-08-21 | `dispatch_api/constraints.py`'s 13 check functions are grouped into 4 categories by data dependency (static: HC1-5; per-assignment: HC6/7/11/12; sequence-level: HC8/9/10; per-Trip feasibility: HC13) but share one uniform return contract, `ConstraintViolation \| None`, across all of them | The categorization reflects which spec fields each HC's formula actually references — not an invented structure. The uniform return type lets the future optimizer package compose all 13 checks the same way regardless of category. |
+| 2026-08-21 | Phase 3C Slice 1 ships `travel.py`/`constraints.py` as interfaces only (`NotImplementedError` stub bodies); real HC1-HC13 logic is deferred to the next Phase 3C slice | Scopes the slice to interface design, reviewed and approved separately from implementation. Explicit, accepted consequence: `dispatch-scheduling-test-gate` reports FAIL for this slice (no constraint has a passing test yet) — confirmed twice, including after an outside-voice challenge that proposed implementing HC1-5 now. |
 
 ## Rule
 
