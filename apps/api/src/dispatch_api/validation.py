@@ -36,6 +36,7 @@ def validate_scheduling_request(request: SchedulingRequest) -> list[InputValidat
     trip_ids = {trip.trip_id for trip in request.trips}
 
     errors: list[InputValidationError] = []
+    errors.extend(_validate_unique_ids(request))
     for trip in request.trips:
         errors.extend(_validate_trip(trip, trip_ids))
     for vehicle in request.vehicles:
@@ -84,16 +85,26 @@ def _validate_trip(trip: Trip, trip_ids: set[TripId]) -> list[InputValidationErr
                 )
             )
 
-    if trip.return_trip_id is not None and trip.return_trip_id not in trip_ids:
-        errors.append(
-            InputValidationError(
-                invariant="IV5",
-                message=(
-                    f"return_trip_id {trip.return_trip_id!r} does not reference an existing trip_id"
-                ),
-                trip_id=trip.trip_id,
+    if trip.return_trip_id is not None:
+        if trip.return_trip_id == trip.trip_id:
+            errors.append(
+                InputValidationError(
+                    invariant="IV5",
+                    message=f"return_trip_id cannot reference its own trip_id ({trip.trip_id!r})",
+                    trip_id=trip.trip_id,
+                )
             )
-        )
+        elif trip.return_trip_id not in trip_ids:
+            errors.append(
+                InputValidationError(
+                    invariant="IV5",
+                    message=(
+                        f"return_trip_id {trip.return_trip_id!r} does not reference "
+                        "an existing trip_id"
+                    ),
+                    trip_id=trip.trip_id,
+                )
+            )
 
     if trip.dwell_time_minutes is not None and trip.dwell_time_minutes < 0:
         errors.append(
@@ -161,6 +172,54 @@ def _validate_driver(driver: Driver) -> list[InputValidationError]:
     return [
         InputValidationError(invariant="IV4", message=time_window_error, driver_id=driver.driver_id)
     ]
+
+
+def _validate_unique_ids(request: SchedulingRequest) -> list[InputValidationError]:
+    """Not one of the approved spec's IV1-IV9 — a separate correctness check that
+    trip_id/driver_id/vehicle_id are each unique within the request, added because
+    a duplicated id would silently collapse in any id-keyed lookup downstream.
+    """
+    errors: list[InputValidationError] = []
+
+    trip_id_counts = Counter(trip.trip_id for trip in request.trips)
+    for trip_id, count in trip_id_counts.items():
+        if count > 1:
+            errors.append(
+                InputValidationError(
+                    invariant="ID_UNIQUENESS",
+                    message=f"trip_id {trip_id!r} appears {count} times; trip_id must be unique",
+                    trip_id=trip_id,
+                )
+            )
+
+    driver_id_counts = Counter(driver.driver_id for driver in request.drivers)
+    for driver_id, count in driver_id_counts.items():
+        if count > 1:
+            errors.append(
+                InputValidationError(
+                    invariant="ID_UNIQUENESS",
+                    message=(
+                        f"driver_id {driver_id!r} appears {count} times; driver_id must be unique"
+                    ),
+                    driver_id=driver_id,
+                )
+            )
+
+    vehicle_id_counts = Counter(vehicle.vehicle_id for vehicle in request.vehicles)
+    for vehicle_id, count in vehicle_id_counts.items():
+        if count > 1:
+            errors.append(
+                InputValidationError(
+                    invariant="ID_UNIQUENESS",
+                    message=(
+                        f"vehicle_id {vehicle_id!r} appears {count} times; "
+                        "vehicle_id must be unique"
+                    ),
+                    vehicle_id=vehicle_id,
+                )
+            )
+
+    return errors
 
 
 def _validate_pairings(request: SchedulingRequest) -> list[InputValidationError]:

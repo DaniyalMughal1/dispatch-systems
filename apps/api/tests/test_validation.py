@@ -202,6 +202,13 @@ def test_iv5_invalid_dangling_return_trip_id() -> None:
     assert any(e.invariant == "IV5" and e.trip_id == trip.trip_id for e in errors)
 
 
+def test_iv5_invalid_return_trip_id_references_itself() -> None:
+    trip = _valid_trip()
+    trip = replace(trip, return_trip_id=trip.trip_id)
+    errors = validate_scheduling_request(_valid_request(trips=[trip]))
+    assert any(e.invariant == "IV5" and e.trip_id == trip.trip_id for e in errors)
+
+
 # --- IV6: pairing driver_id/vehicle_id reference existing entities ----------
 
 
@@ -278,6 +285,39 @@ def test_iv9_invalid_negative_dwell_time() -> None:
     trip = replace(_valid_trip(), dwell_time_minutes=-1)
     errors = validate_scheduling_request(_valid_request(trips=[trip]))
     assert any(e.invariant == "IV9" and e.trip_id == trip.trip_id for e in errors)
+
+
+# --- ID_UNIQUENESS: trip_id/driver_id/vehicle_id must be unique ------------
+# Not part of the approved spec's IV1-IV9 — added as a standalone correctness
+# check because a duplicated id would silently collapse in any id-keyed lookup.
+
+
+def test_id_uniqueness_valid_all_ids_unique() -> None:
+    errors = validate_scheduling_request(_valid_request())
+    assert not any(e.invariant == "ID_UNIQUENESS" for e in errors)
+
+
+def test_id_uniqueness_invalid_duplicate_trip_id() -> None:
+    trip1 = _valid_trip()
+    trip2 = replace(_valid_trip(), pickup_window=_window(9, 10))
+    errors = validate_scheduling_request(_valid_request(trips=[trip1, trip2]))
+    assert any(e.invariant == "ID_UNIQUENESS" and e.trip_id == trip1.trip_id for e in errors)
+
+
+def test_id_uniqueness_invalid_duplicate_driver_id() -> None:
+    driver1 = _valid_driver()
+    driver2 = replace(_valid_driver(), shift=_window(10, 18))
+    errors = validate_scheduling_request(_valid_request(drivers=[driver1, driver2]))
+    assert any(e.invariant == "ID_UNIQUENESS" and e.driver_id == driver1.driver_id for e in errors)
+
+
+def test_id_uniqueness_invalid_duplicate_vehicle_id() -> None:
+    vehicle1 = _valid_vehicle()
+    vehicle2 = replace(_valid_vehicle(), seat_capacity=6)
+    errors = validate_scheduling_request(_valid_request(vehicles=[vehicle1, vehicle2]))
+    assert any(
+        e.invariant == "ID_UNIQUENESS" and e.vehicle_id == vehicle1.vehicle_id for e in errors
+    )
 
 
 # --- Multi-violation aggregation --------------------------------------------
