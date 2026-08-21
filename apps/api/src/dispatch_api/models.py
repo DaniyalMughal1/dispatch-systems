@@ -229,6 +229,7 @@ class ConstraintType(Enum):
     MAX_RIDE_TIME_EXCEEDED = "max_ride_time_exceeded"
     NO_STATICALLY_ELIGIBLE_PAIRING = "no_statically_eligible_pairing"
     RESOURCE_CONTENTION = "resource_contention"
+    TRAVEL_ESTIMATE_UNAVAILABLE = "travel_estimate_unavailable"
 
 
 @dataclass(frozen=True)
