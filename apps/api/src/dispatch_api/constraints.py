@@ -1,15 +1,9 @@
-"""Hard-constraint check interfaces (HC1-HC13) for the V1 scheduling problem.
+"""Hard-constraint checks (HC1-HC13) for the V1 scheduling problem.
 
-Transcribed from the approved spec (GitHub issue #1). This slice defines
-SIGNATURES ONLY — every check_hc... function below raises NotImplementedError.
-Real logic lands in the next Phase 3C slice (see docs/ARCHITECTURE.md's
-Phase 3C decision log entry for what was decided and why while designing
-this).
-
-Optimizer module boundary: this module is pure, OR-Tools-independent Python —
-it must never import ortools or reference solver-specific types. The future
-dispatch_api.optimizer package (not created yet) is the ONLY intended caller
-of these functions. It is responsible for:
+Transcribed from the approved spec (GitHub issue #1). Pure, OR-Tools-independent
+Python — this module must never import ortools or reference solver-specific
+types. The future dispatch_api.optimizer package (not created yet) is the ONLY
+intended caller of these functions. It is responsible for:
   - generating candidate Assignments to check
   - calling the relevant check_hc<N>_... functions per candidate
   - ordering pairing sequences and calling HC8/HC9/HC10 across consecutive
@@ -58,16 +52,24 @@ docs/ARCHITECTURE.md's Phase 3C decision log entry for the full rationale):
       per-assignment (Category B) or sequence-level (Category C) evaluation.
 """
 
+from datetime import timedelta
+
 from dispatch_api.models import (
     Assignment,
+    ConstraintType,
     ConstraintViolation,
     Driver,
+    DriverId,
     DriverVehiclePairing,
+    Location,
+    TravelEstimate,
     Trip,
+    TripId,
     Vehicle,
+    VehicleId,
     VehicleTypeCompatibility,
 )
-from dispatch_api.travel import TravelTimeProvider
+from dispatch_api.travel import TravelTimeProvider, TravelTimeUnavailableError
 
 HC12_TOLERANCE_SECONDS = 60
 """Rounding tolerance for HC12's travel-duration-consistency check.
@@ -79,17 +81,65 @@ decision log entry).
 """
 
 
+def _resolve_travel_estimate(
+    origin: Location,
+    destination: Location,
+    travel_time_provider: TravelTimeProvider,
+    *,
+    trip_id: TripId,
+    candidate_driver_id: DriverId | None,
+    candidate_vehicle_id: VehicleId | None,
+) -> TravelEstimate | ConstraintViolation:
+    """Resolve a travel estimate, translating a provider failure into a
+    structured ConstraintViolation instead of letting the exception escape.
+
+    Shared by every HC check that needs a travel estimate (HC8, HC9, HC10,
+    HC12, and the relocated HC13) so the TravelTimeUnavailableError ->
+    ConstraintViolation translation logic lives in exactly one place.
+    """
+    try:
+        return travel_time_provider.get_travel_estimate(origin, destination)
+    except TravelTimeUnavailableError as exc:
+        return ConstraintViolation(
+            constraint_type=ConstraintType.TRAVEL_ESTIMATE_UNAVAILABLE,
+            trip_id=trip_id,
+            message=f"No travel estimate for {origin!r} -> {destination!r}: {exc.reason}",
+            candidate_driver_id=candidate_driver_id,
+            candidate_vehicle_id=candidate_vehicle_id,
+        )
+
+
 # --- Category A: static (HC1-5) --------------------------------------------
 
 
 def check_hc1_seat_capacity(trip: Trip, vehicle: Vehicle) -> ConstraintViolation | None:
     """HC1: trip.passenger_count <= vehicle.seat_capacity."""
-    raise NotImplementedError("HC1 logic lands in the next Phase 3C slice")
+    if trip.passenger_count <= vehicle.seat_capacity:
+        return None
+    return ConstraintViolation(
+        constraint_type=ConstraintType.SEAT_CAPACITY_EXCEEDED,
+        trip_id=trip.trip_id,
+        message=(
+            f"trip.passenger_count ({trip.passenger_count}) exceeds "
+            f"vehicle.seat_capacity ({vehicle.seat_capacity})"
+        ),
+        candidate_vehicle_id=vehicle.vehicle_id,
+    )
 
 
 def check_hc2_wheelchair_capacity(trip: Trip, vehicle: Vehicle) -> ConstraintViolation | None:
     """HC2: trip.wheelchair_passenger_count <= vehicle.wheelchair_capacity."""
-    raise NotImplementedError("HC2 logic lands in the next Phase 3C slice")
+    if trip.wheelchair_passenger_count <= vehicle.wheelchair_capacity:
+        return None
+    return ConstraintViolation(
+        constraint_type=ConstraintType.WHEELCHAIR_CAPACITY_EXCEEDED,
+        trip_id=trip.trip_id,
+        message=(
+            f"trip.wheelchair_passenger_count ({trip.wheelchair_passenger_count}) exceeds "
+            f"vehicle.wheelchair_capacity ({vehicle.wheelchair_capacity})"
+        ),
+        candidate_vehicle_id=vehicle.vehicle_id,
+    )
 
 
 def check_hc3_vehicle_type_compatibility(
@@ -100,7 +150,17 @@ def check_hc3_vehicle_type_compatibility(
     A missing compatibility entry entirely is an IV8 input-validation
     failure, not an HC3 case — this function assumes IV8 already passed.
     """
-    raise NotImplementedError("HC3 logic lands in the next Phase 3C slice")
+    if trip.required_vehicle_type in compatibility[vehicle.vehicle_type]:
+        return None
+    return ConstraintViolation(
+        constraint_type=ConstraintType.VEHICLE_TYPE_INCOMPATIBLE,
+        trip_id=trip.trip_id,
+        message=(
+            f"trip.required_vehicle_type ({trip.required_vehicle_type.name}) is not "
+            f"compatible with vehicle.vehicle_type ({vehicle.vehicle_type.name})"
+        ),
+        candidate_vehicle_id=vehicle.vehicle_id,
+    )
 
 
 def check_hc4_driver_vehicle_eligibility(
@@ -111,12 +171,34 @@ def check_hc4_driver_vehicle_eligibility(
     trip is required for ConstraintViolation.trip_id context even though the
     comparison itself doesn't reference any Trip field.
     """
-    raise NotImplementedError("HC4 logic lands in the next Phase 3C slice")
+    if vehicle.vehicle_type in driver.qualified_vehicle_types:
+        return None
+    return ConstraintViolation(
+        constraint_type=ConstraintType.DRIVER_VEHICLE_QUALIFICATION_MISMATCH,
+        trip_id=trip.trip_id,
+        message=(
+            f"driver {driver.driver_id!r} is not qualified to operate "
+            f"vehicle.vehicle_type ({vehicle.vehicle_type.name})"
+        ),
+        candidate_driver_id=driver.driver_id,
+        candidate_vehicle_id=vehicle.vehicle_id,
+    )
 
 
 def check_hc5_driver_qualification(trip: Trip, driver: Driver) -> ConstraintViolation | None:
     """HC5: trip.required_driver_qualifications subset-of driver.qualifications."""
-    raise NotImplementedError("HC5 logic lands in the next Phase 3C slice")
+    missing = trip.required_driver_qualifications - driver.qualifications
+    if not missing:
+        return None
+    return ConstraintViolation(
+        constraint_type=ConstraintType.TRIP_DRIVER_QUALIFICATION_MISMATCH,
+        trip_id=trip.trip_id,
+        message=(
+            f"driver {driver.driver_id!r} is missing required qualifications: "
+            f"{sorted(q.name for q in missing)}"
+        ),
+        candidate_driver_id=driver.driver_id,
+    )
 
 
 # --- Category B: per-assignment (HC6, HC7, HC11, HC12) ---------------------
@@ -124,12 +206,38 @@ def check_hc5_driver_qualification(trip: Trip, driver: Driver) -> ConstraintViol
 
 def check_hc6_pickup_window(trip: Trip, assignment: Assignment) -> ConstraintViolation | None:
     """HC6: assignment.scheduled_pickup_time falls within trip.pickup_window."""
-    raise NotImplementedError("HC6 logic lands in the next Phase 3C slice")
+    window = trip.pickup_window
+    if window.start <= assignment.scheduled_pickup_time <= window.end:
+        return None
+    return ConstraintViolation(
+        constraint_type=ConstraintType.OUTSIDE_PICKUP_WINDOW,
+        trip_id=trip.trip_id,
+        message=(
+            f"scheduled_pickup_time ({assignment.scheduled_pickup_time.isoformat()}) falls "
+            f"outside trip.pickup_window ({window.start.isoformat()} - {window.end.isoformat()})"
+        ),
+        candidate_driver_id=assignment.driver_id,
+        candidate_vehicle_id=assignment.vehicle_id,
+    )
 
 
 def check_hc7_dropoff_window(trip: Trip, assignment: Assignment) -> ConstraintViolation | None:
     """HC7: if trip.dropoff_window is set, assignment.scheduled_dropoff_time falls within it."""
-    raise NotImplementedError("HC7 logic lands in the next Phase 3C slice")
+    if trip.dropoff_window is None:
+        return None
+    window = trip.dropoff_window
+    if window.start <= assignment.scheduled_dropoff_time <= window.end:
+        return None
+    return ConstraintViolation(
+        constraint_type=ConstraintType.OUTSIDE_DROPOFF_WINDOW,
+        trip_id=trip.trip_id,
+        message=(
+            f"scheduled_dropoff_time ({assignment.scheduled_dropoff_time.isoformat()}) falls "
+            f"outside trip.dropoff_window ({window.start.isoformat()} - {window.end.isoformat()})"
+        ),
+        candidate_driver_id=assignment.driver_id,
+        candidate_vehicle_id=assignment.vehicle_id,
+    )
 
 
 def check_hc11_resource_usable_window(
@@ -142,7 +250,20 @@ def check_hc11_resource_usable_window(
     and end-of-day travel *reachability* — this only checks the instants
     themselves are inside the usable window.
     """
-    raise NotImplementedError("HC11 logic lands in the next Phase 3C slice")
+    for instant in (assignment.scheduled_pickup_time, assignment.scheduled_dropoff_time):
+        for window in (driver.shift, vehicle.availability_window):
+            if not (window.start <= instant <= window.end):
+                return ConstraintViolation(
+                    constraint_type=ConstraintType.OUTSIDE_RESOURCE_WINDOW,
+                    trip_id=trip.trip_id,
+                    message=(
+                        f"instant ({instant.isoformat()}) falls outside usable window "
+                        f"({window.start.isoformat()} - {window.end.isoformat()})"
+                    ),
+                    candidate_driver_id=driver.driver_id,
+                    candidate_vehicle_id=vehicle.vehicle_id,
+                )
+    return None
 
 
 def check_hc12_travel_duration_consistency(
@@ -155,7 +276,35 @@ def check_hc12_travel_duration_consistency(
     Catches TravelTimeUnavailableError internally and translates it into a
     ConstraintType.TRAVEL_ESTIMATE_UNAVAILABLE violation.
     """
-    raise NotImplementedError("HC12 logic lands in the next Phase 3C slice")
+    estimate = _resolve_travel_estimate(
+        trip.pickup_location,
+        trip.dropoff_location,
+        travel_time_provider,
+        trip_id=trip.trip_id,
+        candidate_driver_id=assignment.driver_id,
+        candidate_vehicle_id=assignment.vehicle_id,
+    )
+    if isinstance(estimate, ConstraintViolation):
+        return estimate
+
+    dwell_seconds = (trip.dwell_time_minutes or 0) * 60
+    expected_dropoff = assignment.scheduled_pickup_time + timedelta(
+        seconds=dwell_seconds + estimate.duration_seconds
+    )
+    drift_seconds = abs((assignment.scheduled_dropoff_time - expected_dropoff).total_seconds())
+    if drift_seconds <= HC12_TOLERANCE_SECONDS:
+        return None
+    return ConstraintViolation(
+        constraint_type=ConstraintType.TRAVEL_DURATION_MISMATCH,
+        trip_id=trip.trip_id,
+        message=(
+            f"scheduled_dropoff_time ({assignment.scheduled_dropoff_time.isoformat()}) drifts "
+            f"{drift_seconds:.0f}s from the expected dropoff ({expected_dropoff.isoformat()}), "
+            f"beyond HC12_TOLERANCE_SECONDS ({HC12_TOLERANCE_SECONDS})"
+        ),
+        candidate_driver_id=assignment.driver_id,
+        candidate_vehicle_id=assignment.vehicle_id,
+    )
 
 
 # --- Category C: sequence-level (HC8, HC9, HC10) ----------------------------
@@ -176,7 +325,33 @@ def check_hc8_start_of_day_reachability(
     Catches TravelTimeUnavailableError internally and translates it into a
     ConstraintType.TRAVEL_ESTIMATE_UNAVAILABLE violation.
     """
-    raise NotImplementedError("HC8 logic lands in the next Phase 3C slice")
+    estimate = _resolve_travel_estimate(
+        pairing.start_location,
+        trip.pickup_location,
+        travel_time_provider,
+        trip_id=trip.trip_id,
+        candidate_driver_id=driver.driver_id,
+        candidate_vehicle_id=vehicle.vehicle_id,
+    )
+    if isinstance(estimate, ConstraintViolation):
+        return estimate
+
+    required_departure = assignment.scheduled_pickup_time - timedelta(
+        seconds=estimate.duration_seconds
+    )
+    window_start = max(driver.shift.start, vehicle.availability_window.start)
+    if required_departure >= window_start:
+        return None
+    return ConstraintViolation(
+        constraint_type=ConstraintType.START_OF_DAY_UNREACHABLE,
+        trip_id=trip.trip_id,
+        message=(
+            f"required departure from pairing.start_location ({required_departure.isoformat()}) "
+            f"precedes the usable window start ({window_start.isoformat()})"
+        ),
+        candidate_driver_id=driver.driver_id,
+        candidate_vehicle_id=vehicle.vehicle_id,
+    )
 
 
 def check_hc9_inter_trip_reachability(
@@ -191,12 +366,39 @@ def check_hc9_inter_trip_reachability(
     travel_estimate(A.dropoff, B.pickup).duration_seconds.
 
     Pairwise by design — iterating consecutive pairs across a pairing's full
-    day of assignments is the future optimizer's responsibility, not this
-    function's. Violation is reported against next_trip (the side whose
-    pickup is at risk). Catches TravelTimeUnavailableError internally and
-    translates it into a ConstraintType.TRAVEL_ESTIMATE_UNAVAILABLE violation.
+    day of assignments is the future optimizer's job, not this function's.
+    Violation is reported against next_trip (the side whose pickup is at
+    risk). Catches TravelTimeUnavailableError internally and translates it
+    into a ConstraintType.TRAVEL_ESTIMATE_UNAVAILABLE violation.
     """
-    raise NotImplementedError("HC9 logic lands in the next Phase 3C slice")
+    estimate = _resolve_travel_estimate(
+        prior_trip.dropoff_location,
+        next_trip.pickup_location,
+        travel_time_provider,
+        trip_id=next_trip.trip_id,
+        candidate_driver_id=next_assignment.driver_id,
+        candidate_vehicle_id=next_assignment.vehicle_id,
+    )
+    if isinstance(estimate, ConstraintViolation):
+        return estimate
+
+    required_pickup = prior_assignment.scheduled_dropoff_time + timedelta(
+        seconds=estimate.duration_seconds
+    )
+    if next_assignment.scheduled_pickup_time >= required_pickup:
+        return None
+    return ConstraintViolation(
+        constraint_type=ConstraintType.INTER_TRIP_UNREACHABLE,
+        trip_id=next_trip.trip_id,
+        message=(
+            f"next_assignment.scheduled_pickup_time "
+            f"({next_assignment.scheduled_pickup_time.isoformat()}) precedes the required "
+            f"pickup time after travel from the prior trip's dropoff "
+            f"({required_pickup.isoformat()})"
+        ),
+        candidate_driver_id=next_assignment.driver_id,
+        candidate_vehicle_id=next_assignment.vehicle_id,
+    )
 
 
 def check_hc10_end_of_day_reachability(
@@ -214,7 +416,36 @@ def check_hc10_end_of_day_reachability(
     Catches TravelTimeUnavailableError internally and translates it into a
     ConstraintType.TRAVEL_ESTIMATE_UNAVAILABLE violation.
     """
-    raise NotImplementedError("HC10 logic lands in the next Phase 3C slice")
+    if pairing.end_location is None:
+        return None
+
+    estimate = _resolve_travel_estimate(
+        trip.dropoff_location,
+        pairing.end_location,
+        travel_time_provider,
+        trip_id=trip.trip_id,
+        candidate_driver_id=driver.driver_id,
+        candidate_vehicle_id=vehicle.vehicle_id,
+    )
+    if isinstance(estimate, ConstraintViolation):
+        return estimate
+
+    required_return = assignment.scheduled_dropoff_time + timedelta(
+        seconds=estimate.duration_seconds
+    )
+    window_end = min(driver.shift.end, vehicle.availability_window.end)
+    if required_return <= window_end:
+        return None
+    return ConstraintViolation(
+        constraint_type=ConstraintType.END_OF_DAY_UNREACHABLE,
+        trip_id=trip.trip_id,
+        message=(
+            f"required return to pairing.end_location ({required_return.isoformat()}) exceeds "
+            f"the usable window end ({window_end.isoformat()})"
+        ),
+        candidate_driver_id=driver.driver_id,
+        candidate_vehicle_id=vehicle.vehicle_id,
+    )
 
 
 # --- Category D: per-Trip feasibility (HC13, relocated) --------------------
@@ -225,11 +456,47 @@ def check_trip_max_ride_time_feasibility(
 ) -> ConstraintViolation | None:
     """HC13 (relocated): if trip.max_ride_minutes is set, the Trip's fixed
     required duration — travel_estimate(pickup, dropoff).duration_seconds +
-    (trip.dwell_time_minutes ?? 0) * 60 — must be <= max_ride_minutes.
+    (trip.dwell_time_minutes ?? 0) * 60 — must be <= max_ride_minutes minus
+    HC12_TOLERANCE_SECONDS.
 
     Evaluated once per Trip, not once per candidate assignment (see this
     module's docstring, Category D). Catches TravelTimeUnavailableError
     internally and translates it into a ConstraintType.TRAVEL_ESTIMATE_UNAVAILABLE
     violation.
     """
-    raise NotImplementedError("HC13 logic lands in the next Phase 3C slice")
+    if trip.max_ride_minutes is None:
+        return None
+
+    estimate = _resolve_travel_estimate(
+        trip.pickup_location,
+        trip.dropoff_location,
+        travel_time_provider,
+        trip_id=trip.trip_id,
+        candidate_driver_id=None,
+        candidate_vehicle_id=None,
+    )
+    if isinstance(estimate, ConstraintViolation):
+        return estimate
+
+    dwell_seconds = (trip.dwell_time_minutes or 0) * 60
+    nominal_duration_seconds = estimate.duration_seconds + dwell_seconds
+    # Subtract HC12_TOLERANCE_SECONDS: HC12 permits the actual scheduled
+    # dropoff to drift up to that many seconds later than this nominal
+    # duration and still be a legal assignment. Without this margin, a trip
+    # could pass this precheck yet have its real, HC12-legal assignment
+    # exceed max_ride_minutes by up to HC12_TOLERANCE_SECONDS with nothing
+    # else catching it — this constraint exists specifically to protect
+    # riders from excessive ride time, so the precheck must be sound against
+    # every assignment HC12 would actually allow, not just the nominal one.
+    max_duration_seconds = trip.max_ride_minutes * 60 - HC12_TOLERANCE_SECONDS
+    if nominal_duration_seconds <= max_duration_seconds:
+        return None
+    return ConstraintViolation(
+        constraint_type=ConstraintType.MAX_RIDE_TIME_EXCEEDED,
+        trip_id=trip.trip_id,
+        message=(
+            f"nominal ride duration ({nominal_duration_seconds}s) leaves less than "
+            f"HC12_TOLERANCE_SECONDS ({HC12_TOLERANCE_SECONDS}s) of headroom under "
+            f"max_ride_minutes ({trip.max_ride_minutes})"
+        ),
+    )
