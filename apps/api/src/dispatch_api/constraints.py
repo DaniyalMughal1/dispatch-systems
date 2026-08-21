@@ -2,15 +2,17 @@
 
 Transcribed from the approved spec (GitHub issue #1). Pure, OR-Tools-independent
 Python — this module must never import ortools or reference solver-specific
-types. The future dispatch_api.optimizer package (not created yet) is the ONLY
-intended caller of these functions. It is responsible for:
+types. The future dispatch_api.optimizer package (not created yet) is
+responsible for:
   - generating candidate Assignments to check
-  - calling the relevant check_hc<N>_... functions per candidate
-  - ordering pairing sequences and calling HC8/HC9/HC10 across consecutive
-    trips on the same DriverVehiclePairing
   - aggregating returned ConstraintViolations into SchedulingException objects
+    across multiple pairings, including unassigned Trips
 
-This module does none of that itself — no schedule generation, no solver
+This module composes its own check_hc<N>_... functions for a SINGLE pairing
+via evaluate_pairing_sequence (below) — calling the right check per candidate
+and ordering/pairwise-walking a pairing's sequence to call HC8/HC9/HC10. It
+does not decide which Trips go where, does not span multiple pairings, and
+does not assemble a SchedulingResult — no schedule generation, no solver
 variables, no objective functions live here.
 
 Convention every check_hc<N>_... / check_trip_... function follows:
@@ -52,7 +54,10 @@ docs/ARCHITECTURE.md's Phase 3C decision log entry for the full rationale):
       per-assignment (Category B) or sequence-level (Category C) evaluation.
 """
 
+import itertools
+from dataclasses import dataclass
 from datetime import timedelta
+from typing import NamedTuple
 
 from dispatch_api.models import (
     Assignment,
@@ -500,3 +505,110 @@ def check_trip_max_ride_time_feasibility(
             f"minus HC12_TOLERANCE_SECONDS = {HC12_TOLERANCE_SECONDS}s)"
         ),
     )
+
+
+# --- Single-pairing sequence evaluator --------------------------------------
+
+
+class ScheduledTrip(NamedTuple):
+    """A Trip paired with its candidate Assignment within one pairing's
+    ordered sequence, for evaluate_pairing_sequence."""
+
+    trip: Trip
+    assignment: Assignment
+
+
+@dataclass(frozen=True)
+class SequenceOrderError:
+    """Non-raising signal that a sequence passed to evaluate_pairing_sequence
+    was not in valid chronological order.
+
+    Mirrors the TravelEstimate | ConstraintViolation union _resolve_travel_estimate
+    already returns — this module never raises for a non-capability problem,
+    only TravelTimeUnavailableError propagates internally (see this module's
+    docstring), so an out-of-order sequence gets a structured, inspectable
+    result instead of an exception.
+    """
+
+    message: str
+
+
+def evaluate_pairing_sequence(
+    pairing: DriverVehiclePairing,
+    driver: Driver,
+    vehicle: Vehicle,
+    sequence: list[ScheduledTrip],
+    compatibility: VehicleTypeCompatibility,
+    travel_time_provider: TravelTimeProvider,
+) -> list[ConstraintViolation] | SequenceOrderError:
+    """Evaluate HC1-HC12 (excluding HC13 — a per-Trip precheck evaluated
+    before candidate generation, not per-assignment; see check_trip_max_ride_time_feasibility's
+    own docstring) for one driver-vehicle pairing's ordered candidate sequence
+    of Trips for the day.
+
+    `sequence` must be non-decreasing by scheduled_pickup_time (equal pickup
+    times are allowed through this check — HC9 is what determines whether an
+    equal-or-tight sequence is actually feasible, not this ordering
+    precondition). Returns SequenceOrderError if any entry's pickup time is
+    strictly before the previous entry's.
+
+    Does not decide which Trips get assigned to this pairing or in what
+    order — sequence is caller-provided (the future optimizer's job). An
+    empty sequence returns no violations (an unused pairing is valid V1
+    output — no utilization requirement).
+
+    Collects every violation from every check across the whole sequence —
+    never short-circuits on the first failure — so a caller sees the
+    complete picture for one candidate sequence in a single pass.
+    """
+    for current, following in itertools.pairwise(sequence):
+        if following.assignment.scheduled_pickup_time < current.assignment.scheduled_pickup_time:
+            return SequenceOrderError(
+                "sequence is not chronologically ordered: entry "
+                f"(trip {following.trip.trip_id!r}, pickup "
+                f"{following.assignment.scheduled_pickup_time.isoformat()}) precedes "
+                f"(trip {current.trip.trip_id!r}, pickup "
+                f"{current.assignment.scheduled_pickup_time.isoformat()})"
+            )
+
+    violations: list[ConstraintViolation] = []
+
+    for scheduled in sequence:
+        trip, assignment = scheduled.trip, scheduled.assignment
+        for violation in (
+            check_hc1_seat_capacity(trip, vehicle),
+            check_hc2_wheelchair_capacity(trip, vehicle),
+            check_hc3_vehicle_type_compatibility(trip, vehicle, compatibility),
+            check_hc4_driver_vehicle_eligibility(trip, driver, vehicle),
+            check_hc5_driver_qualification(trip, driver),
+            check_hc6_pickup_window(trip, assignment),
+            check_hc7_dropoff_window(trip, assignment),
+            check_hc11_resource_usable_window(trip, assignment, driver, vehicle),
+            check_hc12_travel_duration_consistency(trip, assignment, travel_time_provider),
+        ):
+            if violation is not None:
+                violations.append(violation)
+
+    if sequence:
+        first = sequence[0]
+        hc8_violation = check_hc8_start_of_day_reachability(
+            pairing, first.trip, first.assignment, driver, vehicle, travel_time_provider
+        )
+        if hc8_violation is not None:
+            violations.append(hc8_violation)
+
+        last = sequence[-1]
+        hc10_violation = check_hc10_end_of_day_reachability(
+            pairing, last.trip, last.assignment, driver, vehicle, travel_time_provider
+        )
+        if hc10_violation is not None:
+            violations.append(hc10_violation)
+
+    for prior, following in itertools.pairwise(sequence):
+        hc9_violation = check_hc9_inter_trip_reachability(
+            prior.trip, prior.assignment, following.trip, following.assignment, travel_time_provider
+        )
+        if hc9_violation is not None:
+            violations.append(hc9_violation)
+
+    return violations

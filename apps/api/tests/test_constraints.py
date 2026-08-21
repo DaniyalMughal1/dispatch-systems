@@ -10,6 +10,8 @@ from datetime import UTC, datetime
 
 from dispatch_api.constraints import (
     HC12_TOLERANCE_SECONDS,
+    ScheduledTrip,
+    SequenceOrderError,
     check_hc1_seat_capacity,
     check_hc2_wheelchair_capacity,
     check_hc3_vehicle_type_compatibility,
@@ -23,6 +25,7 @@ from dispatch_api.constraints import (
     check_hc11_resource_usable_window,
     check_hc12_travel_duration_consistency,
     check_trip_max_ride_time_feasibility,
+    evaluate_pairing_sequence,
 )
 from dispatch_api.models import (
     Assignment,
@@ -672,3 +675,405 @@ def test_trip_max_ride_time_feasibility_provider_failure_unavailable() -> None:
     assert violation is not None
     assert violation.constraint_type == ConstraintType.TRAVEL_ESTIMATE_UNAVAILABLE
     assert violation.trip_id == trip.trip_id
+
+
+# --- evaluate_pairing_sequence (single-pairing sequence evaluator) ---------
+
+
+def test_evaluate_pairing_sequence_empty_returns_no_violations() -> None:
+    violations = evaluate_pairing_sequence(
+        _valid_pairing(),
+        _valid_driver(),
+        _valid_vehicle(),
+        [],
+        _valid_compatibility(),
+        FakeTravelTimeProvider(),
+    )
+    assert violations == []
+
+
+def test_evaluate_pairing_sequence_valid_single_trip() -> None:
+    trip = _valid_trip()
+    provider = FakeTravelTimeProvider()
+    estimate = provider.get_travel_estimate(trip.pickup_location, trip.dropoff_location)
+    pickup = _aware(8, 15)
+    dropoff = datetime.fromtimestamp(pickup.timestamp() + estimate.duration_seconds, tz=UTC)
+    assignment = replace(
+        _valid_assignment(trip), scheduled_pickup_time=pickup, scheduled_dropoff_time=dropoff
+    )
+    sequence = [ScheduledTrip(trip, assignment)]
+    violations = evaluate_pairing_sequence(
+        _valid_pairing(),
+        _valid_driver(),
+        _valid_vehicle(),
+        sequence,
+        _valid_compatibility(),
+        provider,
+    )
+    assert violations == []
+
+
+def test_evaluate_pairing_sequence_invalid_single_trip_hc1() -> None:
+    trip = replace(_valid_trip(), passenger_count=5)
+    provider = FakeTravelTimeProvider()
+    estimate = provider.get_travel_estimate(trip.pickup_location, trip.dropoff_location)
+    pickup = _aware(8, 15)
+    dropoff = datetime.fromtimestamp(pickup.timestamp() + estimate.duration_seconds, tz=UTC)
+    assignment = replace(
+        _valid_assignment(trip), scheduled_pickup_time=pickup, scheduled_dropoff_time=dropoff
+    )
+    sequence = [ScheduledTrip(trip, assignment)]
+    violations = evaluate_pairing_sequence(
+        _valid_pairing(),
+        _valid_driver(),
+        _valid_vehicle(),
+        sequence,
+        _valid_compatibility(),
+        provider,
+    )
+    assert isinstance(violations, list)
+    assert any(v.constraint_type == ConstraintType.SEAT_CAPACITY_EXCEEDED for v in violations)
+
+
+def test_evaluate_pairing_sequence_invalid_single_trip_hc8() -> None:
+    trip = _valid_trip()
+    provider = FakeTravelTimeProvider()
+    pairing = replace(_valid_pairing(), start_location=_DROPOFF)
+    driver = replace(_valid_driver(), shift=_window(8, 14))
+    vehicle = replace(_valid_vehicle(), availability_window=_window(8, 18))
+    estimate = provider.get_travel_estimate(trip.pickup_location, trip.dropoff_location)
+    pickup = _aware(8, 0)
+    dropoff = datetime.fromtimestamp(pickup.timestamp() + estimate.duration_seconds, tz=UTC)
+    assignment = replace(
+        _valid_assignment(trip), scheduled_pickup_time=pickup, scheduled_dropoff_time=dropoff
+    )
+    sequence = [ScheduledTrip(trip, assignment)]
+    violations = evaluate_pairing_sequence(
+        pairing, driver, vehicle, sequence, _valid_compatibility(), provider
+    )
+    assert isinstance(violations, list)
+    assert any(v.constraint_type == ConstraintType.START_OF_DAY_UNREACHABLE for v in violations)
+
+
+def test_evaluate_pairing_sequence_invalid_single_trip_hc10() -> None:
+    trip = _valid_trip()
+    provider = FakeTravelTimeProvider()
+    pairing = replace(_valid_pairing(), end_location=_PICKUP)
+    driver = replace(_valid_driver(), shift=_window(6, 9))
+    vehicle = replace(_valid_vehicle(), availability_window=_window(6, 9))
+    estimate = provider.get_travel_estimate(trip.pickup_location, trip.dropoff_location)
+    dropoff = _aware(8, 59)
+    pickup = datetime.fromtimestamp(dropoff.timestamp() - estimate.duration_seconds, tz=UTC)
+    assignment = replace(
+        _valid_assignment(trip), scheduled_pickup_time=pickup, scheduled_dropoff_time=dropoff
+    )
+    sequence = [ScheduledTrip(trip, assignment)]
+    violations = evaluate_pairing_sequence(
+        pairing, driver, vehicle, sequence, _valid_compatibility(), provider
+    )
+    assert isinstance(violations, list)
+    assert any(v.constraint_type == ConstraintType.END_OF_DAY_UNREACHABLE for v in violations)
+
+
+def test_evaluate_pairing_sequence_valid_two_trips() -> None:
+    provider = FakeTravelTimeProvider()
+    trip1 = _valid_trip()
+    est1 = provider.get_travel_estimate(trip1.pickup_location, trip1.dropoff_location)
+    pickup1 = _aware(8, 0)
+    dropoff1 = datetime.fromtimestamp(pickup1.timestamp() + est1.duration_seconds, tz=UTC)
+    assignment1 = replace(
+        _valid_assignment(trip1), scheduled_pickup_time=pickup1, scheduled_dropoff_time=dropoff1
+    )
+
+    trip2 = replace(_valid_trip(), trip_id=TripId("trip-2"), pickup_window=_window(9, 10))
+    est2 = provider.get_travel_estimate(trip2.pickup_location, trip2.dropoff_location)
+    pickup2 = _aware(9, 0)
+    dropoff2 = datetime.fromtimestamp(pickup2.timestamp() + est2.duration_seconds, tz=UTC)
+    assignment2 = replace(
+        _valid_assignment(trip2), scheduled_pickup_time=pickup2, scheduled_dropoff_time=dropoff2
+    )
+
+    sequence = [ScheduledTrip(trip1, assignment1), ScheduledTrip(trip2, assignment2)]
+    violations = evaluate_pairing_sequence(
+        _valid_pairing(),
+        _valid_driver(),
+        _valid_vehicle(),
+        sequence,
+        _valid_compatibility(),
+        provider,
+    )
+    assert violations == []
+
+
+def test_evaluate_pairing_sequence_invalid_two_trips_hc9() -> None:
+    provider = FakeTravelTimeProvider()
+    trip1 = _valid_trip()
+    est1 = provider.get_travel_estimate(trip1.pickup_location, trip1.dropoff_location)
+    pickup1 = _aware(8, 0)
+    dropoff1 = datetime.fromtimestamp(pickup1.timestamp() + est1.duration_seconds, tz=UTC)
+    assignment1 = replace(
+        _valid_assignment(trip1), scheduled_pickup_time=pickup1, scheduled_dropoff_time=dropoff1
+    )
+
+    trip2 = replace(_valid_trip(), trip_id=TripId("trip-2"), pickup_window=_window(8, 9))
+    est2 = provider.get_travel_estimate(trip2.pickup_location, trip2.dropoff_location)
+    # trip2 pickup immediately at trip1's dropoff — no travel time allowed.
+    pickup2 = dropoff1
+    dropoff2 = datetime.fromtimestamp(pickup2.timestamp() + est2.duration_seconds, tz=UTC)
+    assignment2 = replace(
+        _valid_assignment(trip2), scheduled_pickup_time=pickup2, scheduled_dropoff_time=dropoff2
+    )
+
+    sequence = [ScheduledTrip(trip1, assignment1), ScheduledTrip(trip2, assignment2)]
+    violations = evaluate_pairing_sequence(
+        _valid_pairing(),
+        _valid_driver(),
+        _valid_vehicle(),
+        sequence,
+        _valid_compatibility(),
+        provider,
+    )
+    assert isinstance(violations, list)
+    assert any(
+        v.constraint_type == ConstraintType.INTER_TRIP_UNREACHABLE and v.trip_id == trip2.trip_id
+        for v in violations
+    )
+
+
+def test_evaluate_pairing_sequence_two_trips_different_violations_both_collected() -> None:
+    provider = FakeTravelTimeProvider()
+    trip1 = replace(_valid_trip(), passenger_count=5)  # violates HC1
+    est1 = provider.get_travel_estimate(trip1.pickup_location, trip1.dropoff_location)
+    pickup1 = _aware(8, 0)
+    dropoff1 = datetime.fromtimestamp(pickup1.timestamp() + est1.duration_seconds, tz=UTC)
+    assignment1 = replace(
+        _valid_assignment(trip1), scheduled_pickup_time=pickup1, scheduled_dropoff_time=dropoff1
+    )
+
+    trip2 = replace(
+        _valid_trip(),
+        trip_id=TripId("trip-2"),
+        pickup_window=_window(9, 10),
+        passenger_count=3,
+        wheelchair_passenger_count=3,  # violates HC2 (default wheelchair_capacity=0)
+    )
+    est2 = provider.get_travel_estimate(trip2.pickup_location, trip2.dropoff_location)
+    pickup2 = _aware(9, 0)
+    dropoff2 = datetime.fromtimestamp(pickup2.timestamp() + est2.duration_seconds, tz=UTC)
+    assignment2 = replace(
+        _valid_assignment(trip2), scheduled_pickup_time=pickup2, scheduled_dropoff_time=dropoff2
+    )
+
+    sequence = [ScheduledTrip(trip1, assignment1), ScheduledTrip(trip2, assignment2)]
+    violations = evaluate_pairing_sequence(
+        _valid_pairing(),
+        _valid_driver(),
+        _valid_vehicle(),
+        sequence,
+        _valid_compatibility(),
+        provider,
+    )
+    assert isinstance(violations, list)
+    types = {v.constraint_type for v in violations}
+    assert ConstraintType.SEAT_CAPACITY_EXCEEDED in types
+    assert ConstraintType.WHEELCHAIR_CAPACITY_EXCEEDED in types
+
+
+def test_evaluate_pairing_sequence_single_trip_two_violations_both_collected() -> None:
+    provider = FakeTravelTimeProvider()
+    trip = replace(_valid_trip(), passenger_count=5)  # violates HC1
+    estimate = provider.get_travel_estimate(trip.pickup_location, trip.dropoff_location)
+    pickup = _aware(10, 0)  # outside pickup_window(8,9) -> violates HC6
+    dropoff = datetime.fromtimestamp(pickup.timestamp() + estimate.duration_seconds, tz=UTC)
+    assignment = replace(
+        _valid_assignment(trip), scheduled_pickup_time=pickup, scheduled_dropoff_time=dropoff
+    )
+    sequence = [ScheduledTrip(trip, assignment)]
+    violations = evaluate_pairing_sequence(
+        _valid_pairing(),
+        _valid_driver(),
+        _valid_vehicle(),
+        sequence,
+        _valid_compatibility(),
+        provider,
+    )
+    assert isinstance(violations, list)
+    types = {v.constraint_type for v in violations}
+    assert ConstraintType.SEAT_CAPACITY_EXCEEDED in types
+    assert ConstraintType.OUTSIDE_PICKUP_WINDOW in types
+
+
+def test_evaluate_pairing_sequence_returns_error_on_decreasing_pickup_times() -> None:
+    provider = FakeTravelTimeProvider()
+    trip1 = _valid_trip()
+    assignment1 = replace(_valid_assignment(trip1), scheduled_pickup_time=_aware(9, 0))
+    trip2 = replace(_valid_trip(), trip_id=TripId("trip-2"))
+    assignment2 = replace(_valid_assignment(trip2), scheduled_pickup_time=_aware(8, 0))
+    sequence = [ScheduledTrip(trip1, assignment1), ScheduledTrip(trip2, assignment2)]
+    result = evaluate_pairing_sequence(
+        _valid_pairing(),
+        _valid_driver(),
+        _valid_vehicle(),
+        sequence,
+        _valid_compatibility(),
+        provider,
+    )
+    assert isinstance(result, SequenceOrderError)
+
+
+def test_evaluate_pairing_sequence_allows_equal_pickup_times() -> None:
+    # Equal pickup times pass the ordering precondition — HC9 (not the order
+    # check) is what determines whether the resulting sequence is feasible.
+    provider = FakeTravelTimeProvider()
+    trip1 = _valid_trip()
+    assignment1 = replace(_valid_assignment(trip1), scheduled_pickup_time=_aware(8, 0))
+    trip2 = replace(_valid_trip(), trip_id=TripId("trip-2"))
+    assignment2 = replace(_valid_assignment(trip2), scheduled_pickup_time=_aware(8, 0))
+    sequence = [ScheduledTrip(trip1, assignment1), ScheduledTrip(trip2, assignment2)]
+    result = evaluate_pairing_sequence(
+        _valid_pairing(),
+        _valid_driver(),
+        _valid_vehicle(),
+        sequence,
+        _valid_compatibility(),
+        provider,
+    )
+    assert isinstance(result, list)
+
+
+def test_evaluate_pairing_sequence_hc8_only_checked_against_first_entry() -> None:
+    provider = FakeTravelTimeProvider()
+    pairing = replace(_valid_pairing(), start_location=_DROPOFF)
+    driver = replace(_valid_driver(), shift=_window(8, 14))
+    vehicle = replace(_valid_vehicle(), availability_window=_window(8, 18))
+
+    trip1 = _valid_trip()
+    est1 = provider.get_travel_estimate(trip1.pickup_location, trip1.dropoff_location)
+    pickup1 = _aware(8, 0)  # requires departure before the 08:00 open -> HC8 violation
+    dropoff1 = datetime.fromtimestamp(pickup1.timestamp() + est1.duration_seconds, tz=UTC)
+    assignment1 = replace(
+        _valid_assignment(trip1), scheduled_pickup_time=pickup1, scheduled_dropoff_time=dropoff1
+    )
+
+    trip2 = replace(_valid_trip(), trip_id=TripId("trip-2"), pickup_window=_window(9, 10))
+    est2 = provider.get_travel_estimate(trip2.pickup_location, trip2.dropoff_location)
+    pickup2 = _aware(9, 30)  # comfortably satisfies HC8 if it were wrongly checked here instead
+    dropoff2 = datetime.fromtimestamp(pickup2.timestamp() + est2.duration_seconds, tz=UTC)
+    assignment2 = replace(
+        _valid_assignment(trip2), scheduled_pickup_time=pickup2, scheduled_dropoff_time=dropoff2
+    )
+
+    sequence = [ScheduledTrip(trip1, assignment1), ScheduledTrip(trip2, assignment2)]
+    result = evaluate_pairing_sequence(
+        pairing, driver, vehicle, sequence, _valid_compatibility(), provider
+    )
+    assert isinstance(result, list)
+    start_of_day_violations = [
+        v for v in result if v.constraint_type == ConstraintType.START_OF_DAY_UNREACHABLE
+    ]
+    assert len(start_of_day_violations) == 1
+    assert start_of_day_violations[0].trip_id == trip1.trip_id
+
+
+def test_evaluate_pairing_sequence_hc10_only_checked_against_last_entry() -> None:
+    provider = FakeTravelTimeProvider()
+    pairing = replace(_valid_pairing(), end_location=_PICKUP)
+    driver = replace(_valid_driver(), shift=_window(6, 9))
+    vehicle = replace(_valid_vehicle(), availability_window=_window(6, 9))
+
+    trip1 = _valid_trip()
+    est1 = provider.get_travel_estimate(trip1.pickup_location, trip1.dropoff_location)
+    pickup1 = _aware(6, 30)  # early; well clear of the 09:00 window close
+    dropoff1 = datetime.fromtimestamp(pickup1.timestamp() + est1.duration_seconds, tz=UTC)
+    assignment1 = replace(
+        _valid_assignment(trip1), scheduled_pickup_time=pickup1, scheduled_dropoff_time=dropoff1
+    )
+
+    trip2 = replace(_valid_trip(), trip_id=TripId("trip-2"), pickup_window=_window(8, 9))
+    est2 = provider.get_travel_estimate(trip2.pickup_location, trip2.dropoff_location)
+    dropoff2 = _aware(8, 59)  # the real return travel then exceeds the 09:00 close
+    pickup2 = datetime.fromtimestamp(dropoff2.timestamp() - est2.duration_seconds, tz=UTC)
+    assignment2 = replace(
+        _valid_assignment(trip2), scheduled_pickup_time=pickup2, scheduled_dropoff_time=dropoff2
+    )
+
+    sequence = [ScheduledTrip(trip1, assignment1), ScheduledTrip(trip2, assignment2)]
+    result = evaluate_pairing_sequence(
+        pairing, driver, vehicle, sequence, _valid_compatibility(), provider
+    )
+    assert isinstance(result, list)
+    end_of_day_violations = [
+        v for v in result if v.constraint_type == ConstraintType.END_OF_DAY_UNREACHABLE
+    ]
+    assert len(end_of_day_violations) == 1
+    assert end_of_day_violations[0].trip_id == trip2.trip_id
+
+
+def test_evaluate_pairing_sequence_hc9_checks_every_consecutive_pair() -> None:
+    provider = FakeTravelTimeProvider()
+    trip1 = _valid_trip()
+    est1 = provider.get_travel_estimate(trip1.pickup_location, trip1.dropoff_location)
+    pickup1 = _aware(7, 0)
+    dropoff1 = datetime.fromtimestamp(pickup1.timestamp() + est1.duration_seconds, tz=UTC)
+    assignment1 = replace(
+        _valid_assignment(trip1), scheduled_pickup_time=pickup1, scheduled_dropoff_time=dropoff1
+    )
+
+    # trip1 -> trip2: a generous gap, satisfies HC9.
+    trip2 = replace(_valid_trip(), trip_id=TripId("trip-2"), pickup_window=_window(8, 9))
+    est2 = provider.get_travel_estimate(trip2.pickup_location, trip2.dropoff_location)
+    pickup2 = _aware(8, 0)
+    dropoff2 = datetime.fromtimestamp(pickup2.timestamp() + est2.duration_seconds, tz=UTC)
+    assignment2 = replace(
+        _valid_assignment(trip2), scheduled_pickup_time=pickup2, scheduled_dropoff_time=dropoff2
+    )
+
+    # trip2 -> trip3: zero gap, violates HC9 — this is the SECOND pair, not the first.
+    trip3 = replace(_valid_trip(), trip_id=TripId("trip-3"), pickup_window=_window(8, 9))
+    est3 = provider.get_travel_estimate(trip3.pickup_location, trip3.dropoff_location)
+    pickup3 = dropoff2
+    dropoff3 = datetime.fromtimestamp(pickup3.timestamp() + est3.duration_seconds, tz=UTC)
+    assignment3 = replace(
+        _valid_assignment(trip3), scheduled_pickup_time=pickup3, scheduled_dropoff_time=dropoff3
+    )
+
+    sequence = [
+        ScheduledTrip(trip1, assignment1),
+        ScheduledTrip(trip2, assignment2),
+        ScheduledTrip(trip3, assignment3),
+    ]
+    result = evaluate_pairing_sequence(
+        _valid_pairing(),
+        _valid_driver(),
+        _valid_vehicle(),
+        sequence,
+        _valid_compatibility(),
+        provider,
+    )
+    assert isinstance(result, list)
+    inter_trip_violations = [
+        v for v in result if v.constraint_type == ConstraintType.INTER_TRIP_UNREACHABLE
+    ]
+    assert len(inter_trip_violations) == 1
+    assert inter_trip_violations[0].trip_id == trip3.trip_id
+
+
+def test_evaluate_pairing_sequence_excludes_hc13() -> None:
+    provider = FakeTravelTimeProvider()
+    trip = replace(_valid_trip(), max_ride_minutes=0)  # would fail HC13 if it were checked here
+    estimate = provider.get_travel_estimate(trip.pickup_location, trip.dropoff_location)
+    pickup = _aware(8, 15)
+    dropoff = datetime.fromtimestamp(pickup.timestamp() + estimate.duration_seconds, tz=UTC)
+    assignment = replace(
+        _valid_assignment(trip), scheduled_pickup_time=pickup, scheduled_dropoff_time=dropoff
+    )
+    sequence = [ScheduledTrip(trip, assignment)]
+    result = evaluate_pairing_sequence(
+        _valid_pairing(),
+        _valid_driver(),
+        _valid_vehicle(),
+        sequence,
+        _valid_compatibility(),
+        provider,
+    )
+    assert result == []
