@@ -229,6 +229,12 @@ class PublicApiDetector:
 
 class ModelRouter:
     def __init__(self, models: ModelConfig) -> None:
+        for field_name in ("builder_low", "builder_medium"):
+            model = getattr(models, field_name)
+            if not model.startswith("qwen/"):
+                raise ValueError(
+                    f"{field_name} must be an OpenRouter Qwen model identifier, got {model!r}"
+                )
         self.models = models
 
     def route(self, risk: RiskAssessment, architecture_work: bool = False) -> Route:

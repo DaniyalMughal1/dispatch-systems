@@ -13,12 +13,17 @@ from dispatch_supervisor.models import (
     SupervisorConfig,
 )
 
+DEFAULT_IMPLEMENTATION_MODEL = "qwen/qwen3-coder-next"
+
 
 def load_config(path: Path, repo_root: Path) -> SupervisorConfig:
     with path.open("rb") as config_file:
         raw: dict[str, Any] = tomllib.load(config_file)
 
-    models = ModelConfig(**raw["models"])
+    model_values = dict(raw["models"])
+    model_values.setdefault("builder_low", DEFAULT_IMPLEMENTATION_MODEL)
+    model_values.setdefault("builder_medium", DEFAULT_IMPLEMENTATION_MODEL)
+    models = ModelConfig(**model_values)
     limits = RunLimits(**raw.get("limits", {}))
     gates = tuple(
         GateCommand(

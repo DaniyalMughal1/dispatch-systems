@@ -5,15 +5,19 @@ the Dispatch application. It uses OpenAI as the workflow and architecture brain,
 bounded planning/review tool, and Qwen or Claude for implementation according to semantic risk.
 
 It does **not** dispatch vehicles, change schedules, run production jobs, push branches, merge, or
-deploy. Planning and review models can inspect repository files with `Read`, `Glob`, `Grep`, and
-Claude Code's read-only Bash commands. They run in plan mode with project writes, unsandboxed
-commands, network destinations, custom tools, and sensitive file types blocked. Implementation
-models still receive no tools and return a unified patch; local code validates its paths and
-semantics before applying it.
+deploy. A free local inspection stage reads the bounded repository context first and extracts a
+compact fact bundle: signatures, types, imports, callers, relevant tests, source hashes, and
+approved decisions. Claude planning and review receive that bundle without repository tools, so
+they cannot reread the tree or repeatedly derive the same facts. Implementation models also
+receive no tools and return a unified patch; local code validates its paths and semantics before
+applying it.
 
 ## Control flow
 
 ```text
+Local factual inspection and cache
+    │
+    ▼
 OpenAI intake
     │
     ▼
@@ -59,9 +63,10 @@ architecture, specifications, dependencies, or safety boundaries are critical or
 - A clean Git working tree at run start.
 - A repository-local feature spec and at least one explicit `--allow` path.
 
-No API key is stored in configuration or run state. Selected source text, plans, diffs, and gate
-failures are sent to OpenAI, OpenRouter, or Claude according to the chosen route. `.env` files,
-private-key files, binary files, and common live-key patterns are excluded or redacted.
+No API key is stored in configuration or run state. Fact bundles, selected source text for the
+builder, plans, diffs, and gate failures are sent to OpenAI, OpenRouter, or Claude according to the
+chosen route. `.env` files, private-key files, binary files, and common live-key patterns are
+excluded or redacted.
 
 ## Setup
 
@@ -146,7 +151,45 @@ Each run stores an exact inclusion/exclusion manifest.
 
 Human-approved plan decisions are appended to `.supervisor/knowledge/decisions.jsonl`. They are a
 search cache, not a new source of architectural truth. Each record includes hashes of its source
-documents; stale records are excluded automatically when those documents change.
+documents. Current decisions are injected as settled constraints and are filtered out if a planner
+repeats them. A decision can be reopened only when its source hash changed or the current task
+creates a concrete conflict.
+
+Fact bundles are stored by source hash under `.supervisor/knowledge/facts/`. Repeated runs over the
+same relevant files reuse the bundle. OpenAI intake, Claude planning, OpenAI plan approval, Claude
+review, and OpenAI verification receive compact inputs rather than asking Claude to inspect the
+repository again. Each run's `stage_metrics` and `events.jsonl` show the stage, provider, model,
+input/output tokens, cost when the provider reports it, fact-cache hits, and why a paid reasoning
+stage ran.
+
+## Provider routing diagnostic
+
+The normal implementation route is explicitly pinned to `qwen/qwen3-coder-next` in
+`supervisor.toml`. Low and medium builder settings must remain OpenRouter Qwen model identifiers;
+invalid non-Qwen values fail at startup. High and critical work still upgrades according to the
+risk policy.
+
+Print the resolved routing without making any API call:
+
+```bash
+uv run --project tools/supervisor python tools/supervisor/run.py routes
+```
+
+The output includes planning and review models plus every implementation risk tier, provider,
+endpoint host, API-key environment variable, and mandatory-review status. `doctor` includes the
+same routing table alongside its existing connectivity checks. No key value is printed.
+
+| Stage or risk | Provider | Default model | Endpoint/auth |
+|---|---|---|---|
+| Inspection | Local | `deterministic-ast-facts` | No paid call |
+| Workflow supervisor | OpenAI | `gpt-5.6` | `api.openai.com`, `OPENAI_API_KEY` |
+| Planning | Claude | `opus` | Local Claude CLI auth |
+| Low implementation | OpenRouter | `qwen/qwen3-coder-next` | `openrouter.ai`, `OPENROUTER_API_KEY` |
+| Medium implementation | OpenRouter | `qwen/qwen3-coder-next` | `openrouter.ai`, `OPENROUTER_API_KEY` |
+| High implementation | Claude | `sonnet` | Local Claude CLI auth |
+| Critical implementation | Claude | `sonnet` | Local Claude CLI auth |
+| Architecture implementation | Claude | `opus` | Local Claude CLI auth |
+| Review | Claude | `sonnet`, or `opus` for critical | Local Claude CLI auth |
 
 ## Local state and recovery
 

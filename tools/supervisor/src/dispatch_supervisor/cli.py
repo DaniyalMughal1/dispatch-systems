@@ -9,11 +9,24 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import urlparse
 
 from dispatch_supervisor.config import load_config
 from dispatch_supervisor.engine import SupervisorEngine
-from dispatch_supervisor.models import RunPhase, RunState
-from dispatch_supervisor.providers import ClaudeProvider, ProviderError
+from dispatch_supervisor.models import (
+    RiskAssessment,
+    RiskLevel,
+    RunPhase,
+    RunState,
+    SupervisorConfig,
+)
+from dispatch_supervisor.policy import ModelRouter
+from dispatch_supervisor.providers import (
+    OPENAI_ENDPOINT,
+    OPENROUTER_ENDPOINT,
+    ClaudeProvider,
+    ProviderError,
+)
 
 CLAUDE_SMOKE_SCHEMA: dict[str, object] = {
     "name": "claude_doctor",
@@ -81,6 +94,7 @@ def parser() -> argparse.ArgumentParser:
     status.add_argument("run_id")
 
     subcommands.add_parser("doctor", help="Check executables, API keys, and Claude connectivity")
+    subcommands.add_parser("routes", help="Print resolved provider/model routing without API calls")
     return root_parser
 
 
@@ -91,7 +105,10 @@ def main(arguments: list[str] | None = None) -> int:
         config_path = args.config or root / "tools" / "supervisor" / "supervisor.toml"
         config = load_config(config_path, root)
         if args.command == "doctor":
-            return _doctor()
+            return _doctor(config)
+        if args.command == "routes":
+            print(json.dumps(_routing_diagnostic(config), indent=2, sort_keys=True))
+            return 0
         engine = SupervisorEngine(config)
         if args.command == "run":
             state = engine.start(
@@ -115,7 +132,7 @@ def main(arguments: list[str] | None = None) -> int:
         return 1
 
 
-def _doctor() -> int:
+def _doctor(config: SupervisorConfig) -> int:
     executables = {name: shutil.which(name) is not None for name in ("git", "uv", "claude")}
     claude_smoke = (
         _claude_smoke()
@@ -129,6 +146,7 @@ def _doctor() -> int:
         "executables": executables,
         "openai_api_key": bool(os.environ.get("OPENAI_API_KEY")),
         "openrouter_api_key": bool(os.environ.get("OPENROUTER_API_KEY")),
+        "routing": _routing_diagnostic(config),
         "claude_smoke": claude_smoke,
     }
     checks["ready"] = (
@@ -139,6 +157,60 @@ def _doctor() -> int:
     )
     print(json.dumps(checks, indent=2, sort_keys=True))
     return 0 if checks["ready"] else 1
+
+
+def _routing_diagnostic(config: SupervisorConfig) -> dict[str, object]:
+    router = ModelRouter(config.models)
+    implementation: dict[str, object] = {}
+    for level in RiskLevel:
+        route = router.route(RiskAssessment(level, ("routing diagnostic",)))
+        implementation[level.value] = {
+            "provider": route.implementation_provider,
+            "model": route.implementation_model,
+            "endpoint_host": (
+                urlparse(OPENROUTER_ENDPOINT).hostname
+                if route.implementation_provider == "openrouter"
+                else "local-claude-cli"
+            ),
+            "api_key_env": (
+                "OPENROUTER_API_KEY"
+                if route.implementation_provider == "openrouter"
+                else "Claude CLI authentication"
+            ),
+            "mandatory_review": route.mandatory_review,
+            "review_model": route.review_model,
+        }
+    return {
+        "inspection": {
+            "provider": "local",
+            "model": "deterministic-ast-facts",
+            "paid_api_call": False,
+        },
+        "supervisor": {
+            "provider": "openai",
+            "model": config.models.supervisor,
+            "endpoint_host": urlparse(OPENAI_ENDPOINT).hostname,
+            "api_key_env": "OPENAI_API_KEY",
+        },
+        "planning": {
+            "provider": "claude",
+            "model": config.models.planner,
+            "endpoint_host": "local-claude-cli",
+            "api_key_env": "Claude CLI authentication",
+        },
+        "review": {
+            "provider": "claude",
+            "default_model": config.models.reviewer_default,
+            "critical_model": config.models.reviewer_critical,
+            "endpoint_host": "local-claude-cli",
+            "api_key_env": "Claude CLI authentication",
+        },
+        "implementation": implementation,
+        "architecture_builder": {
+            "provider": "claude",
+            "model": config.models.builder_architecture,
+        },
+    }
 
 
 def _claude_smoke() -> dict[str, object]:

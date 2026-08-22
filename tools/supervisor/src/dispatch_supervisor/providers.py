@@ -14,6 +14,9 @@ from typing import Any
 
 from dispatch_supervisor.models import ConfidenceReport, ModelReply
 
+OPENAI_ENDPOINT = "https://api.openai.com/v1/responses"
+OPENROUTER_ENDPOINT = "https://openrouter.ai/api/v1/chat/completions"
+
 
 class ProviderError(RuntimeError):
     pass
@@ -57,7 +60,7 @@ def _validated_payload(payload: Any, schema: dict[str, Any]) -> dict[str, Any]:
 class OpenAISupervisor:
     model: str
     timeout_seconds: int = 180
-    endpoint: str = "https://api.openai.com/v1/responses"
+    endpoint: str = OPENAI_ENDPOINT
 
     def invoke(self, prompt: str, response_schema: dict[str, Any]) -> ModelReply:
         api_key = os.environ.get("OPENAI_API_KEY")
@@ -117,7 +120,7 @@ class OpenAISupervisor:
 class OpenRouterBuilder:
     model: str
     timeout_seconds: int = 240
-    endpoint: str = "https://openrouter.ai/api/v1/chat/completions"
+    endpoint: str = OPENROUTER_ENDPOINT
 
     def invoke(self, prompt: str, response_schema: dict[str, Any]) -> ModelReply:
         api_key = os.environ.get("OPENROUTER_API_KEY")

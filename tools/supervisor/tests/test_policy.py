@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from dispatch_supervisor.models import (
     ConfidenceReport,
     GateResult,
@@ -132,8 +134,8 @@ def test_critical_route_requires_human_and_mandatory_opus_review() -> None:
     models = ModelConfig(
         supervisor="gpt",
         planner="opus",
-        builder_low="qwen",
-        builder_medium="qwen",
+        builder_low="qwen/qwen3-coder-next",
+        builder_medium="qwen/qwen3-coder-next",
         builder_high="sonnet",
         builder_critical="sonnet",
         builder_architecture="opus",
@@ -150,3 +152,60 @@ def test_critical_route_requires_human_and_mandatory_opus_review() -> None:
     assert route.implementation_model == "sonnet"
     assert route.review_model == "opus"
     assert route.mandatory_review
+
+
+def test_high_route_upgrades_builder_to_sonnet() -> None:
+    models = ModelConfig(
+        supervisor="gpt",
+        planner="opus",
+        builder_low="qwen/qwen3-coder-next",
+        builder_medium="qwen/qwen3-coder-next",
+        builder_high="sonnet",
+        builder_critical="sonnet",
+        builder_architecture="opus",
+        reviewer_default="sonnet",
+        reviewer_critical="opus",
+    )
+
+    route = ModelRouter(models).route(RiskAssessment(RiskLevel.HIGH, ("high risk",)))
+
+    assert route.implementation_provider == "claude"
+    assert route.implementation_model == "sonnet"
+    assert route.mandatory_review
+
+
+@pytest.mark.parametrize("level", [RiskLevel.LOW, RiskLevel.MEDIUM])
+def test_normal_implementation_routes_to_qwen_on_openrouter(level: RiskLevel) -> None:
+    models = ModelConfig(
+        supervisor="gpt",
+        planner="opus",
+        builder_low="qwen/qwen3-coder-next",
+        builder_medium="qwen/qwen3-coder-next",
+        builder_high="sonnet",
+        builder_critical="sonnet",
+        builder_architecture="opus",
+        reviewer_default="sonnet",
+        reviewer_critical="opus",
+    )
+
+    route = ModelRouter(models).route(RiskAssessment(level, ("normal implementation",)))
+
+    assert route.implementation_provider == "openrouter"
+    assert route.implementation_model == "qwen/qwen3-coder-next"
+
+
+def test_normal_builder_config_rejects_non_qwen_models() -> None:
+    models = ModelConfig(
+        supervisor="gpt",
+        planner="opus",
+        builder_low="claude-sonnet",
+        builder_medium="qwen/qwen3-coder-next",
+        builder_high="sonnet",
+        builder_critical="sonnet",
+        builder_architecture="opus",
+        reviewer_default="sonnet",
+        reviewer_critical="opus",
+    )
+
+    with pytest.raises(ValueError, match="OpenRouter Qwen"):
+        ModelRouter(models)

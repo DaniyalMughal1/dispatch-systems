@@ -5,8 +5,14 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
-from dispatch_supervisor.prompts import INTAKE_SCHEMA
-from dispatch_supervisor.providers import ClaudeProvider, OpenAISupervisor, redact_secrets
+from dispatch_supervisor.prompts import INTAKE_SCHEMA, PATCH_SCHEMA
+from dispatch_supervisor.providers import (
+    OPENROUTER_ENDPOINT,
+    ClaudeProvider,
+    OpenAISupervisor,
+    OpenRouterBuilder,
+    redact_secrets,
+)
 
 
 class FakeResponse:
@@ -54,6 +60,35 @@ def test_openai_provider_parses_structured_output(monkeypatch: Any) -> None:
     assert reply.payload["risk"] == "low"
     assert reply.confidence.confidence == 0.95
     assert reply.input_tokens == 10
+
+
+def test_qwen_builder_uses_openrouter_endpoint_and_api_key(monkeypatch: Any) -> None:
+    monkeypatch.setenv("OPENROUTER_API_KEY", "openrouter-test-key")
+    payload = {
+        "summary": "patch",
+        "patch": "",
+        "plan_match": True,
+        "confidence": 0.95,
+        "reason": "clear",
+        "needs_human": False,
+        "uncertainties": [],
+    }
+    response = {
+        "choices": [{"message": {"content": json.dumps(payload)}}],
+        "usage": {"prompt_tokens": 12, "completion_tokens": 7, "cost": 0.002},
+    }
+
+    with patch("urllib.request.urlopen", return_value=FakeResponse(response)) as urlopen:
+        reply = OpenRouterBuilder("qwen/qwen3-coder-next").invoke("prompt", PATCH_SCHEMA)
+
+    request = urlopen.call_args.args[0]
+    body = json.loads(request.data)
+    assert request.full_url == OPENROUTER_ENDPOINT
+    assert request.get_header("Authorization") == "Bearer openrouter-test-key"
+    assert body["model"] == "qwen/qwen3-coder-next"
+    assert reply.input_tokens == 12
+    assert reply.output_tokens == 7
+    assert reply.usage_usd == 0.002
 
 
 def test_default_claude_command_does_not_enable_mcp() -> None:
