@@ -9,6 +9,7 @@ import subprocess
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from dispatch_supervisor.models import ConfidenceReport, ModelReply
@@ -163,6 +164,61 @@ class OpenRouterBuilder:
 class ClaudeProvider:
     model: str
     timeout_seconds: int = 300
+    inspection_root: Path | None = None
+
+    @classmethod
+    def for_repository_inspection(
+        cls, model: str, repo_root: Path, *, timeout_seconds: int = 300
+    ) -> ClaudeProvider:
+        return cls(model, timeout_seconds=timeout_seconds, inspection_root=repo_root.resolve())
+
+    def _tool_arguments(self) -> list[str]:
+        if self.inspection_root is None:
+            return ["--tools", ""]
+
+        root = self.inspection_root.resolve()
+        secret_paths = [
+            str(root / "**" / pattern)
+            for pattern in (".env", ".env.*", "*.pem", "*.key", "*.p12", "*.sqlite", "*.db")
+        ]
+        settings = {
+            "permissions": {
+                "deny": [
+                    "Edit",
+                    "Write",
+                    "NotebookEdit",
+                    "WebFetch",
+                    "WebSearch",
+                    "Read(/.env*)",
+                    "Read(/**/.env*)",
+                    "Read(/**/*.pem)",
+                    "Read(/**/*.key)",
+                    "Read(/**/*.p12)",
+                    "Read(/**/*.sqlite)",
+                    "Read(/**/*.db)",
+                ]
+            },
+            "sandbox": {
+                "enabled": True,
+                "failIfUnavailable": True,
+                "allowUnsandboxedCommands": False,
+                "filesystem": {
+                    "denyRead": [str(Path.home().resolve()), *secret_paths],
+                    "allowRead": [str(root)],
+                    "denyWrite": [str(root)],
+                },
+                "network": {"strictAllowlist": True, "allowedDomains": []},
+            },
+        }
+        return [
+            "--tools",
+            "Read,Glob,Grep,Bash",
+            "--permission-mode",
+            "plan",
+            "--safe-mode",
+            "--settings",
+            json.dumps(settings),
+        ]
 
     def invoke(self, prompt: str, response_schema: dict[str, Any]) -> ModelReply:
         command = [
@@ -170,8 +226,7 @@ class ClaudeProvider:
             "-p",
             "--model",
             self.model,
-            "--tools",
-            "",
+            *self._tool_arguments(),
             "--no-session-persistence",
             "--output-format",
             "json",
@@ -186,6 +241,7 @@ class ClaudeProvider:
                 capture_output=True,
                 text=True,
                 timeout=self.timeout_seconds,
+                cwd=self.inspection_root,
             )
         except subprocess.TimeoutExpired as error:
             raise ProviderError(f"Claude timed out after {self.timeout_seconds} seconds") from error

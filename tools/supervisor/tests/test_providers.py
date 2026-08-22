@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
@@ -77,5 +78,49 @@ def test_default_claude_command_does_not_enable_mcp() -> None:
         ClaudeProvider("opus").invoke("prompt", INTAKE_SCHEMA)
 
     command = run.call_args.args[0]
+    assert command[command.index("--tools") + 1] == ""
+    assert "--permission-mode" not in command
+    assert run.call_args.kwargs["cwd"] is None
     assert "--strict-mcp-config" not in command
     assert "--mcp-config" not in command
+
+
+def test_repository_inspection_enables_reads_and_blocks_side_effects(tmp_path: Path) -> None:
+    payload = {
+        "task_class": "docs",
+        "architecture_work": False,
+        "risk": "low",
+        "risk_reasons": ["documentation only"],
+        "flags": [],
+        "planner_assignment": "Inspect the repository and plan the docs edit",
+        "confidence": 0.95,
+        "reason": "clear",
+        "needs_human": False,
+        "uncertainties": [],
+    }
+    wrapper = {"structured_output": payload, "usage": {}}
+
+    with patch("subprocess.run") as run:
+        run.return_value.returncode = 0
+        run.return_value.stdout = json.dumps(wrapper)
+        run.return_value.stderr = ""
+        ClaudeProvider.for_repository_inspection("opus", tmp_path).invoke("prompt", INTAKE_SCHEMA)
+
+    command = run.call_args.args[0]
+    assert command[command.index("--tools") + 1] == "Read,Glob,Grep,Bash"
+    assert command[command.index("--permission-mode") + 1] == "plan"
+    assert "--safe-mode" in command
+    assert "--dangerously-skip-permissions" not in command
+    assert run.call_args.kwargs["cwd"] == tmp_path.resolve()
+
+    settings = json.loads(command[command.index("--settings") + 1])
+    assert {"Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch"}.issubset(
+        settings["permissions"]["deny"]
+    )
+    sandbox = settings["sandbox"]
+    assert sandbox["enabled"] is True
+    assert sandbox["failIfUnavailable"] is True
+    assert sandbox["allowUnsandboxedCommands"] is False
+    assert str(tmp_path.resolve()) in sandbox["filesystem"]["allowRead"]
+    assert str(tmp_path.resolve()) in sandbox["filesystem"]["denyWrite"]
+    assert sandbox["network"] == {"strictAllowlist": True, "allowedDomains": []}

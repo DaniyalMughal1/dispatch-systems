@@ -116,7 +116,9 @@ class SupervisorEngine:
         self.decisions = DecisionCache(config.repo_root)
         self.budget = BudgetManager(config)
         self.supervisor_provider = supervisor_provider or OpenAISupervisor(config.models.supervisor)
-        self.planner_provider = planner_provider or ClaudeProvider(config.models.planner)
+        self.planner_provider = planner_provider or ClaudeProvider.for_repository_inspection(
+            config.models.planner, config.repo_root
+        )
 
     def start(self, *, task: str, spec_path: Path, allowed_paths: tuple[str, ...]) -> RunState:
         self.workspace.require_clean()
@@ -416,7 +418,7 @@ class SupervisorEngine:
         review = self._invoke(
             state,
             "claude",
-            ClaudeProvider(model),
+            ClaudeProvider.for_repository_inspection(model, self.config.repo_root),
             reviewer_prompt(
                 state.plan or {}, self.workspace.diff(state.baseline_commit), risk, gate_output
             ),

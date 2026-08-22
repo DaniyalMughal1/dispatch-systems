@@ -5,8 +5,11 @@ the Dispatch application. It uses OpenAI as the workflow and architecture brain,
 bounded planning/review tool, and Qwen or Claude for implementation according to semantic risk.
 
 It does **not** dispatch vehicles, change schedules, run production jobs, push branches, merge, or
-deploy. Models never receive shell access. Implementation models return a unified patch; local code
-validates its paths and semantics before applying it.
+deploy. Planning and review models can inspect repository files with `Read`, `Glob`, `Grep`, and
+Claude Code's read-only Bash commands. They run in plan mode with project writes, unsandboxed
+commands, network destinations, custom tools, and sensitive file types blocked. Implementation
+models still receive no tools and return a unified patch; local code validates its paths and
+semantics before applying it.
 
 ## Control flow
 

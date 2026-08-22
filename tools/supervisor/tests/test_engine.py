@@ -4,6 +4,7 @@ import subprocess
 from collections import deque
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 from dispatch_supervisor.engine import Provider, SupervisorEngine
 from dispatch_supervisor.models import (
@@ -267,3 +268,49 @@ def test_engine_stops_unexpected_critical_semantics_before_apply(git_repo: Path)
     assert stopped.phase is RunPhase.ESCALATED
     assert "new protected decision before apply" in (stopped.failure or "")
     assert source.read_text(encoding="utf-8") == "def work() -> int:\n    return 1\n"
+
+
+def test_planning_and_review_use_repository_inspection_providers(git_repo: Path) -> None:
+    supervisor_responses = supervisor_payloads()
+    supervisor_responses[0]["risk"] = "high"
+    supervisor_responses[0]["risk_reasons"] = ["review required"]
+    supervisor_responses[1]["risk"] = "high"
+    supervisor_responses[1]["risk_reasons"] = ["review required"]
+    supervisor = FakeProvider(supervisor_responses)
+    planner = FakeProvider([planner_payload()])
+    reviewer = FakeProvider(
+        [
+            {
+                "clean": True,
+                "findings": [],
+                "fix_instructions": "",
+                **common_confidence(),
+            }
+        ]
+    )
+    builder = FakeProvider(
+        [
+            {
+                "summary": "Updated README",
+                "patch": readme_patch(),
+                "plan_match": True,
+                **common_confidence(),
+            }
+        ]
+    )
+
+    with patch(
+        "dispatch_supervisor.engine.ClaudeProvider.for_repository_inspection",
+        side_effect=[planner, reviewer],
+    ) as inspection_provider:
+        engine = TestEngine(config(git_repo), supervisor_provider=supervisor, builder=builder)
+        planned = engine.start(
+            task="Add the approved README line",
+            spec_path=git_repo / "docs/spec.md",
+            allowed_paths=("README.md",),
+        )
+        finished = engine.approve(planned.run_id, approved_by="tester", note="approved")
+
+    assert finished.phase is RunPhase.COMPLETE
+    assert inspection_provider.call_args_list[0].args == ("opus", git_repo)
+    assert inspection_provider.call_args_list[1].args == ("sonnet", git_repo)
