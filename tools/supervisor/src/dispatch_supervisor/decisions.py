@@ -88,6 +88,29 @@ class DecisionCache:
                 active.append(record)
         return tuple(active)
 
+    def stale(self, repo_root: Path) -> tuple[Decision, ...]:
+        records = self.load_all()
+        superseded = {record.supersedes for record in records if record.supersedes}
+        return tuple(
+            record
+            for record in records
+            if record.decision_id not in superseded and not self._sources_current(record, repo_root)
+        )
+
+    @staticmethod
+    def changed_sources(record: Decision, repo_root: Path) -> tuple[str, ...]:
+        changed: list[str] = []
+        for raw_path, expected_hash in record.source_hashes.items():
+            path = Path(raw_path)
+            if not path.is_absolute():
+                path = repo_root / path
+            if not path.is_file() or sha256_file(path) != expected_hash:
+                try:
+                    changed.append(str(path.relative_to(repo_root)))
+                except ValueError:
+                    changed.append(str(path))
+        return tuple(changed)
+
     @staticmethod
     def _sources_current(record: Decision, repo_root: Path) -> bool:
         for raw_path, expected_hash in record.source_hashes.items():

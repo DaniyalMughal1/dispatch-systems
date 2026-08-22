@@ -6,6 +6,8 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+from dispatch_supervisor.context import REQUIRED_DOCS
+from dispatch_supervisor.decisions import DecisionCache
 from dispatch_supervisor.engine import Provider, SupervisorEngine
 from dispatch_supervisor.models import (
     ConfidenceReport,
@@ -16,6 +18,7 @@ from dispatch_supervisor.models import (
     RunPhase,
     SupervisorConfig,
 )
+from dispatch_supervisor.providers import ClaudeProvider
 
 
 class FakeProvider:
@@ -64,8 +67,8 @@ def config(repo: Path) -> SupervisorConfig:
         models=ModelConfig(
             supervisor="gpt",
             planner="opus",
-            builder_low="qwen",
-            builder_medium="qwen",
+            builder_low="qwen/qwen3-coder-next",
+            builder_medium="qwen/qwen3-coder-next",
             builder_high="sonnet",
             builder_critical="sonnet",
             builder_architecture="opus",
@@ -270,24 +273,20 @@ def test_engine_stops_unexpected_critical_semantics_before_apply(git_repo: Path)
     assert source.read_text(encoding="utf-8") == "def work() -> int:\n    return 1\n"
 
 
-def test_planning_and_review_use_repository_inspection_providers(git_repo: Path) -> None:
+def test_planning_and_review_use_cached_facts_without_repository_tools(git_repo: Path) -> None:
     supervisor_responses = supervisor_payloads()
     supervisor_responses[0]["risk"] = "high"
     supervisor_responses[0]["risk_reasons"] = ["review required"]
     supervisor_responses[1]["risk"] = "high"
     supervisor_responses[1]["risk_reasons"] = ["review required"]
     supervisor = FakeProvider(supervisor_responses)
-    planner = FakeProvider([planner_payload()])
-    reviewer = FakeProvider(
-        [
-            {
-                "clean": True,
-                "findings": [],
-                "fix_instructions": "",
-                **common_confidence(),
-            }
-        ]
-    )
+    plan_reply = planner_payload()
+    review_reply = {
+        "clean": True,
+        "findings": [],
+        "fix_instructions": "",
+        **common_confidence(),
+    }
     builder = FakeProvider(
         [
             {
@@ -300,9 +299,18 @@ def test_planning_and_review_use_repository_inspection_providers(git_repo: Path)
     )
 
     with patch(
-        "dispatch_supervisor.engine.ClaudeProvider.for_repository_inspection",
-        side_effect=[planner, reviewer],
-    ) as inspection_provider:
+        "dispatch_supervisor.engine.ClaudeProvider.invoke",
+        side_effect=[
+            ModelReply(
+                payload=plan_reply,
+                confidence=ConfidenceReport(0.99, "clear and bounded", False),
+            ),
+            ModelReply(
+                payload=review_reply,
+                confidence=ConfidenceReport(0.99, "clear and bounded", False),
+            ),
+        ],
+    ) as claude_invoke:
         engine = TestEngine(config(git_repo), supervisor_provider=supervisor, builder=builder)
         planned = engine.start(
             task="Add the approved README line",
@@ -312,5 +320,69 @@ def test_planning_and_review_use_repository_inspection_providers(git_repo: Path)
         finished = engine.approve(planned.run_id, approved_by="tester", note="approved")
 
     assert finished.phase is RunPhase.COMPLETE
-    assert inspection_provider.call_args_list[0].args == ("opus", git_repo)
-    assert inspection_provider.call_args_list[1].args == ("sonnet", git_repo)
+    assert claude_invoke.call_count == 2
+    for call in claude_invoke.call_args_list:
+        prompt = call.args[0]
+        assert "FACT BUNDLE" in prompt
+    assert isinstance(engine.planner_provider, ClaudeProvider)
+    assert engine.planner_provider.inspection_root is None
+
+
+def test_stage_metrics_report_cache_hits_and_model_reasons(git_repo: Path) -> None:
+    first = TestEngine(
+        config(git_repo),
+        supervisor_provider=FakeProvider(supervisor_payloads()[:2]),
+        planner_provider=FakeProvider([planner_payload()]),
+        builder=FakeProvider([]),
+    ).start(
+        task="Add the approved README line",
+        spec_path=git_repo / "docs/spec.md",
+        allowed_paths=("README.md",),
+    )
+    second = TestEngine(
+        config(git_repo),
+        supervisor_provider=FakeProvider(supervisor_payloads()[:2]),
+        planner_provider=FakeProvider([planner_payload()]),
+        builder=FakeProvider([]),
+    ).start(
+        task="Add the approved README line",
+        spec_path=git_repo / "docs/spec.md",
+        allowed_paths=("README.md",),
+    )
+
+    assert first.stage_metrics[0]["stage"] == "inspection"
+    assert first.stage_metrics[0]["cache_hit"] is False
+    assert second.stage_metrics[0]["cache_hit"] is True
+    assert all(metric["reason"] for metric in second.stage_metrics)
+
+
+def test_settled_decision_is_injected_and_not_re_escalated(git_repo: Path) -> None:
+    DecisionCache(git_repo).append(
+        decision_id="approved-1",
+        decision="Use the approved sentence",
+        why="Already approved in an earlier run",
+        scope="repo",
+        approved_by="tester",
+        source_spec="docs/spec.md",
+        source_paths=tuple(git_repo / path for path in REQUIRED_DOCS)
+        + (git_repo / "docs/spec.md",),
+    )
+    supervisor = FakeProvider(supervisor_payloads()[:2])
+    planner = FakeProvider([planner_payload()])
+    engine = TestEngine(
+        config(git_repo),
+        supervisor_provider=supervisor,
+        planner_provider=planner,
+        builder=FakeProvider([]),
+    )
+
+    planned = engine.start(
+        task="Add the approved README line",
+        spec_path=git_repo / "docs/spec.md",
+        allowed_paths=("README.md",),
+    )
+
+    assert planned.phase is RunPhase.AWAITING_APPROVAL
+    assert planned.plan is not None
+    assert planned.plan["decisions"] == []
+    assert "approved-1" in planner.prompts[0]

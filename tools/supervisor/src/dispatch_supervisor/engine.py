@@ -11,10 +11,11 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from dispatch_supervisor.confidence import ConfidenceCalibrator
-from dispatch_supervisor.context import REQUIRED_DOCS, ContextBuilder
+from dispatch_supervisor.context import REQUIRED_DOCS, ContextBuilder, FactBundleBuilder
 from dispatch_supervisor.decisions import DecisionCache
 from dispatch_supervisor.models import (
     ContextManifest,
+    FactBundle,
     GateResult,
     ModelReply,
     NextAction,
@@ -79,6 +80,8 @@ class BudgetManager:
 
     def record(self, state: RunState, role: str, reply: ModelReply) -> None:
         self._record_call(state, role)
+        state.usage.input_tokens += reply.input_tokens or 0
+        state.usage.output_tokens += reply.output_tokens or 0
         if reply.usage_usd is None:
             state.usage.unpriced_calls += 1
         else:
@@ -116,9 +119,7 @@ class SupervisorEngine:
         self.decisions = DecisionCache(config.repo_root)
         self.budget = BudgetManager(config)
         self.supervisor_provider = supervisor_provider or OpenAISupervisor(config.models.supervisor)
-        self.planner_provider = planner_provider or ClaudeProvider.for_repository_inspection(
-            config.models.planner, config.repo_root
-        )
+        self.planner_provider = planner_provider or ClaudeProvider(config.models.planner)
 
     def start(self, *, task: str, spec_path: Path, allowed_paths: tuple[str, ...]) -> RunState:
         self.workspace.require_clean()
@@ -139,14 +140,19 @@ class SupervisorEngine:
         self.store.create(state)
         try:
             manifest = self._build_context(state)
+            state.phase = RunPhase.INSPECTING
+            self.store.save(state)
+            facts = self._build_fact_bundle(state, manifest)
             state.phase = RunPhase.ANALYZING
             self.store.save(state)
             intake = self._invoke(
                 state,
                 "supervisor",
                 self.supervisor_provider,
-                supervisor_intake_prompt(task, manifest, allowed_paths),
+                supervisor_intake_prompt(task, facts, allowed_paths),
                 INTAKE_SCHEMA,
+                stage="intake",
+                reason="workflow ownership and semantic risk classification",
             )
             state.phase = RunPhase.PLANNING
             self.store.save(state)
@@ -154,16 +160,20 @@ class SupervisorEngine:
                 state,
                 "claude",
                 self.planner_provider,
-                planner_prompt(str(intake.payload["planner_assignment"]), manifest, allowed_paths),
+                planner_prompt(str(intake.payload["planner_assignment"]), facts, allowed_paths),
                 PLAN_SCHEMA,
+                stage="planning",
+                reason="reason about only the unresolved choices after factual inspection",
             )
-            state.plan = plan_reply.payload
+            state.plan = self._without_settled_decisions(plan_reply.payload, facts)
             plan_approval = self._invoke(
                 state,
                 "supervisor",
                 self.supervisor_provider,
-                plan_approval_prompt(task, state.plan, manifest, allowed_paths),
+                plan_approval_prompt(task, state.plan, facts, allowed_paths),
                 PLAN_APPROVAL_SCHEMA,
+                stage="plan_approval",
+                reason="independent workflow approval and final pre-human risk check",
             )
             requested_risk = RiskLevel.maximum(
                 RiskLevel(str(intake.payload["risk"])),
@@ -284,6 +294,8 @@ class SupervisorEngine:
                         prior_feedback=feedback,
                     ),
                     PATCH_SCHEMA,
+                    stage="implementation",
+                    reason=f"approved {state.risk.value}-risk implementation route",
                 )
                 if reply.confidence.needs_human:
                     return self._escalate(state, reply.confidence.reason)
@@ -415,14 +427,21 @@ class SupervisorEngine:
             hard_stops=(),
         )
         gate_output = "\n\n".join(f"{gate.name}: PASS" for gate in gates)
+        facts = self._load_fact_bundle(state)
         review = self._invoke(
             state,
             "claude",
-            ClaudeProvider.for_repository_inspection(model, self.config.repo_root),
+            ClaudeProvider(model),
             reviewer_prompt(
-                state.plan or {}, self.workspace.diff(state.baseline_commit), risk, gate_output
+                state.plan or {},
+                self.workspace.diff(state.baseline_commit),
+                risk,
+                gate_output,
+                facts,
             ),
             REVIEW_SCHEMA,
+            stage="review",
+            reason=f"{state.risk.value}-risk policy or calibrated confidence requires review",
         )
         self.store.write_artifact(
             state.run_id,
@@ -457,6 +476,8 @@ class SupervisorEngine:
                 review_clean=review_clean,
             ),
             VERIFY_SCHEMA,
+            stage="verification",
+            reason="final workflow gate before a local commit",
         )
         flags = tuple(str(item) for item in verification.payload.get("flags", []))
         if flags or not bool(verification.payload["approved"]):
@@ -516,6 +537,38 @@ class SupervisorEngine:
         self.store.save(state)
         return manifest
 
+    def _build_fact_bundle(self, state: RunState, manifest: ContextManifest) -> FactBundle:
+        facts = FactBundleBuilder(self.config.repo_root).build(manifest)
+        self.store.write_artifact(
+            state.run_id,
+            "facts.json",
+            json.dumps(
+                {
+                    "cache_key": facts.cache_key,
+                    "source_hashes": facts.source_hashes,
+                    "facts": facts.facts,
+                    "approximate_tokens": facts.approximate_tokens,
+                },
+                indent=2,
+                sort_keys=True,
+            )
+            + "\n",
+        )
+        metric = {
+            "stage": "inspection",
+            "provider": "local",
+            "model": "deterministic-ast-facts",
+            "input_tokens": 0,
+            "output_tokens": facts.approximate_tokens,
+            "usage_usd": 0.0,
+            "cache_hit": facts.cache_hit,
+            "reason": "collect signatures, types, decisions, tests, imports, and callers",
+        }
+        state.stage_metrics.append(metric)
+        self.store.append_event(state.run_id, "stage_usage", metric)
+        self.store.save(state)
+        return facts
+
     def _load_manifest(self, state: RunState) -> ContextManifest:
         run_dir = self.store.run_dir(state.run_id)
         raw = json.loads((run_dir / "context-manifest.json").read_text(encoding="utf-8"))
@@ -527,6 +580,18 @@ class SupervisorEngine:
             content=(run_dir / "context.txt").read_text(encoding="utf-8"),
         )
 
+    def _load_fact_bundle(self, state: RunState) -> FactBundle:
+        raw = json.loads(
+            (self.store.run_dir(state.run_id) / "facts.json").read_text(encoding="utf-8")
+        )
+        return FactBundle(
+            cache_key=str(raw["cache_key"]),
+            cache_hit=True,
+            source_hashes={str(key): str(value) for key, value in raw["source_hashes"].items()},
+            facts=dict(raw["facts"]),
+            approximate_tokens=int(raw["approximate_tokens"]),
+        )
+
     def _invoke(
         self,
         state: RunState,
@@ -534,10 +599,26 @@ class SupervisorEngine:
         provider: Provider,
         prompt: str,
         response_schema: dict[str, Any],
+        *,
+        stage: str,
+        reason: str,
     ) -> ModelReply:
         last_error: ProviderError | None = None
+        provider_name, model = self._provider_identity(provider)
         for attempt in range(1, 3):
             self.budget.before_call(state, role)
+            self.store.append_event(
+                state.run_id,
+                "model_invoked",
+                {
+                    "stage": stage,
+                    "role": role,
+                    "provider": provider_name,
+                    "model": model,
+                    "attempt": attempt,
+                    "reason": reason,
+                },
+            )
             try:
                 reply = provider.invoke(prompt, response_schema)
             except ProviderError as error:
@@ -551,6 +632,18 @@ class SupervisorEngine:
                 last_error = error
                 continue
             self.budget.record(state, role, reply)
+            metric = {
+                "stage": stage,
+                "provider": provider_name,
+                "model": model,
+                "input_tokens": reply.input_tokens,
+                "output_tokens": reply.output_tokens,
+                "usage_usd": reply.usage_usd,
+                "cache_hit": False,
+                "reason": reason,
+            }
+            state.stage_metrics.append(metric)
+            self.store.append_event(state.run_id, "stage_usage", metric)
             self.store.save(state)
             return reply
         raise last_error or ProviderError(f"{role} provider failed without an error")
@@ -573,6 +666,31 @@ class SupervisorEngine:
         if provider == "openrouter":
             return OpenRouterBuilder(model)
         return ClaudeProvider(model)
+
+    @staticmethod
+    def _provider_identity(provider: Provider) -> tuple[str, str]:
+        if isinstance(provider, OpenRouterBuilder):
+            return "openrouter", provider.model
+        if isinstance(provider, OpenAISupervisor):
+            return "openai", provider.model
+        if isinstance(provider, ClaudeProvider):
+            return "claude", provider.model
+        return provider.__class__.__name__, str(getattr(provider, "model", "test-double"))
+
+    @staticmethod
+    def _without_settled_decisions(plan: dict[str, Any], facts: FactBundle) -> dict[str, Any]:
+        settled = {
+            re.sub(r"\s+", " ", str(item.get("decision", ""))).strip().casefold()
+            for item in facts.facts.get("settled_decisions", [])
+            if isinstance(item, dict)
+        }
+        filtered = dict(plan)
+        filtered["decisions"] = [
+            decision
+            for decision in plan.get("decisions", [])
+            if re.sub(r"\s+", " ", str(decision)).strip().casefold() not in settled
+        ]
+        return filtered
 
     def _cache_plan_decisions(self, state: RunState, approved_by: str) -> None:
         source_paths = tuple(self.config.repo_root / path for path in REQUIRED_DOCS) + (

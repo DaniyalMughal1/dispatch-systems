@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import ast
 import fnmatch
+import hashlib
+import json
 import subprocess
 from collections import deque
 from pathlib import Path
+from typing import Any
 
-from dispatch_supervisor.decisions import DecisionCache
-from dispatch_supervisor.models import ContextManifest
+from dispatch_supervisor.decisions import DecisionCache, sha256_file
+from dispatch_supervisor.models import ContextManifest, FactBundle
 
 REQUIRED_DOCS = (
     "CLAUDE.md",
@@ -172,3 +175,186 @@ class ContextBuilder:
         if any(checked.is_symlink() for checked in (candidate, *candidate.parents)):
             return False
         return self._is_safe_text_file(candidate)
+
+
+class FactBundleBuilder:
+    """Extract and cache repository facts without using a reasoning model."""
+
+    MAX_FACTS_PER_GROUP = 120
+
+    def __init__(self, repo_root: Path) -> None:
+        self.repo_root = repo_root.resolve()
+        self.cache_dir = self.repo_root / ".supervisor" / "knowledge" / "facts"
+
+    def build(self, manifest: ContextManifest) -> FactBundle:
+        source_hashes = self._source_hashes(manifest)
+        cache_key = hashlib.sha256(json.dumps(source_hashes, sort_keys=True).encode()).hexdigest()
+        cached = self.cache_dir / f"{cache_key}.json"
+        if cached.is_file():
+            raw: dict[str, Any] = json.loads(cached.read_text(encoding="utf-8"))
+            facts = dict(raw["facts"])
+            return FactBundle(
+                cache_key=cache_key,
+                cache_hit=True,
+                source_hashes=source_hashes,
+                facts=facts,
+                approximate_tokens=max(1, len(json.dumps(facts)) // 4),
+            )
+
+        facts = self._extract(manifest)
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        cached.write_text(
+            json.dumps({"facts": facts, "source_hashes": source_hashes}, indent=2, sort_keys=True)
+            + "\n",
+            encoding="utf-8",
+        )
+        return FactBundle(
+            cache_key=cache_key,
+            cache_hit=False,
+            source_hashes=source_hashes,
+            facts=facts,
+            approximate_tokens=max(1, len(json.dumps(facts)) // 4),
+        )
+
+    def _source_hashes(self, manifest: ContextManifest) -> dict[str, str]:
+        hashes = {
+            path: sha256_file(self.repo_root / path)
+            for path in manifest.included_files
+            if (self.repo_root / path).is_file()
+        }
+        decisions_path = self.repo_root / ".supervisor" / "knowledge" / "decisions.jsonl"
+        if decisions_path.is_file():
+            hashes[".supervisor/knowledge/decisions.jsonl"] = sha256_file(decisions_path)
+        return hashes
+
+    def _extract(self, manifest: ContextManifest) -> dict[str, Any]:
+        signatures: dict[str, list[str]] = {}
+        types: dict[str, list[str]] = {}
+        imports: dict[str, list[str]] = {}
+        definitions: set[str] = set()
+
+        for relative in manifest.included_files:
+            path = self.repo_root / relative
+            if path.suffix != ".py":
+                continue
+            try:
+                tree = ast.parse(path.read_text(encoding="utf-8"))
+            except (OSError, SyntaxError, UnicodeDecodeError):
+                continue
+            file_signatures, file_types, file_imports = self._python_facts(tree)
+            if file_signatures:
+                signatures[relative] = file_signatures[: self.MAX_FACTS_PER_GROUP]
+                definitions.update(
+                    item.split("(", 1)[0].rsplit(" ", 1)[-1] for item in file_signatures
+                )
+            if file_types:
+                types[relative] = file_types[: self.MAX_FACTS_PER_GROUP]
+            if file_imports:
+                imports[relative] = file_imports[: self.MAX_FACTS_PER_GROUP]
+
+        decisions = DecisionCache(self.repo_root)
+        active = decisions.active(self.repo_root)
+        stale = decisions.stale(self.repo_root)
+        return {
+            "source_files": list(manifest.included_files),
+            "excluded_files": list(manifest.excluded_files),
+            "signatures": signatures,
+            "types": types,
+            "imports": imports,
+            "callers": self._callers(definitions),
+            "relevant_tests": [
+                path
+                for path in manifest.included_files
+                if "/test" in f"/{path}" or Path(path).name.startswith("test_")
+            ],
+            "document_facts": self._document_facts(manifest.included_files),
+            "settled_decisions": [
+                {
+                    "id": item.decision_id,
+                    "decision": item.decision,
+                    "why": item.why,
+                    "affected_paths": list(item.affected_paths),
+                }
+                for item in active
+            ],
+            "stale_decisions": [
+                {
+                    "id": item.decision_id,
+                    "decision": item.decision,
+                    "changed_sources": list(decisions.changed_sources(item, self.repo_root)),
+                }
+                for item in stale
+            ],
+        }
+
+    @staticmethod
+    def _python_facts(tree: ast.AST) -> tuple[list[str], list[str], list[str]]:
+        signatures: list[str] = []
+        types: list[str] = []
+        imports: list[str] = []
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                prefix = "async def" if isinstance(node, ast.AsyncFunctionDef) else "def"
+                returns = f" -> {ast.unparse(node.returns)}" if node.returns else ""
+                signatures.append(f"{prefix} {node.name}({ast.unparse(node.args)}){returns}")
+            elif isinstance(node, ast.ClassDef):
+                bases = ", ".join(ast.unparse(base) for base in node.bases)
+                signatures.append(f"class {node.name}({bases})" if bases else f"class {node.name}")
+                types.append(f"class {node.name}")
+            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                types.append(f"{node.target.id}: {ast.unparse(node.annotation)}")
+            elif isinstance(node, ast.Import):
+                imports.extend(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                imports.append(f"{node.module}: " + ", ".join(alias.name for alias in node.names))
+        return signatures, types, sorted(set(imports))
+
+    def _callers(self, definitions: set[str]) -> dict[str, list[str]]:
+        if not definitions:
+            return {}
+        callers: dict[str, list[str]] = {}
+        result = subprocess.run(
+            ["git", "ls-files", "*.py"],
+            cwd=self.repo_root,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        for relative in result.stdout.splitlines():
+            path = self.repo_root / relative
+            try:
+                tree = ast.parse(path.read_text(encoding="utf-8"))
+            except (OSError, SyntaxError, UnicodeDecodeError):
+                continue
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                name = self._called_name(node.func)
+                if name in definitions:
+                    locations = callers.setdefault(name, [])
+                    if len(locations) < self.MAX_FACTS_PER_GROUP:
+                        locations.append(f"{relative}:{node.lineno}")
+        return callers
+
+    def _document_facts(self, paths: tuple[str, ...]) -> dict[str, list[str]]:
+        facts: dict[str, list[str]] = {}
+        for relative in paths:
+            path = self.repo_root / relative
+            if path.suffix.lower() not in {".md", ".txt"}:
+                continue
+            selected = [
+                line.strip()
+                for line in path.read_text(encoding="utf-8").splitlines()
+                if line.strip().startswith(("#", "- ", "* "))
+            ]
+            if selected:
+                facts[relative] = selected[: self.MAX_FACTS_PER_GROUP]
+        return facts
+
+    @staticmethod
+    def _called_name(node: ast.expr) -> str | None:
+        if isinstance(node, ast.Name):
+            return node.id
+        if isinstance(node, ast.Attribute):
+            return node.attr
+        return None

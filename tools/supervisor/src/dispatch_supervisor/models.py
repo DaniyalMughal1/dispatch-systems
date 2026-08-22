@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -31,6 +32,7 @@ class RiskLevel(StrEnum):
 class RunPhase(StrEnum):
     CREATED = "created"
     CONTEXT_READY = "context_ready"
+    INSPECTING = "inspecting"
     ANALYZING = "analyzing"
     PLANNING = "planning"
     AWAITING_APPROVAL = "awaiting_approval"
@@ -123,6 +125,19 @@ class ContextManifest:
 
 
 @dataclass(frozen=True)
+class FactBundle:
+    cache_key: str
+    cache_hit: bool
+    source_hashes: dict[str, str]
+    facts: dict[str, Any]
+    approximate_tokens: int
+
+    @property
+    def content(self) -> str:
+        return json.dumps(self.facts, indent=2, sort_keys=True)
+
+
+@dataclass(frozen=True)
 class RiskAssessment:
     level: RiskLevel
     reasons: tuple[str, ...]
@@ -150,6 +165,8 @@ class UsageLedger:
     supervisor_calls: int = 0
     builder_calls: int = 0
     unpriced_calls: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
 
 
 @dataclass
@@ -170,6 +187,7 @@ class RunState:
     pending_question: str | None = None
     changed_paths: list[str] = field(default_factory=list)
     gate_results: list[dict[str, Any]] = field(default_factory=list)
+    stage_metrics: list[dict[str, Any]] = field(default_factory=list)
     usage: UsageLedger = field(default_factory=UsageLedger)
     started_at: str = ""
     updated_at: str = ""

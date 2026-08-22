@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from dispatch_supervisor.models import ContextManifest, RiskAssessment
+from dispatch_supervisor.models import ContextManifest, FactBundle, RiskAssessment
 
 CONFIDENCE_PROPERTIES: dict[str, Any] = {
     "confidence": {"type": "number", "minimum": 0, "maximum": 1},
@@ -97,9 +97,7 @@ VERIFY_SCHEMA = schema(
 )
 
 
-def supervisor_intake_prompt(
-    task: str, manifest: ContextManifest, allowed_paths: tuple[str, ...]
-) -> str:
+def supervisor_intake_prompt(task: str, facts: FactBundle, allowed_paths: tuple[str, ...]) -> str:
     return f"""You are the architectural brain and workflow owner for Dispatch Systems.
 You own state transitions, risk classification, stopping conditions, budgets, and routing.
 Claude is a bounded planning/review tool. The implementation model cannot make architecture
@@ -116,21 +114,26 @@ TASK:
 EXPLICIT ALLOWED PATHS:
 {json.dumps(allowed_paths)}
 
-BOUNDED CONTEXT ({manifest.line_count} lines):
-{manifest.content}
+FACT BUNDLE ({facts.approximate_tokens} approximate tokens; cache key {facts.cache_key}):
+{facts.content}
 
 Classify the work and produce a concise assignment for the Claude planner. Never approve work
-outside the allowed paths. State uncertainty instead of guessing."""
+outside the allowed paths. Treat settled_decisions as binding constraints. A settled decision is
+not unresolved and must not be escalated again unless the bundle identifies it as stale because a
+source hash changed, or the task creates a concrete conflict with it. State uncertainty instead of
+guessing."""
 
 
-def planner_prompt(
-    assignment: str, manifest: ContextManifest, allowed_paths: tuple[str, ...]
-) -> str:
+def planner_prompt(assignment: str, facts: FactBundle, allowed_paths: tuple[str, ...]) -> str:
     return f"""You are a planning tool controlled by an external supervisor. Produce a plan only.
 You do not own state, approvals, routing, budget, or stopping conditions. You cannot expand scope.
 If architecture, spec, public API, dependencies, safety, solver variables, objective ordering,
 feasibility, hard constraints, or scheduler strategy may change, add the corresponding hard-stop
-flag. Only plan changes within the explicit allowed paths.
+flag. Only plan changes within the explicit allowed paths. The supplied bundle is the completed
+repository-inspection stage. Do not reread the repository or re-derive its facts. Treat every
+settled_decision as binding and omit it from decisions. The decisions field is only for genuinely
+new unresolved choices. Revisit a prior decision only when it is listed under stale_decisions or
+when you name a concrete conflict with the current task.
 
 ASSIGNMENT:
 {assignment}
@@ -138,22 +141,24 @@ ASSIGNMENT:
 ALLOWED PATHS:
 {json.dumps(allowed_paths)}
 
-CONTEXT:
-{manifest.content}"""
+FACT BUNDLE:
+{facts.content}"""
 
 
 def plan_approval_prompt(
     task: str,
     plan: dict[str, Any],
-    manifest: ContextManifest,
+    facts: FactBundle,
     allowed_paths: tuple[str, ...],
 ) -> str:
     return f"""You are the workflow owner. Claude has returned a plan, but it has no authority to
-approve or expand it. Verify the plan against the repository rules, task, context, and explicit
+approve or expand it. Verify the plan against the repository rules, task, fact bundle, and explicit
 allowed paths. Classify semantic risk. Optimizer work is critical based on behavior, including
 solver variables, objective ordering, feasibility, hard constraints, and scheduler strategy, not
 directory names. Flag architecture/spec/public-API/dependency/safety decisions. If the plan is
-unsound, set approved=false and write the exact human question.
+unsound, set approved=false and write the exact human question. Do not re-escalate a settled
+decision unless it is stale because a source hash changed or the plan identifies a concrete
+conflict. Escalate only genuinely new unresolved decisions.
 
 TASK:
 {task}
@@ -164,8 +169,8 @@ ALLOWED PATHS:
 CLAUDE PLAN:
 {json.dumps(plan, indent=2)}
 
-CONTEXT:
-{manifest.content}"""
+FACT BUNDLE:
+{facts.content}"""
 
 
 def builder_prompt(
@@ -198,11 +203,16 @@ def reviewer_prompt(
     diff_text: str,
     risk: RiskAssessment,
     gate_output: str,
+    facts: FactBundle,
 ) -> str:
     return f"""Review only the supplied diff against the frozen plan. Do not modify files. Find
 correctness bugs, scope drift, missing error paths, weak tests, public API changes, and optimizer
 semantic changes. For critical work, verify the implementation matches the human-approved Opus
 analysis. A passing test suite is evidence, not proof.
+
+Use the supplied fact bundle from the inspection stage. Do not reread the repository. Settled
+decisions remain binding unless the bundle marks them stale or the diff creates a concrete
+conflict.
 
 APPROVED PLAN:
 {json.dumps(plan, indent=2)}
@@ -212,6 +222,9 @@ DETERMINISTIC RISK:
 
 GATE OUTPUT:
 {gate_output}
+
+FACT BUNDLE:
+{facts.content}
 
 DIFF:
 {diff_text}"""

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from dispatch_supervisor.context import ContextBuilder
+from dispatch_supervisor.context import ContextBuilder, FactBundleBuilder
 from dispatch_supervisor.decisions import DecisionCache
 
 
@@ -64,3 +64,43 @@ def test_stale_decision_is_not_loaded(git_repo: Path) -> None:
     architecture.write_text("# Architecture\nChanged.\n", encoding="utf-8")
 
     assert cache.active(git_repo) == ()
+    assert cache.stale(git_repo)[0].decision_id == "d1"
+    assert cache.changed_sources(cache.stale(git_repo)[0], git_repo) == ("docs/ARCHITECTURE.md",)
+
+
+def test_fact_bundle_extracts_compact_code_facts_and_reuses_cache(git_repo: Path) -> None:
+    source = git_repo / "apps/api/src/dispatch_api/example.py"
+    caller = git_repo / "apps/api/tests/test_example.py"
+    source.parent.mkdir(parents=True)
+    caller.parent.mkdir(parents=True)
+    source.write_text(
+        "from pathlib import Path\n\n"
+        "class Result:\n"
+        "    value: int\n\n"
+        "def calculate(path: Path, scale: int = 1) -> Result:\n"
+        "    return Result()\n",
+        encoding="utf-8",
+    )
+    caller.write_text(
+        "from dispatch_api.example import calculate\n\n"
+        "def test_calculate() -> None:\n"
+        "    calculate(None)\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "add", "."], cwd=git_repo, check=True)
+    subprocess.run(["git", "commit", "-m", "add source"], cwd=git_repo, check=True)
+    manifest = ContextBuilder(git_repo).build(
+        git_repo / "docs/spec.md",
+        ("apps/api/src/dispatch_api/example.py",),
+    )
+
+    first = FactBundleBuilder(git_repo).build(manifest)
+    second = FactBundleBuilder(git_repo).build(manifest)
+
+    assert first.cache_hit is False
+    assert second.cache_hit is True
+    signatures = first.facts["signatures"]["apps/api/src/dispatch_api/example.py"]
+    assert any("calculate" in signature and "Result" in signature for signature in signatures)
+    assert "pathlib: Path" in first.facts["imports"]["apps/api/src/dispatch_api/example.py"]
+    assert first.facts["callers"]["calculate"] == ["apps/api/tests/test_example.py:4"]
+    assert first.facts["relevant_tests"] == ["apps/api/tests/test_example.py"]
