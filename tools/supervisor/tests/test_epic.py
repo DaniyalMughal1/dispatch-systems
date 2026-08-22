@@ -148,7 +148,13 @@ def write_roadmap(
     path = repo / "docs" / "roadmap.json"
     path.write_text(
         json.dumps(
-            {"version": 1, "epic_id": epic_id, "title": "Test epic", "tasks": tasks},
+            {
+                "version": 2,
+                "epic_id": epic_id,
+                "title": "Test epic",
+                "plan_change_approval": None,
+                "tasks": tasks,
+            },
             indent=2,
         )
         + "\n",
@@ -170,10 +176,12 @@ def task(
     *,
     dependencies: list[str] | None = None,
     status: str = "pending",
+    stage: str = "phase-3d",
 ) -> dict[str, Any]:
     return {
         "id": task_id,
         "title": f"Implement {task_id}",
+        "stage": stage,
         "status": status,
         "spec_path": f"docs/specs/{task_id}.md",
         "allowed_paths": [f"work/{task_id}.txt"],
@@ -407,6 +415,31 @@ def test_roadmap_rejects_unknown_dependencies_cycles_and_missing_specs(
     cycle.write_text(json.dumps(missing_raw), encoding="utf-8")
     with pytest.raises(ValueError, match="spec is missing"):
         load_roadmap(cycle, git_repo)
+
+
+def test_completed_build_plan_stage_is_not_reproposed(git_repo: Path) -> None:
+    roadmap = write_roadmap(git_repo, [task("redo-constraints", stage="phase-3c")])
+
+    with pytest.raises(ValueError, match="re-proposes completed build-plan stage phase-3c"):
+        load_roadmap(roadmap, git_repo)
+
+
+def test_out_of_order_stage_requires_explicit_human_plan_change(git_repo: Path) -> None:
+    roadmap = write_roadmap(git_repo, [task("premature-ui", stage="frontend")])
+
+    with pytest.raises(ValueError, match="out of order.*active stage phase-3d"):
+        load_roadmap(roadmap, git_repo)
+
+    raw = json.loads(roadmap.read_text(encoding="utf-8"))
+    raw["plan_change_approval"] = {
+        "approved_by": "human-owner",
+        "approved_at": "2026-08-22T12:00:00+00:00",
+        "reason": "Approved a deliberate sequencing exception.",
+        "stages": ["frontend"],
+    }
+    roadmap.write_text(json.dumps(raw), encoding="utf-8")
+
+    assert load_roadmap(roadmap, git_repo).plan_change_approval is not None
 
 
 def _git(repo: Path, *arguments: str) -> str:

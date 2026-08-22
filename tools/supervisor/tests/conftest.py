@@ -13,6 +13,18 @@ def git_repo(tmp_path: Path) -> Path:
         "docs/PRODUCT.md": "# Product\nMVP only.\n",
         "docs/ARCHITECTURE.md": "# Architecture\nNo decisions yet.\n",
         "docs/DEVELOPMENT_WORKFLOW.md": "# Workflow\nHuman approval is mandatory.\n",
+        "docs/BUILD_PLAN.md": (
+            "# Build plan\n\n```json supervisor-build-plan\n"
+            '{"version":1,"current_stage":"phase-3d","stages":['
+            '{"id":"phase-3c","title":"Constraints","status":"complete",'
+            '"summary":"Constraint foundation exists."},'
+            '{"id":"phase-3d","title":"Scheduler","status":"active",'
+            '"summary":"Build the deterministic scheduler."},'
+            '{"id":"frontend","title":"Frontend","status":"planned",'
+            '"summary":"Build the operator UI."}]}'
+            "\n```\n\n## Not yet\n\n- Frontend.\n\n## Development loop\n\n"
+            "Spec, approve, build, test.\n\n## MVP success metric\n\nZero violations.\n"
+        ),
         "docs/spec.md": "# Feature spec\nUpdate the ordinary documentation.\n",
         "README.md": "# Before\n",
         ".gitignore": ".supervisor/\n",

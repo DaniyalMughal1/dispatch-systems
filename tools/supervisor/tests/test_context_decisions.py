@@ -25,6 +25,9 @@ def test_context_includes_required_docs_allowed_target_and_related_test(git_repo
     )
 
     assert "CLAUDE.md" in manifest.included_files
+    assert "docs/BUILD_PLAN.md" in manifest.included_files
+    assert "Current stage: phase-3d" in manifest.content
+    assert "supervisor-build-plan" not in manifest.content
     assert "apps/api/src/dispatch_api/example.py" in manifest.included_files
     assert "apps/api/tests/test_example.py" in manifest.included_files
     assert "README.md" not in manifest.included_files
@@ -104,3 +107,7 @@ def test_fact_bundle_extracts_compact_code_facts_and_reuses_cache(git_repo: Path
     assert "pathlib: Path" in first.facts["imports"]["apps/api/src/dispatch_api/example.py"]
     assert first.facts["callers"]["calculate"] == ["apps/api/tests/test_example.py:4"]
     assert first.facts["relevant_tests"] == ["apps/api/tests/test_example.py"]
+    assert "docs/BUILD_PLAN.md" in first.source_hashes
+    build_plan_facts = first.facts["document_facts"]["docs/BUILD_PLAN.md"]
+    assert build_plan_facts[0] == "- Current stage: phase-3d (Scheduler)"
+    assert all("supervisor-build-plan" not in fact for fact in build_plan_facts)

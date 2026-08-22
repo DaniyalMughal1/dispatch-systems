@@ -16,6 +16,7 @@ from math import ceil
 from pathlib import Path
 from typing import Any, Protocol
 
+from dispatch_supervisor.build_plan import BuildPlan, BuildStageStatus, load_build_plan
 from dispatch_supervisor.engine import SupervisorEngine
 from dispatch_supervisor.models import (
     RiskAssessment,
@@ -28,7 +29,7 @@ from dispatch_supervisor.policy import ModelRouter
 from dispatch_supervisor.store import utc_now
 from dispatch_supervisor.workspace import Workspace, WorkspaceError
 
-ROADMAP_VERSION = 1
+ROADMAP_VERSION = 2
 ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 
 
@@ -56,6 +57,7 @@ class EpicPhase(StrEnum):
 class RoadmapTask:
     task_id: str
     title: str
+    stage: str
     status: RoadmapTaskStatus
     spec_path: str
     allowed_paths: tuple[str, ...]
@@ -70,6 +72,15 @@ class Roadmap:
     tasks: tuple[RoadmapTask, ...]
     path: Path
     sha256: str
+    plan_change_approval: PlanChangeApproval | None
+
+
+@dataclass(frozen=True)
+class PlanChangeApproval:
+    approved_by: str
+    approved_at: str
+    reason: str
+    stages: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -186,8 +197,9 @@ def load_roadmap(path: Path, repo_root: Path) -> Roadmap:
         raise ValueError("roadmap must live inside the repository") from error
     raw_bytes = resolved.read_bytes()
     raw: Any = json.loads(raw_bytes)
-    if not isinstance(raw, dict) or set(raw) != {"version", "epic_id", "title", "tasks"}:
-        raise ValueError("roadmap must contain exactly version, epic_id, title, and tasks")
+    required = {"version", "epic_id", "title", "plan_change_approval", "tasks"}
+    if not isinstance(raw, dict) or set(raw) != required:
+        raise ValueError(f"roadmap must contain exactly {sorted(required)}")
     if raw["version"] != ROADMAP_VERSION:
         raise ValueError(f"unsupported roadmap version: {raw['version']!r}")
     epic_id = _required_string(raw["epic_id"], "epic_id")
@@ -197,6 +209,7 @@ def load_roadmap(path: Path, repo_root: Path) -> Roadmap:
     if not isinstance(raw["tasks"], list) or not raw["tasks"]:
         raise ValueError("roadmap tasks must be a non-empty array")
     tasks = tuple(_parse_task(item, index) for index, item in enumerate(raw["tasks"]))
+    approval = _parse_plan_change_approval(raw["plan_change_approval"])
     ids = [task.task_id for task in tasks]
     if len(ids) != len(set(ids)):
         raise ValueError("roadmap task IDs must be unique")
@@ -211,12 +224,14 @@ def load_roadmap(path: Path, repo_root: Path) -> Roadmap:
         if not spec.is_file():
             raise ValueError(f"task {task.task_id} spec is missing: {task.spec_path}")
     _reject_cycles(tasks)
+    _validate_build_plan_alignment(tasks, load_build_plan(repo_root), approval)
     return Roadmap(
         epic_id=epic_id,
         title=title,
         tasks=tasks,
         path=resolved,
         sha256=hashlib.sha256(raw_bytes).hexdigest(),
+        plan_change_approval=approval,
     )
 
 
@@ -224,6 +239,7 @@ def _parse_task(raw: Any, index: int) -> RoadmapTask:
     required = {
         "id",
         "title",
+        "stage",
         "status",
         "spec_path",
         "allowed_paths",
@@ -246,12 +262,58 @@ def _parse_task(raw: Any, index: int) -> RoadmapTask:
     return RoadmapTask(
         task_id=task_id,
         title=_required_string(raw["title"], f"task {task_id} title"),
+        stage=_required_string(raw["stage"], f"task {task_id} stage"),
         status=RoadmapTaskStatus(raw["status"]),
         spec_path=spec_path,
         allowed_paths=allowed,
         dependencies=dependencies,
         completion_criteria=criteria,
     )
+
+
+def _parse_plan_change_approval(raw: Any) -> PlanChangeApproval | None:
+    if raw is None:
+        return None
+    required = {"approved_by", "approved_at", "reason", "stages"}
+    if not isinstance(raw, dict) or set(raw) != required:
+        raise ValueError(f"plan_change_approval must contain exactly {sorted(required)}")
+    approved_at = _required_string(raw["approved_at"], "plan_change_approval.approved_at")
+    try:
+        parsed = datetime.fromisoformat(approved_at)
+    except ValueError as error:
+        raise ValueError("plan_change_approval.approved_at must be ISO-8601") from error
+    if parsed.tzinfo is None:
+        raise ValueError("plan_change_approval.approved_at must include a timezone")
+    return PlanChangeApproval(
+        approved_by=_required_string(raw["approved_by"], "plan_change_approval.approved_by"),
+        approved_at=approved_at,
+        reason=_required_string(raw["reason"], "plan_change_approval.reason"),
+        stages=_string_tuple(raw["stages"], "plan_change_approval.stages", nonempty=True),
+    )
+
+
+def _validate_build_plan_alignment(
+    tasks: tuple[RoadmapTask, ...],
+    build_plan: BuildPlan,
+    approval: PlanChangeApproval | None,
+) -> None:
+    approved_stages = set(approval.stages if approval else ())
+    for task in tasks:
+        stage = build_plan.stage(task.stage)
+        if stage.status is BuildStageStatus.COMPLETE:
+            if task.status is not RoadmapTaskStatus.COMPLETE:
+                raise ValueError(
+                    f"task {task.task_id} re-proposes completed build-plan stage {task.stage}"
+                )
+            continue
+        if stage.status is BuildStageStatus.PLANNED and task.stage not in approved_stages:
+            raise ValueError(
+                f"task {task.task_id} is out of order: stage {task.stage} follows active stage "
+                f"{build_plan.current_stage}; record an explicit human plan_change_approval"
+            )
+    unknown_approvals = approved_stages - {stage.stage_id for stage in build_plan.stages}
+    if unknown_approvals:
+        raise ValueError(f"plan_change_approval has unknown stages: {sorted(unknown_approvals)}")
 
 
 def _required_string(value: Any, name: str) -> str:

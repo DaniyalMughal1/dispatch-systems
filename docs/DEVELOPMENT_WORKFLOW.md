@@ -5,6 +5,10 @@ the engineering rules — those live in [`CLAUDE.md`](../CLAUDE.md) and are the 
 truth this workflow exists to enforce. Read CLAUDE.md first; this file tells you the
 order of operations, not the rules themselves.
 
+[`BUILD_PLAN.md`](BUILD_PLAN.md) is the canonical directional roadmap. It records completed work,
+the active stage, later stages, and explicit not-yet scope. It guides sequencing but cannot override
+CLAUDE.md, PRODUCT.md, ARCHITECTURE.md, an approved per-run spec, or this workflow.
+
 Applies to every feature, regardless of size, unless noted otherwise.
 
 ---
@@ -142,6 +146,12 @@ work always pauses. The supervisor also stops when a patch touches an unapproved
 introduces an architecture, specification, public-API, dependency, safety, solver/optimizer,
 scheduler-strategy, or other protected decision. See the supervisor README for the strict
 roadmap schema, caps, persisted epic state, and resume workflow.
+
+Roadmap schema v2 requires a `stage` on every task. The supervisor validates it against
+`docs/BUILD_PLAN.md` before any model call: completed stages cannot be re-proposed, and planned
+later stages hard-stop unless the roadmap records a named, dated, reasoned human
+`plan_change_approval` for the exact stage. The active marker is currently `phase-3d`; this context
+integration does not authorize or begin Phase 3D implementation.
 
 ---
 

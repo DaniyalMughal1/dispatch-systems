@@ -21,6 +21,7 @@ PROTECTED_FILES = {
     "CLAUDE.md",
     "docs/PRODUCT.md",
     "docs/ARCHITECTURE.md",
+    "docs/BUILD_PLAN.md",
 }
 DEPENDENCY_FILES = {
     "pyproject.toml",

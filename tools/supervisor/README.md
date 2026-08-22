@@ -123,7 +123,8 @@ decision or budget change is required. Exit code `1` means failure.
 
 Stage 1 continuous execution reads a versioned JSON roadmap and runs only the tasks listed in that
 file. It never creates, splits, or appends tasks. Array order is the deterministic tie-breaker when
-multiple pending tasks have all dependencies complete.
+multiple pending tasks have all dependencies complete. Roadmap schema v2 also pins every task to a
+stage in `docs/BUILD_PLAN.md`.
 
 ```bash
 uv run --project tools/supervisor python tools/supervisor/run.py start \
@@ -139,22 +140,24 @@ unique and stable, and dependencies must reference another listed task without c
 
 ```json
 {
-  "version": 1,
-  "epic_id": "trip-import-mvp",
-  "title": "Trip import MVP",
+  "version": 2,
+  "epic_id": "phase-3d-slice1",
+  "title": "Phase 3D deterministic solver skeleton",
+  "plan_change_approval": null,
   "tasks": [
     {
-      "id": "trip-import-validation",
-      "title": "Add the approved trip-import validation slice",
+      "id": "phase-3d-solver-skeleton",
+      "title": "Build the approved deterministic solver skeleton",
+      "stage": "phase-3d",
       "status": "pending",
-      "spec_path": "docs/specs/trip-import-validation.md",
+      "spec_path": "docs/specs/phase3d-slice1.md",
       "allowed_paths": [
-        "apps/api/src/dispatch_api/imports.py",
-        "apps/api/tests/test_imports.py"
+        "apps/api/src/dispatch_api/optimizer/**",
+        "apps/api/tests/test_optimizer.py"
       ],
       "dependencies": [],
       "completion_criteria": [
-        "Invalid input returns the specified typed validation error",
+        "The solver maximizes the number of scheduled trips without a hard-constraint violation",
         "The focused and existing API tests pass"
       ]
     }
@@ -162,7 +165,11 @@ unique and stable, and dependencies must reference another listed task without c
 }
 ```
 
-`status` is either `pending` or `complete`. Runtime states such as running, paused, and failed live
+`status` is either `pending` or `complete`. A pending task in a completed build-plan stage is
+rejected, so finished phases cannot be regenerated. A task in a later planned stage hard-stops
+before any model call. A deliberate exception requires `plan_change_approval` with `approved_by`,
+timezone-aware `approved_at`, `reason`, and the exact approved `stages`; this is an auditable human
+plan change, not an automatic supervisor decision. Runtime states such as running, paused, and failed live
 only under `.supervisor/epics/<epic-id>/state.json`; the supervisor never edits the source roadmap
 while executing it. A SHA-256 snapshot pins the roadmap for the entire epic, so changing it pauses
 resume rather than silently changing scope.
@@ -225,7 +232,10 @@ review. High-risk work always gets Claude review. Critical work always gets Opus
 ## Context and knowledge
 
 The context builder always loads `CLAUDE.md`, `docs/PRODUCT.md`, `docs/ARCHITECTURE.md`,
-`docs/DEVELOPMENT_WORKFLOW.md`, and the supplied feature spec. It then selects allowed target files,
+`docs/DEVELOPMENT_WORKFLOW.md`, `docs/BUILD_PLAN.md`, and the supplied feature spec. The build plan
+is lower-precedence directional context: it cannot override the rules, product, architecture,
+approved spec, or workflow. Only a compact governing excerpt is injected on each call; the full
+file hash still participates in fact and decision-cache invalidation. The builder then selects allowed target files,
 matching tests, direct imports, and current validation feedback within the configured line budget.
 Each run stores an exact inclusion/exclusion manifest.
 

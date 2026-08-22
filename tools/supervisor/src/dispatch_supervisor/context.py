@@ -11,6 +11,7 @@ from collections import deque
 from pathlib import Path
 from typing import Any
 
+from dispatch_supervisor.build_plan import BUILD_PLAN_PATH, load_build_plan
 from dispatch_supervisor.decisions import DecisionCache, sha256_file
 from dispatch_supervisor.models import ContextManifest, FactBundle
 
@@ -19,6 +20,7 @@ REQUIRED_DOCS = (
     "docs/PRODUCT.md",
     "docs/ARCHITECTURE.md",
     "docs/DEVELOPMENT_WORKFLOW.md",
+    BUILD_PLAN_PATH,
 )
 
 
@@ -56,7 +58,7 @@ class ContextBuilder:
             if not self._is_repo_text_path(path):
                 excluded.append(self._display_path(path))
                 continue
-            text = path.read_text(encoding="utf-8")
+            text = self._context_text(path)
             lines = text.splitlines()
             if path not in required and line_count + len(lines) > self.max_lines:
                 excluded.append(self._display_path(path))
@@ -80,6 +82,11 @@ class ContextBuilder:
             approximate_tokens=max(1, len(content) // 4),
             content=content,
         )
+
+    def _context_text(self, path: Path) -> str:
+        if self._display_path(path) == BUILD_PLAN_PATH:
+            return load_build_plan(self.repo_root).context_excerpt()
+        return path.read_text(encoding="utf-8")
 
     def _tracked_files(self) -> tuple[str, ...]:
         result = subprocess.run(
@@ -341,6 +348,9 @@ class FactBundleBuilder:
         for relative in paths:
             path = self.repo_root / relative
             if path.suffix.lower() not in {".md", ".txt"}:
+                continue
+            if relative == BUILD_PLAN_PATH:
+                facts[relative] = load_build_plan(self.repo_root).fact_lines()
                 continue
             selected = [
                 line.strip()
