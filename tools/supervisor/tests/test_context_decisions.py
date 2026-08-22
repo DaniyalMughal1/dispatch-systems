@@ -42,6 +42,108 @@ def test_context_requires_an_explicit_allowed_path(git_repo: Path) -> None:
         raise AssertionError("missing allowed paths should fail")
 
 
+def test_new_solver_target_inspects_dependencies_outside_write_allowlist(
+    git_repo: Path,
+) -> None:
+    files = {
+        "docs/spec.md": (
+            "# Solver\nCreate solver.py using SchedulingRequest, DriverVehiclePairing, "
+            "TravelTimeProvider, request validation, and evaluate_pairing_sequence.\n"
+        ),
+        "apps/api/src/dispatch_api/models.py": (
+            "from dataclasses import dataclass\n\n"
+            "@dataclass\nclass SchedulingRequest:\n    trips: list[str]\n\n"
+            "@dataclass\nclass DriverVehiclePairing:\n    driver_id: str\n"
+        ),
+        "apps/api/src/dispatch_api/travel.py": (
+            'class TravelTimeProvider:\n    """Return deterministic travel estimates."""\n'
+        ),
+        "apps/api/src/dispatch_api/constraints.py": (
+            "from dispatch_api.models import DriverVehiclePairing, SchedulingRequest\n"
+            "from dispatch_api.travel import TravelTimeProvider\n\n"
+            "def evaluate_pairing_sequence(\n"
+            "    request: SchedulingRequest, pairing: DriverVehiclePairing, "
+            "provider: TravelTimeProvider\n"
+            ") -> tuple[str, ...]:\n"
+            '    """Return every hard-constraint violation for one pairing."""\n'
+            "    private_implementation_detail = 'must not be dumped into context'\n"
+            "    return (private_implementation_detail,)\n"
+        ),
+        "apps/api/src/dispatch_api/validation.py": (
+            "from dispatch_api.models import SchedulingRequest\n\n"
+            "def validate_scheduling_request(request: SchedulingRequest) -> tuple[str, ...]:\n"
+            '    """Return all input validation errors."""\n'
+            "    return ()\n"
+        ),
+        "apps/api/src/dispatch_api/service.py": (
+            "from dispatch_api.models import SchedulingRequest\n"
+            "from dispatch_api.validation import validate_scheduling_request\n\n"
+            "def validate_before_scheduling(request: SchedulingRequest) -> tuple[str, ...]:\n"
+            "    return validate_scheduling_request(request)\n"
+        ),
+        "apps/api/tests/test_models.py": "from dispatch_api.models import SchedulingRequest\n",
+        "apps/api/tests/test_constraints.py": (
+            "from dispatch_api.constraints import evaluate_pairing_sequence\n"
+        ),
+        "apps/api/tests/test_validation.py": (
+            "from dispatch_api.validation import validate_scheduling_request\n"
+        ),
+        "apps/api/tests/test_travel.py": "from dispatch_api.travel import TravelTimeProvider\n",
+    }
+    for relative, content in files.items():
+        path = git_repo / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=git_repo, check=True)
+    subprocess.run(["git", "commit", "-m", "add solver dependencies"], cwd=git_repo, check=True)
+
+    writable_paths = (
+        "apps/api/src/dispatch_api/solver.py",
+        "apps/api/tests/test_solver.py",
+    )
+    manifest = ContextBuilder(git_repo, max_lines=500).build(
+        git_repo / "docs/spec.md", writable_paths
+    )
+    facts = FactBundleBuilder(git_repo).build(manifest)
+
+    dependencies = {
+        "apps/api/src/dispatch_api/models.py",
+        "apps/api/src/dispatch_api/constraints.py",
+        "apps/api/src/dispatch_api/validation.py",
+        "apps/api/src/dispatch_api/travel.py",
+    }
+    relevant_tests = {
+        "apps/api/tests/test_models.py",
+        "apps/api/tests/test_constraints.py",
+        "apps/api/tests/test_validation.py",
+        "apps/api/tests/test_travel.py",
+    }
+    assert dependencies | relevant_tests <= set(manifest.included_files)
+    assert manifest.writable_paths == writable_paths
+    assert dependencies | relevant_tests <= set(manifest.read_only_files)
+    assert "apps/api/src/dispatch_api/service.py" in manifest.read_only_files
+    assert dependencies | relevant_tests <= set(facts.facts["inspected_read_only_files"])
+    assert facts.facts["writable_paths"] == list(writable_paths)
+    assert "evaluate_pairing_sequence" in " ".join(
+        facts.facts["signatures"]["apps/api/src/dispatch_api/constraints.py"]
+    )
+    assert "SchedulingRequest" in " ".join(
+        facts.facts["types"]["apps/api/src/dispatch_api/models.py"]
+    )
+    assert "hard-constraint violation" in " ".join(
+        facts.facts["contracts"]["apps/api/src/dispatch_api/constraints.py"]
+    )
+    assert facts.facts["callers"]["validate_scheduling_request"] == [
+        "apps/api/src/dispatch_api/service.py:5"
+    ]
+    assert set(facts.facts["relevant_tests"]) >= relevant_tests
+    assert "class SchedulingRequest:" in manifest.content
+    assert "    trips: list[str]" in manifest.content
+    assert "must not be dumped into context" not in manifest.content
+    assert manifest.line_count <= 500
+    assert facts.approximate_tokens < 5_000
+
+
 def test_context_rejects_a_spec_outside_the_repository(git_repo: Path) -> None:
     outside_spec = git_repo.parent / "outside-spec.md"
     outside_spec.write_text("external content", encoding="utf-8")

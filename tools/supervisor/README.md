@@ -235,9 +235,12 @@ The context builder always loads `CLAUDE.md`, `docs/PRODUCT.md`, `docs/ARCHITECT
 `docs/DEVELOPMENT_WORKFLOW.md`, `docs/BUILD_PLAN.md`, and the supplied feature spec. The build plan
 is lower-precedence directional context: it cannot override the rules, product, architecture,
 approved spec, or workflow. Only a compact governing excerpt is injected on each call; the full
-file hash still participates in fact and decision-cache invalidation. The builder then selects allowed target files,
-matching tests, direct imports, and current validation feedback within the configured line budget.
-Each run stores an exact inclusion/exclusion manifest.
+file hash still participates in fact and decision-cache invalidation. `--allow` defines mutation
+scope only. Deterministic inspection separately discovers referenced modules and symbols, follows
+their imports and callers, and selects matching tests anywhere in the same application component.
+Read-only Python files are reduced to compact signatures, types, imports, and contracts instead of
+being dumped wholesale. Each run's `context-manifest.json` records `writable_paths` separately from
+`read_only_files`, alongside the exact inclusion/exclusion manifest.
 
 Human-approved plan decisions are appended to `.supervisor/knowledge/decisions.jsonl`. They are a
 search cache, not a new source of architectural truth. Each record includes hashes of its source

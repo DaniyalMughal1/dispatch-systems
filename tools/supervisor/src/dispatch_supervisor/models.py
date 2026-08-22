@@ -119,6 +119,8 @@ class ModelReply:
 class ContextManifest:
     included_files: tuple[str, ...]
     excluded_files: tuple[str, ...]
+    writable_paths: tuple[str, ...]
+    read_only_files: tuple[str, ...]
     line_count: int
     approximate_tokens: int
     content: str

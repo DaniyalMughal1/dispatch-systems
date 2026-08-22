@@ -6,6 +6,7 @@ import ast
 import fnmatch
 import hashlib
 import json
+import re
 import subprocess
 from collections import deque
 from pathlib import Path
@@ -25,6 +26,8 @@ REQUIRED_DOCS = (
 
 
 class ContextBuilder:
+    MAX_DISCOVERED_FILES = 25
+
     def __init__(self, repo_root: Path, max_lines: int = 2_000) -> None:
         self.repo_root = repo_root.resolve()
         self.max_lines = max_lines
@@ -39,16 +42,19 @@ class ContextBuilder:
                 raise FileNotFoundError(f"required context file is missing: {path}")
 
         tracked = self._tracked_files()
-        candidates = [
+        writable_candidates = [
             self.repo_root / path
             for path in tracked
             if any(fnmatch.fnmatch(path, pattern) for pattern in allowed_paths)
         ]
-        candidates = [path for path in candidates if self._is_repo_text_path(path)]
-        candidates.extend(self._related_tests(candidates, tracked))
-        candidates.extend(self._direct_imports(candidates, tracked))
+        writable_candidates = [
+            path for path in writable_candidates if self._is_repo_text_path(path)
+        ]
+        discovered = self._discover_read_only_context(
+            spec_path, writable_candidates, tracked, allowed_paths
+        )
 
-        ordered = self._deduplicate([*required, *candidates])
+        ordered = self._deduplicate([*required, *writable_candidates, *discovered])
         included: list[str] = []
         excluded: list[str] = []
         sections: list[str] = []
@@ -58,14 +64,16 @@ class ContextBuilder:
             if not self._is_repo_text_path(path):
                 excluded.append(self._display_path(path))
                 continue
-            text = self._context_text(path)
+            relative = self._display_path(path)
+            is_writable = any(fnmatch.fnmatch(relative, pattern) for pattern in allowed_paths)
+            text = self._context_text(path, compact=path not in required and not is_writable)
             lines = text.splitlines()
             if path not in required and line_count + len(lines) > self.max_lines:
-                excluded.append(self._display_path(path))
+                excluded.append(relative)
                 continue
-            included.append(self._display_path(path))
+            included.append(relative)
             line_count += len(lines)
-            sections.append(f"===== {self._display_path(path)} =====\n{text}")
+            sections.append(f"===== {relative} =====\n{text}")
 
         decisions = DecisionCache(self.repo_root).active(self.repo_root)
         if decisions:
@@ -78,15 +86,72 @@ class ContextBuilder:
         return ContextManifest(
             included_files=tuple(included),
             excluded_files=tuple(excluded),
+            writable_paths=allowed_paths,
+            read_only_files=tuple(
+                path
+                for path in included
+                if not any(fnmatch.fnmatch(path, pattern) for pattern in allowed_paths)
+            ),
             line_count=line_count,
             approximate_tokens=max(1, len(content) // 4),
             content=content,
         )
 
-    def _context_text(self, path: Path) -> str:
+    def _context_text(self, path: Path, *, compact: bool = False) -> str:
         if self._display_path(path) == BUILD_PLAN_PATH:
             return load_build_plan(self.repo_root).context_excerpt()
+        if compact and path.suffix == ".py":
+            return self._python_context_excerpt(path)
         return path.read_text(encoding="utf-8")
+
+    def _discover_read_only_context(
+        self,
+        spec_path: Path,
+        writable_candidates: list[Path],
+        tracked: tuple[str, ...],
+        writable_paths: tuple[str, ...],
+    ) -> list[Path]:
+        """Discover bounded inspection inputs independently of mutation scope."""
+        spec_text = spec_path.read_text(encoding="utf-8")
+        component_prefixes = self._component_prefixes(writable_paths)
+        referenced = self._referenced_python_files(spec_text, tracked, component_prefixes)
+        seeds = self._deduplicate([*writable_candidates, *referenced])
+        imports = self._direct_imports(seeds, tracked)
+        sources = self._deduplicate([*seeds, *imports])
+        callers = self._callers(sources, tracked, component_prefixes)
+        tests = self._related_tests(
+            [*sources, *callers], tracked, spec_text, component_prefixes=component_prefixes
+        )
+        writable = {path.resolve() for path in writable_candidates}
+        return [
+            path
+            for path in self._deduplicate([*sources, *callers, *tests])
+            if path.resolve() not in writable
+        ][: self.MAX_DISCOVERED_FILES]
+
+    def _referenced_python_files(
+        self, spec_text: str, tracked: tuple[str, ...], component_prefixes: tuple[str, ...]
+    ) -> list[Path]:
+        identifiers = set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", spec_text))
+        words = {word.lower() for word in identifiers}
+        scored: list[tuple[int, str, Path]] = []
+        for relative in tracked:
+            path = self.repo_root / relative
+            if (
+                path.suffix != ".py"
+                or self._is_test_path(relative)
+                or not any(relative.startswith(prefix) for prefix in component_prefixes)
+            ):
+                continue
+            tree = self._parse_python(path)
+            if tree is None:
+                continue
+            definitions = self._defined_names(tree)
+            stem_words = set(path.stem.lower().split("_"))
+            score = 4 * len(definitions & identifiers) + 3 * len(stem_words & words)
+            if score:
+                scored.append((-score, relative, path))
+        return [path for _score, _relative, path in sorted(scored)]
 
     def _tracked_files(self) -> tuple[str, ...]:
         result = subprocess.run(
@@ -98,14 +163,39 @@ class ContextBuilder:
         )
         return tuple(line for line in result.stdout.splitlines() if line)
 
-    def _related_tests(self, paths: list[Path], tracked: tuple[str, ...]) -> list[Path]:
-        stems = {path.stem.removeprefix("test_") for path in paths}
-        return [
-            self.repo_root / tracked_path
-            for tracked_path in tracked
-            if "/test" in tracked_path
-            and any(stem and stem in Path(tracked_path).stem for stem in stems)
-        ]
+    def _related_tests(
+        self,
+        paths: list[Path],
+        tracked: tuple[str, ...],
+        reference_text: str = "",
+        component_prefixes: tuple[str, ...] = (),
+    ) -> list[Path]:
+        source_modules = {self._module_name(path) for path in paths if path.suffix == ".py"}
+        source_modules.discard("")
+        source_stems = {path.stem.removeprefix("test_") for path in paths}
+        referenced_words = {
+            word.lower() for word in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", reference_text)
+        }
+        related: list[Path] = []
+        for relative in tracked:
+            if not self._is_test_path(relative) or (
+                component_prefixes
+                and not any(relative.startswith(prefix) for prefix in component_prefixes)
+            ):
+                continue
+            path = self.repo_root / relative
+            tree = self._parse_python(path)
+            if tree is None:
+                continue
+            imported = self._imported_modules(tree)
+            test_words = set(path.stem.lower().removeprefix("test_").split("_"))
+            if (
+                any(stem and stem in path.stem for stem in source_stems)
+                or bool(imported & source_modules)
+                or bool(test_words & referenced_words)
+            ):
+                related.append(path)
+        return related
 
     def _direct_imports(self, paths: list[Path], tracked: tuple[str, ...]) -> list[Path]:
         modules = {
@@ -116,22 +206,141 @@ class ContextBuilder:
         seen: set[Path] = set(queue)
         while queue and len(discovered) < 25:
             path = queue.popleft()
-            try:
-                tree = ast.parse(path.read_text(encoding="utf-8"))
-            except (OSError, SyntaxError, UnicodeDecodeError):
+            tree = self._parse_python(path)
+            if tree is None:
                 continue
-            names: set[str] = set()
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Import):
-                    names.update(alias.name for alias in node.names)
-                elif isinstance(node, ast.ImportFrom) and node.module:
-                    names.add(node.module)
-            for name in names:
+            for name in self._imported_modules(tree):
                 related = modules.get(name)
                 if related and related not in seen:
                     seen.add(related)
                     discovered.append(related)
+                    queue.append(related)
         return discovered
+
+    def _callers(
+        self,
+        paths: list[Path],
+        tracked: tuple[str, ...],
+        component_prefixes: tuple[str, ...],
+    ) -> list[Path]:
+        modules = {self._module_name(path) for path in paths if path.suffix == ".py"}
+        modules.discard("")
+        definitions: set[str] = set()
+        for path in paths:
+            tree = self._parse_python(path)
+            if tree is not None:
+                definitions.update(self._defined_names(tree))
+        callers: list[Path] = []
+        selected = {path.resolve() for path in paths}
+        for relative in tracked:
+            path = self.repo_root / relative
+            if (
+                path.suffix != ".py"
+                or path.resolve() in selected
+                or self._is_test_path(relative)
+                or not any(relative.startswith(prefix) for prefix in component_prefixes)
+            ):
+                continue
+            tree = self._parse_python(path)
+            if tree is None:
+                continue
+            called = {
+                self._called_name(node.func)
+                for node in ast.walk(tree)
+                if isinstance(node, ast.Call)
+            }
+            if self._imported_modules(tree) & modules or definitions & called:
+                callers.append(path)
+        return callers
+
+    @staticmethod
+    def _parse_python(path: Path) -> ast.Module | None:
+        try:
+            return ast.parse(path.read_text(encoding="utf-8"))
+        except (OSError, SyntaxError, UnicodeDecodeError):
+            return None
+
+    @staticmethod
+    def _defined_names(tree: ast.AST) -> set[str]:
+        return {
+            node.name
+            for node in ast.walk(tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+        }
+
+    @staticmethod
+    def _imported_modules(tree: ast.AST) -> set[str]:
+        modules: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                modules.update(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                modules.add(node.module)
+        return modules
+
+    @staticmethod
+    def _is_test_path(relative: str) -> bool:
+        return Path(relative).name.startswith("test_")
+
+    @staticmethod
+    def _component_prefixes(writable_paths: tuple[str, ...]) -> tuple[str, ...]:
+        prefixes: list[str] = []
+        for writable in writable_paths:
+            parts = Path(writable).parts
+            boundary = next(
+                (index for index, part in enumerate(parts) if part in {"src", "test", "tests"}),
+                None,
+            )
+            if boundary is None or boundary == 0:
+                continue
+            prefix = "/".join(parts[:boundary]) + "/"
+            if prefix not in prefixes:
+                prefixes.append(prefix)
+        return tuple(prefixes)
+
+    @staticmethod
+    def _called_name(node: ast.expr) -> str | None:
+        if isinstance(node, ast.Name):
+            return node.id
+        if isinstance(node, ast.Attribute):
+            return node.attr
+        return None
+
+    def _python_context_excerpt(self, path: Path) -> str:
+        tree = self._parse_python(path)
+        if tree is None:
+            return "# Python facts unavailable"
+        lines = ["# Compact read-only inspection excerpt"]
+        for node in tree.body:
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                lines.append(ast.unparse(node))
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                lines.append(self._definition_signature(node))
+                docstring = ast.get_docstring(node, clean=True)
+                if docstring:
+                    lines.append(f'    """{docstring[:500]}"""')
+                if isinstance(node, ast.ClassDef):
+                    for member in node.body:
+                        if isinstance(member, ast.AnnAssign):
+                            lines.append(f"    {ast.unparse(member)}")
+                        elif isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                            lines.append(f"    {self._definition_signature(member)}")
+            elif isinstance(node, ast.AnnAssign):
+                lines.append(ast.unparse(node))
+            elif isinstance(node, ast.TypeAlias):
+                lines.append(ast.unparse(node))
+        return "\n".join(lines)
+
+    @staticmethod
+    def _definition_signature(
+        node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
+    ) -> str:
+        if isinstance(node, ast.ClassDef):
+            bases = ", ".join(ast.unparse(base) for base in node.bases)
+            return f"class {node.name}({bases}):" if bases else f"class {node.name}:"
+        prefix = "async def" if isinstance(node, ast.AsyncFunctionDef) else "def"
+        returns = f" -> {ast.unparse(node.returns)}" if node.returns else ""
+        return f"{prefix} {node.name}({ast.unparse(node.args)}){returns}:"
 
     def _module_name(self, path: Path) -> str:
         if path.suffix != ".py":
@@ -187,7 +396,10 @@ class ContextBuilder:
 class FactBundleBuilder:
     """Extract and cache repository facts without using a reasoning model."""
 
+    FACT_SCHEMA_VERSION = 2
     MAX_FACTS_PER_GROUP = 120
+    MAX_TEST_FACTS_PER_GROUP = 30
+    MAX_CONTRACT_CHARS = 300
 
     def __init__(self, repo_root: Path) -> None:
         self.repo_root = repo_root.resolve()
@@ -195,7 +407,16 @@ class FactBundleBuilder:
 
     def build(self, manifest: ContextManifest) -> FactBundle:
         source_hashes = self._source_hashes(manifest)
-        cache_key = hashlib.sha256(json.dumps(source_hashes, sort_keys=True).encode()).hexdigest()
+        cache_key = hashlib.sha256(
+            json.dumps(
+                {
+                    "schema_version": self.FACT_SCHEMA_VERSION,
+                    "source_hashes": source_hashes,
+                    "writable_paths": manifest.writable_paths,
+                },
+                sort_keys=True,
+            ).encode()
+        ).hexdigest()
         cached = self.cache_dir / f"{cache_key}.json"
         if cached.is_file():
             raw: dict[str, Any] = json.loads(cached.read_text(encoding="utf-8"))
@@ -211,7 +432,15 @@ class FactBundleBuilder:
         facts = self._extract(manifest)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         cached.write_text(
-            json.dumps({"facts": facts, "source_hashes": source_hashes}, indent=2, sort_keys=True)
+            json.dumps(
+                {
+                    "schema_version": self.FACT_SCHEMA_VERSION,
+                    "facts": facts,
+                    "source_hashes": source_hashes,
+                },
+                indent=2,
+                sort_keys=True,
+            )
             + "\n",
             encoding="utf-8",
         )
@@ -238,6 +467,7 @@ class FactBundleBuilder:
         signatures: dict[str, list[str]] = {}
         types: dict[str, list[str]] = {}
         imports: dict[str, list[str]] = {}
+        contracts: dict[str, list[str]] = {}
         definitions: set[str] = set()
 
         for relative in manifest.included_files:
@@ -248,16 +478,23 @@ class FactBundleBuilder:
                 tree = ast.parse(path.read_text(encoding="utf-8"))
             except (OSError, SyntaxError, UnicodeDecodeError):
                 continue
-            file_signatures, file_types, file_imports = self._python_facts(tree)
+            file_signatures, file_types, file_imports, file_contracts = self._python_facts(tree)
+            group_limit = (
+                self.MAX_TEST_FACTS_PER_GROUP
+                if ContextBuilder._is_test_path(relative)
+                else self.MAX_FACTS_PER_GROUP
+            )
             if file_signatures:
-                signatures[relative] = file_signatures[: self.MAX_FACTS_PER_GROUP]
+                signatures[relative] = file_signatures[:group_limit]
                 definitions.update(
                     item.split("(", 1)[0].rsplit(" ", 1)[-1] for item in file_signatures
                 )
             if file_types:
-                types[relative] = file_types[: self.MAX_FACTS_PER_GROUP]
+                types[relative] = file_types[:group_limit]
             if file_imports:
-                imports[relative] = file_imports[: self.MAX_FACTS_PER_GROUP]
+                imports[relative] = file_imports[:group_limit]
+            if file_contracts:
+                contracts[relative] = file_contracts[:group_limit]
 
         decisions = DecisionCache(self.repo_root)
         active = decisions.active(self.repo_root)
@@ -265,14 +502,15 @@ class FactBundleBuilder:
         return {
             "source_files": list(manifest.included_files),
             "excluded_files": list(manifest.excluded_files),
+            "writable_paths": list(manifest.writable_paths),
+            "inspected_read_only_files": list(manifest.read_only_files),
             "signatures": signatures,
             "types": types,
             "imports": imports,
+            "contracts": contracts,
             "callers": self._callers(definitions),
             "relevant_tests": [
-                path
-                for path in manifest.included_files
-                if "/test" in f"/{path}" or Path(path).name.startswith("test_")
+                path for path in manifest.included_files if ContextBuilder._is_test_path(path)
             ],
             "document_facts": self._document_facts(manifest.included_files),
             "settled_decisions": [
@@ -295,26 +533,44 @@ class FactBundleBuilder:
         }
 
     @staticmethod
-    def _python_facts(tree: ast.AST) -> tuple[list[str], list[str], list[str]]:
+    def _python_facts(
+        tree: ast.Module,
+    ) -> tuple[list[str], list[str], list[str], list[str]]:
         signatures: list[str] = []
         types: list[str] = []
         imports: list[str] = []
+        contracts: list[str] = []
+        module_docstring = ast.get_docstring(tree, clean=True)
+        if module_docstring:
+            contracts.append(f"module: {module_docstring[: FactBundleBuilder.MAX_CONTRACT_CHARS]}")
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 prefix = "async def" if isinstance(node, ast.AsyncFunctionDef) else "def"
                 returns = f" -> {ast.unparse(node.returns)}" if node.returns else ""
                 signatures.append(f"{prefix} {node.name}({ast.unparse(node.args)}){returns}")
+                docstring = ast.get_docstring(node, clean=True)
+                if docstring:
+                    contracts.append(
+                        f"{node.name}: {docstring[: FactBundleBuilder.MAX_CONTRACT_CHARS]}"
+                    )
             elif isinstance(node, ast.ClassDef):
                 bases = ", ".join(ast.unparse(base) for base in node.bases)
                 signatures.append(f"class {node.name}({bases})" if bases else f"class {node.name}")
                 types.append(f"class {node.name}")
+                docstring = ast.get_docstring(node, clean=True)
+                if docstring:
+                    contracts.append(
+                        f"{node.name}: {docstring[: FactBundleBuilder.MAX_CONTRACT_CHARS]}"
+                    )
             elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
                 types.append(f"{node.target.id}: {ast.unparse(node.annotation)}")
+            elif isinstance(node, ast.TypeAlias):
+                types.append(ast.unparse(node))
             elif isinstance(node, ast.Import):
                 imports.extend(alias.name for alias in node.names)
             elif isinstance(node, ast.ImportFrom) and node.module:
                 imports.append(f"{node.module}: " + ", ".join(alias.name for alias in node.names))
-        return signatures, types, sorted(set(imports))
+        return signatures, types, sorted(set(imports)), contracts
 
     def _callers(self, definitions: set[str]) -> dict[str, list[str]]:
         if not definitions:

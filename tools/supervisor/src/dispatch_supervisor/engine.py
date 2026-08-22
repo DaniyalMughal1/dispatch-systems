@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import re
 import uuid
@@ -550,6 +551,8 @@ class SupervisorEngine:
                 {
                     "included_files": manifest.included_files,
                     "excluded_files": manifest.excluded_files,
+                    "writable_paths": manifest.writable_paths,
+                    "read_only_files": manifest.read_only_files,
                     "line_count": manifest.line_count,
                     "approximate_tokens": manifest.approximate_tokens,
                 },
@@ -598,9 +601,21 @@ class SupervisorEngine:
     def _load_manifest(self, state: RunState) -> ContextManifest:
         run_dir = self.store.run_dir(state.run_id)
         raw = json.loads((run_dir / "context-manifest.json").read_text(encoding="utf-8"))
+        writable_paths = tuple(raw.get("writable_paths", state.allowed_paths))
         return ContextManifest(
             included_files=tuple(raw["included_files"]),
             excluded_files=tuple(raw["excluded_files"]),
+            writable_paths=writable_paths,
+            read_only_files=tuple(
+                raw.get(
+                    "read_only_files",
+                    [
+                        path
+                        for path in raw["included_files"]
+                        if not any(fnmatch.fnmatch(path, pattern) for pattern in writable_paths)
+                    ],
+                )
+            ),
             line_count=int(raw["line_count"]),
             approximate_tokens=int(raw["approximate_tokens"]),
             content=(run_dir / "context.txt").read_text(encoding="utf-8"),
