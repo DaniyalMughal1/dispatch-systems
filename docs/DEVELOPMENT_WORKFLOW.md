@@ -135,10 +135,13 @@ uv run pytest
 ```
 
 The optional repository-local supervisor in `tools/supervisor` runs these commands after
-each candidate implementation. That automation does not replace step 6: every feature
-still stops for explicit human approval before implementation. The supervisor also stops
-when a patch touches an unapproved path or introduces an architecture, specification,
-public-API, dependency, safety, or critical optimizer/scheduler decision.
+each candidate implementation. A one-off `run` still stops at step 6. The Stage 1 `start`
+command may satisfy step 6 automatically only for an explicit roadmap task classified as
+low or medium risk with no hard-stop flag or unresolved human decision. High and critical
+work always pauses. The supervisor also stops when a patch touches an unapproved path or
+introduces an architecture, specification, public-API, dependency, safety, solver/optimizer,
+scheduler-strategy, or other protected decision. See the supervisor README for the strict
+roadmap schema, caps, persisted epic state, and resume workflow.
 
 ---
 

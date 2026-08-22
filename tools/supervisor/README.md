@@ -27,7 +27,7 @@ Claude Opus plan
 OpenAI plan approval and risk classification
     │
     ▼
-Mandatory human approval
+Approval policy (`run`: human; `start`: automatic only for low/medium without hard stops)
     │
     ▼
 Qwen / Sonnet / Opus implementation patch
@@ -119,6 +119,86 @@ patch and validates it against the expanded scope before applying it.
 Exit code `0` means complete or waiting for the normal approval gate. Exit code `2` means a human
 decision or budget change is required. Exit code `1` means failure.
 
+## Continuously execute an epic
+
+Stage 1 continuous execution reads a versioned JSON roadmap and runs only the tasks listed in that
+file. It never creates, splits, or appends tasks. Array order is the deterministic tie-breaker when
+multiple pending tasks have all dependencies complete.
+
+```bash
+uv run --project tools/supervisor python tools/supervisor/run.py start \
+  --roadmap docs/roadmaps/example.json \
+  --max-tasks 10 \
+  --max-minutes 240 \
+  --max-spend-usd 25
+```
+
+The roadmap schema is deliberately strict. Unknown or missing fields fail before any model call.
+Every spec must exist inside the repository, every allowed path must be explicit, task IDs must be
+unique and stable, and dependencies must reference another listed task without cycles.
+
+```json
+{
+  "version": 1,
+  "epic_id": "trip-import-mvp",
+  "title": "Trip import MVP",
+  "tasks": [
+    {
+      "id": "trip-import-validation",
+      "title": "Add the approved trip-import validation slice",
+      "status": "pending",
+      "spec_path": "docs/specs/trip-import-validation.md",
+      "allowed_paths": [
+        "apps/api/src/dispatch_api/imports.py",
+        "apps/api/tests/test_imports.py"
+      ],
+      "dependencies": [],
+      "completion_criteria": [
+        "Invalid input returns the specified typed validation error",
+        "The focused and existing API tests pass"
+      ]
+    }
+  ]
+}
+```
+
+`status` is either `pending` or `complete`. Runtime states such as running, paused, and failed live
+only under `.supervisor/epics/<epic-id>/state.json`; the supervisor never edits the source roadmap
+while executing it. A SHA-256 snapshot pins the roadmap for the entire epic, so changing it pauses
+resume rather than silently changing scope.
+
+Low- and medium-risk tasks auto-approve only when planning produced no hard-stop flag and no model
+requested a human decision. High- and critical-risk tasks always pause. Architecture,
+public-API, specification, dependency, safety, solver/optimizer, scheduler-strategy, unapproved
+path, and all existing protected-decision gates also pause regardless of the displayed risk.
+There is no risk downgrade path.
+
+When a task pauses, inspect its `run_id` in the epic status. For an approved high-risk decision,
+continue the existing single-task run and then resume the epic:
+
+```bash
+uv run --project tools/supervisor python tools/supervisor/run.py approve <run-id> \
+  --note "Approved after reviewing the displayed decision and exact scope"
+uv run --project tools/supervisor python tools/supervisor/run.py resume <epic-id>
+```
+
+Inspect epic state without making provider calls:
+
+```bash
+uv run --project tools/supervisor python tools/supervisor/run.py status --epic <epic-id>
+```
+
+Progress lines identify the epic and current task, durable stage, risk, provider/model route,
+recorded spend, and final stop reason. They never include credentials. A task is marked complete
+only after its focused commit is repository `HEAD` and the worktree is clean. The controller then
+selects the next dependency-ready task automatically.
+
+The epic stops at the configured task, wall-clock, or spend cap; on a dirty worktree; on missing or
+changed roadmap inputs; on a task/provider failure; or on any human gate. A failed task can be
+retried explicitly with `resume`; the per-task failure cap defaults to three. Interrupted
+pre-implementation work is retried from the pinned roadmap task. Applied or committing work is
+never guessed through: a dirty or ambiguous repository pauses for inspection.
+
 ## Allowed paths
 
 Allowed paths are enforced before a patch is applied and again against the working-tree diff. A
@@ -197,6 +277,7 @@ Run data lives in the ignored `.supervisor/` directory. State is written atomica
 transition is appended to `events.jsonl`. Model patches, bounded context, plans, gate outcomes, and
 reviews remain available after a crash. `status` is safe at any point.
 
-The first version does not automatically resume a process interrupted during a provider call. It
-preserves the last durable state so the failure is inspectable and does not silently repeat a paid
-request.
+Epic state additionally lives under `.supervisor/epics/<epic-id>/`. A preallocated task run ID and
+atomic state writes let `resume` reconcile a completed commit, continue an approval wait, or safely
+retry a clean pre-implementation interruption. It never invents a replacement task or silently
+continues through an ambiguous applied diff.

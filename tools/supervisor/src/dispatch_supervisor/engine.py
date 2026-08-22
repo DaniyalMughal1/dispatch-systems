@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import uuid
+from collections.abc import Callable
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -108,6 +109,7 @@ class SupervisorEngine:
         *,
         supervisor_provider: Provider | None = None,
         planner_provider: Provider | None = None,
+        progress: Callable[[RunState, str, str, str], None] | None = None,
     ) -> None:
         self.config = config
         self.store = RunStore(config.repo_root)
@@ -120,15 +122,27 @@ class SupervisorEngine:
         self.budget = BudgetManager(config)
         self.supervisor_provider = supervisor_provider or OpenAISupervisor(config.models.supervisor)
         self.planner_provider = planner_provider or ClaudeProvider(config.models.planner)
+        self.progress = progress or (lambda _state, _stage, _provider, _model: None)
 
-    def start(self, *, task: str, spec_path: Path, allowed_paths: tuple[str, ...]) -> RunState:
+    def start(
+        self,
+        *,
+        task: str,
+        spec_path: Path,
+        allowed_paths: tuple[str, ...],
+        run_id: str | None = None,
+        epic_id: str | None = None,
+        roadmap_task_id: str | None = None,
+    ) -> RunState:
         self.workspace.require_clean()
         if not allowed_paths:
             raise ValueError("--allow is required at least once")
         resolved_spec = spec_path.resolve()
         if not resolved_spec.is_relative_to(self.config.repo_root):
             raise ValueError("the feature spec must live inside the repository")
-        run_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
+        run_id = run_id or (
+            datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
+        )
         state = RunState(
             run_id=run_id,
             task=task,
@@ -136,6 +150,8 @@ class SupervisorEngine:
             allowed_paths=list(allowed_paths),
             baseline_commit=self.workspace.head(),
             started_at=utc_now(),
+            epic_id=epic_id,
+            roadmap_task_id=roadmap_task_id,
         )
         self.store.create(state)
         try:
@@ -198,7 +214,15 @@ class SupervisorEngine:
                     + list(map(str, plan_approval.payload.get("risk_reasons", [])))
                 )
             )
-            state.hard_stops = list(assessed.hard_stops)
+            planning_hard_stops = list(assessed.hard_stops)
+            for reply in (intake, plan_reply, plan_approval):
+                if reply.confidence.needs_human:
+                    planning_hard_stops.append(
+                        f"model requested human decision: {reply.confidence.reason}"
+                    )
+            if not bool(plan_approval.payload["approved"]):
+                planning_hard_stops.append("plan approval identified an unresolved human decision")
+            state.hard_stops = list(dict.fromkeys(planning_hard_stops))
             state.phase = RunPhase.AWAITING_APPROVAL
             state.pending_question = (
                 str(plan_approval.payload["human_question"])
@@ -499,6 +523,7 @@ class SupervisorEngine:
         if self.config.auto_commit:
             state.phase = RunPhase.COMMITTING
             self.store.save(state)
+            self.progress(state, "committing", "local", "git")
             state.commit = self.workspace.commit(
                 tuple(state.changed_paths), self._commit_message(state.task)
             )
@@ -513,6 +538,7 @@ class SupervisorEngine:
         return state
 
     def _build_context(self, state: RunState) -> ContextManifest:
+        self.progress(state, "inspection", "local", "deterministic-ast-facts")
         builder = ContextBuilder(self.config.repo_root, self.config.limits.max_context_lines)
         manifest = builder.build(
             self.config.repo_root / state.spec_path, tuple(state.allowed_paths)
@@ -607,6 +633,7 @@ class SupervisorEngine:
         provider_name, model = self._provider_identity(provider)
         for attempt in range(1, 3):
             self.budget.before_call(state, role)
+            self.progress(state, stage, provider_name, model)
             self.store.append_event(
                 state.run_id,
                 "model_invoked",
@@ -651,6 +678,7 @@ class SupervisorEngine:
     def _run_gates(self, state: RunState) -> tuple[GateResult, ...]:
         results: list[GateResult] = []
         for gate in self.config.gates:
+            self.progress(state, f"gate:{gate.name}", "local", "deterministic-command")
             result = self.workspace.run_gate(gate)
             results.append(result)
             state.gate_results.append(asdict(result))
@@ -733,7 +761,9 @@ class SupervisorEngine:
     def _new_human_gate(original: RiskAssessment, current: RiskAssessment) -> bool:
         if current.hard_stops and not set(current.hard_stops).issubset(original.hard_stops):
             return True
-        return current.level is RiskLevel.CRITICAL and original.level is not RiskLevel.CRITICAL
+        if current.level is RiskLevel.CRITICAL and original.level is not RiskLevel.CRITICAL:
+            return True
+        return current.level is RiskLevel.HIGH and original.level.rank < RiskLevel.HIGH.rank
 
     @staticmethod
     def _patch_may_change_public_api(patch: str) -> bool:

@@ -13,6 +13,7 @@ from urllib.parse import urlparse
 
 from dispatch_supervisor.config import load_config
 from dispatch_supervisor.engine import SupervisorEngine
+from dispatch_supervisor.epic import EpicEngine, EpicLimits, EpicPhase, EpicState
 from dispatch_supervisor.models import (
     RiskAssessment,
     RiskLevel,
@@ -79,6 +80,16 @@ def parser() -> argparse.ArgumentParser:
         help="Explicit allowed path or glob; repeat for multiple scopes",
     )
 
+    start = subcommands.add_parser("start", help="Continuously execute an explicit roadmap")
+    start.add_argument("--roadmap", required=True, type=Path)
+    start.add_argument("--max-tasks", type=int, default=50)
+    start.add_argument("--max-minutes", type=int, default=240)
+    start.add_argument("--max-spend-usd", type=float, default=25.0)
+    start.add_argument("--max-failures-per-task", type=int, default=3)
+
+    resume = subcommands.add_parser("resume", help="Resume a persisted epic run")
+    resume.add_argument("epic_id")
+
     approve = subcommands.add_parser("approve", help="Approve a planned run and continue it")
     approve.add_argument("run_id")
     approve.add_argument("--by", default=os.environ.get("USER", "human"))
@@ -90,8 +101,9 @@ def parser() -> argparse.ArgumentParser:
         help="Explicitly approve an additional path after a scope escalation; repeat as needed",
     )
 
-    status = subcommands.add_parser("status", help="Print machine-readable run state")
-    status.add_argument("run_id")
+    status = subcommands.add_parser("status", help="Print machine-readable run or epic state")
+    status.add_argument("run_id", nargs="?")
+    status.add_argument("--epic", dest="epic_id")
 
     subcommands.add_parser("doctor", help="Check executables, API keys, and Claude connectivity")
     subcommands.add_parser("routes", help="Print resolved provider/model routing without API calls")
@@ -109,6 +121,30 @@ def main(arguments: list[str] | None = None) -> int:
         if args.command == "routes":
             print(json.dumps(_routing_diagnostic(config), indent=2, sort_keys=True))
             return 0
+        if args.command == "start":
+            epic = EpicEngine(config, progress=print)
+            epic_state = epic.start(
+                root / args.roadmap if not args.roadmap.is_absolute() else args.roadmap,
+                EpicLimits(
+                    max_tasks=args.max_tasks,
+                    max_minutes=args.max_minutes,
+                    max_total_usd=args.max_spend_usd,
+                    max_failures_per_task=args.max_failures_per_task,
+                ),
+            )
+            _print_epic_state(epic_state)
+            return _epic_exit_code(epic_state)
+        if args.command == "resume":
+            epic = EpicEngine(config, progress=print)
+            epic_state = epic.resume(args.epic_id)
+            _print_epic_state(epic_state)
+            return _epic_exit_code(epic_state)
+        if args.command == "status" and args.epic_id:
+            epic_state = EpicEngine(config).status(args.epic_id)
+            _print_epic_state(epic_state)
+            return _epic_exit_code(epic_state)
+        if args.command == "status" and not args.run_id:
+            raise ValueError("status requires a run ID or --epic <epic-id>")
         engine = SupervisorEngine(config)
         if args.command == "run":
             state = engine.start(
@@ -232,11 +268,23 @@ def _print_state(state: RunState) -> None:
     print(json.dumps(state.to_dict(), indent=2, sort_keys=True))
 
 
+def _print_epic_state(state: EpicState) -> None:
+    print(json.dumps(state.to_dict(), indent=2, sort_keys=True))
+
+
 def _exit_code(state: RunState) -> int:
     if state.phase in {RunPhase.COMPLETE, RunPhase.AWAITING_APPROVAL}:
         return 0
     if state.phase in {RunPhase.ESCALATED, RunPhase.BUDGET_EXHAUSTED}:
         return 2
+    return 1
+
+
+def _epic_exit_code(state: EpicState) -> int:
+    if state.phase is EpicPhase.COMPLETE:
+        return 0
+    if state.phase in {EpicPhase.PAUSED, EpicPhase.STOPPED}:
+        return 2 if state.stop_kind not in {"task_failure", "repeated_failure"} else 1
     return 1
 
 

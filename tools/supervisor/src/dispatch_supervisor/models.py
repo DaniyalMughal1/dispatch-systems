@@ -194,6 +194,8 @@ class RunState:
     finished_at: str | None = None
     commit: str | None = None
     failure: str | None = None
+    epic_id: str | None = None
+    roadmap_task_id: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)

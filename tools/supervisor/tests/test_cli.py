@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import patch
 
-from dispatch_supervisor.cli import _claude_smoke, _routing_diagnostic
+from dispatch_supervisor.cli import _claude_smoke, _routing_diagnostic, parser
 from dispatch_supervisor.models import (
     ConfidenceReport,
     ModelConfig,
@@ -60,3 +60,14 @@ def test_routing_diagnostic_is_secret_free_and_makes_no_provider_calls(tmp_path:
     }
     assert implementation["high"]["provider"] == "claude"
     assert implementation["critical"]["mandatory_review"] is True
+
+
+def test_epic_commands_parse_start_resume_and_status() -> None:
+    start = parser().parse_args(["start", "--roadmap", "docs/roadmap.json"])
+    resume = parser().parse_args(["resume", "stage-1"])
+    status = parser().parse_args(["status", "--epic", "stage-1"])
+
+    assert start.command == "start"
+    assert start.roadmap == Path("docs/roadmap.json")
+    assert resume.epic_id == "stage-1"
+    assert status.epic_id == "stage-1"
