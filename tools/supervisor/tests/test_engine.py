@@ -1,0 +1,269 @@
+from __future__ import annotations
+
+import subprocess
+from collections import deque
+from pathlib import Path
+from typing import Any
+
+from dispatch_supervisor.engine import Provider, SupervisorEngine
+from dispatch_supervisor.models import (
+    ConfidenceReport,
+    GateCommand,
+    ModelConfig,
+    ModelReply,
+    RunLimits,
+    RunPhase,
+    SupervisorConfig,
+)
+
+
+class FakeProvider:
+    def __init__(self, payloads: list[dict[str, Any]]) -> None:
+        self.payloads = deque(payloads)
+        self.prompts: list[str] = []
+
+    def invoke(self, prompt: str, _response_schema: dict[str, Any]) -> ModelReply:
+        self.prompts.append(prompt)
+        payload = self.payloads.popleft()
+        return ModelReply(
+            payload=payload,
+            confidence=ConfidenceReport(
+                confidence=float(payload["confidence"]),
+                reason=str(payload["reason"]),
+                needs_human=bool(payload["needs_human"]),
+                uncertainties=tuple(payload["uncertainties"]),
+            ),
+            usage_usd=0.01,
+        )
+
+
+class TestEngine(SupervisorEngine):
+    __test__ = False
+
+    def __init__(self, *args: Any, builder: Provider, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.builder = builder
+
+    def _builder_provider(self, _provider: str, _model: str) -> Provider:
+        return self.builder
+
+
+def common_confidence() -> dict[str, Any]:
+    return {
+        "confidence": 0.99,
+        "reason": "clear and bounded",
+        "needs_human": False,
+        "uncertainties": [],
+    }
+
+
+def config(repo: Path) -> SupervisorConfig:
+    return SupervisorConfig(
+        repo_root=repo,
+        models=ModelConfig(
+            supervisor="gpt",
+            planner="opus",
+            builder_low="qwen",
+            builder_medium="qwen",
+            builder_high="sonnet",
+            builder_critical="sonnet",
+            builder_architecture="opus",
+            reviewer_default="sonnet",
+            reviewer_critical="opus",
+        ),
+        limits=RunLimits(max_context_lines=2_000),
+        gates=(GateCommand("tests", ("python3", "-c", "print('ok')")),),
+        auto_commit=False,
+    )
+
+
+def supervisor_payloads() -> list[dict[str, Any]]:
+    confidence = common_confidence()
+    return [
+        {
+            "task_class": "docs",
+            "architecture_work": False,
+            "risk": "low",
+            "risk_reasons": ["ordinary documentation"],
+            "flags": [],
+            "planner_assignment": "Plan the README change",
+            **confidence,
+        },
+        {
+            "approved": True,
+            "risk": "low",
+            "risk_reasons": ["ordinary documentation"],
+            "flags": [],
+            "human_question": "Approve the bounded README plan?",
+            **confidence,
+        },
+        {
+            "approved": True,
+            "plan_match": True,
+            "flags": [],
+            "explanation": "All gates passed and scope matches",
+            **confidence,
+        },
+    ]
+
+
+def planner_payload() -> dict[str, Any]:
+    return {
+        "summary": "Add one approved README line",
+        "steps": ["Update README"],
+        "files": ["README.md"],
+        "tests": ["Run deterministic gate"],
+        "decisions": ["Use the approved sentence"],
+        "flags": [],
+        **common_confidence(),
+    }
+
+
+def readme_patch() -> str:
+    return """diff --git a/README.md b/README.md
+index b6fbd68..b2a8f66 100644
+--- a/README.md
++++ b/README.md
+@@ -1 +1,2 @@
+ # Before
++After
+"""
+
+
+def test_engine_stops_for_approval_then_completes_low_risk_run(git_repo: Path) -> None:
+    supervisor = FakeProvider(supervisor_payloads())
+    planner = FakeProvider([planner_payload()])
+    builder = FakeProvider(
+        [
+            {
+                "summary": "Updated README",
+                "patch": readme_patch(),
+                "plan_match": True,
+                **common_confidence(),
+            }
+        ]
+    )
+    engine = TestEngine(
+        config(git_repo),
+        supervisor_provider=supervisor,
+        planner_provider=planner,
+        builder=builder,
+    )
+
+    planned = engine.start(
+        task="Add the approved README line",
+        spec_path=git_repo / "docs/spec.md",
+        allowed_paths=("README.md",),
+    )
+
+    assert planned.phase is RunPhase.AWAITING_APPROVAL
+    assert (git_repo / "README.md").read_text(encoding="utf-8") == "# Before\n"
+
+    finished = engine.approve(planned.run_id, approved_by="tester", note="approved")
+
+    assert finished.phase is RunPhase.COMPLETE
+    assert finished.gate_results[-1]["passed"] is True
+    assert (git_repo / "README.md").read_text(encoding="utf-8") == "# Before\nAfter\n"
+    assert len(supervisor.prompts) == 3
+
+
+def test_engine_preserves_unapproved_patch_and_requires_explicit_scope(git_repo: Path) -> None:
+    supervisor = FakeProvider(supervisor_payloads())
+    planner = FakeProvider([planner_payload()])
+    outside_patch = """diff --git a/UNAPPROVED.md b/UNAPPROVED.md
+new file mode 100644
+--- /dev/null
++++ b/UNAPPROVED.md
+@@ -0,0 +1 @@
++After
+"""
+    builder = FakeProvider(
+        [
+            {
+                "summary": "Wrong path",
+                "patch": outside_patch,
+                "plan_match": False,
+                **common_confidence(),
+            },
+            {
+                "summary": "Approved expanded path",
+                "patch": outside_patch,
+                "plan_match": True,
+                **common_confidence(),
+            },
+        ]
+    )
+    engine = TestEngine(
+        config(git_repo),
+        supervisor_provider=supervisor,
+        planner_provider=planner,
+        builder=builder,
+    )
+    planned = engine.start(
+        task="Add the approved README line",
+        spec_path=git_repo / "docs/spec.md",
+        allowed_paths=("README.md",),
+    )
+
+    stopped = engine.approve(planned.run_id, approved_by="tester", note="approved")
+
+    assert stopped.phase is RunPhase.ESCALATED
+    assert "outside the approved scope" in (stopped.failure or "")
+    assert not (git_repo / "UNAPPROVED.md").exists()
+    assert (engine.store.run_dir(planned.run_id) / "iteration-1.patch").is_file()
+
+    finished = engine.approve(
+        planned.run_id,
+        approved_by="tester",
+        note="explicitly approved the additional path",
+        additional_allowed_paths=("UNAPPROVED.md",),
+    )
+
+    assert finished.phase is RunPhase.COMPLETE
+    assert (git_repo / "UNAPPROVED.md").read_text(encoding="utf-8") == "After\n"
+
+
+def test_engine_stops_unexpected_critical_semantics_before_apply(git_repo: Path) -> None:
+    source = git_repo / "module.py"
+    source.write_text("def work() -> int:\n    return 1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "module.py"], cwd=git_repo, check=True)
+    subprocess.run(["git", "commit", "-m", "add module"], cwd=git_repo, check=True)
+    supervisor = FakeProvider(supervisor_payloads()[:2])
+    plan = planner_payload()
+    plan["files"] = ["module.py"]
+    planner = FakeProvider([plan])
+    critical_patch = """diff --git a/module.py b/module.py
+--- a/module.py
++++ b/module.py
+@@ -1,2 +1,2 @@
+ def work() -> int:
+-    return 1
++    return model.Minimize(total_cost)
+"""
+    builder = FakeProvider(
+        [
+            {
+                "summary": "Unexpected solver change",
+                "patch": critical_patch,
+                "plan_match": False,
+                **common_confidence(),
+            }
+        ]
+    )
+    engine = TestEngine(
+        config(git_repo),
+        supervisor_provider=supervisor,
+        planner_provider=planner,
+        builder=builder,
+    )
+    planned = engine.start(
+        task="Make the approved internal edit",
+        spec_path=git_repo / "docs/spec.md",
+        allowed_paths=("module.py",),
+    )
+
+    stopped = engine.approve(planned.run_id, approved_by="tester", note="approved")
+
+    assert stopped.phase is RunPhase.ESCALATED
+    assert "new protected decision before apply" in (stopped.failure or "")
+    assert source.read_text(encoding="utf-8") == "def work() -> int:\n    return 1\n"

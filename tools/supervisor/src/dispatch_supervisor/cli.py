@@ -1,0 +1,128 @@
+"""Non-interactive command-line interface for starting and resuming runs."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from dispatch_supervisor.config import load_config
+from dispatch_supervisor.engine import SupervisorEngine
+from dispatch_supervisor.models import RunPhase, RunState
+
+
+def repo_root() -> Path:
+    result = subprocess.run(
+        ["git", "rev-parse", "--show-toplevel"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        raise RuntimeError("dispatch-supervisor must run inside a git repository")
+    return Path(result.stdout.strip()).resolve()
+
+
+def parser() -> argparse.ArgumentParser:
+    root_parser = argparse.ArgumentParser(
+        prog="dispatch-supervisor",
+        description="Run the local multi-model Dispatch Systems development supervisor.",
+    )
+    root_parser.add_argument(
+        "--config",
+        type=Path,
+        help="Configuration TOML (default: tools/supervisor/supervisor.toml)",
+    )
+    subcommands = root_parser.add_subparsers(dest="command", required=True)
+
+    run = subcommands.add_parser("run", help="Plan a task and stop at the approval gate")
+    run.add_argument("--task", required=True)
+    run.add_argument("--spec", required=True, type=Path)
+    run.add_argument(
+        "--allow",
+        action="append",
+        required=True,
+        help="Explicit allowed path or glob; repeat for multiple scopes",
+    )
+
+    approve = subcommands.add_parser("approve", help="Approve a planned run and continue it")
+    approve.add_argument("run_id")
+    approve.add_argument("--by", default=os.environ.get("USER", "human"))
+    approve.add_argument("--note", required=True)
+    approve.add_argument(
+        "--allow",
+        action="append",
+        default=[],
+        help="Explicitly approve an additional path after a scope escalation; repeat as needed",
+    )
+
+    status = subcommands.add_parser("status", help="Print machine-readable run state")
+    status.add_argument("run_id")
+
+    subcommands.add_parser("doctor", help="Check local executables and API-key presence")
+    return root_parser
+
+
+def main(arguments: list[str] | None = None) -> int:
+    args = parser().parse_args(arguments)
+    try:
+        root = repo_root()
+        config_path = args.config or root / "tools" / "supervisor" / "supervisor.toml"
+        config = load_config(config_path, root)
+        if args.command == "doctor":
+            return _doctor()
+        engine = SupervisorEngine(config)
+        if args.command == "run":
+            state = engine.start(
+                task=args.task,
+                spec_path=(root / args.spec if not args.spec.is_absolute() else args.spec),
+                allowed_paths=tuple(args.allow),
+            )
+        elif args.command == "approve":
+            state = engine.approve(
+                args.run_id,
+                approved_by=args.by,
+                note=args.note,
+                additional_allowed_paths=tuple(args.allow),
+            )
+        else:
+            state = engine.status(args.run_id)
+        _print_state(state)
+        return _exit_code(state)
+    except Exception as error:
+        print(json.dumps({"error": str(error)}, indent=2), file=sys.stderr)
+        return 1
+
+
+def _doctor() -> int:
+    executables = {name: shutil.which(name) is not None for name in ("git", "uv", "claude")}
+    checks = {
+        "executables": executables,
+        "openai_api_key": bool(os.environ.get("OPENAI_API_KEY")),
+        "openrouter_api_key": bool(os.environ.get("OPENROUTER_API_KEY")),
+    }
+    checks["ready"] = (
+        all(executables.values()) and checks["openai_api_key"] and checks["openrouter_api_key"]
+    )
+    print(json.dumps(checks, indent=2, sort_keys=True))
+    return 0 if checks["ready"] else 1
+
+
+def _print_state(state: RunState) -> None:
+    print(json.dumps(state.to_dict(), indent=2, sort_keys=True))
+
+
+def _exit_code(state: RunState) -> int:
+    if state.phase in {RunPhase.COMPLETE, RunPhase.AWAITING_APPROVAL}:
+        return 0
+    if state.phase in {RunPhase.ESCALATED, RunPhase.BUDGET_EXHAUSTED}:
+        return 2
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

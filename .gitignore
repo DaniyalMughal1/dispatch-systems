@@ -34,3 +34,6 @@ htmlcov/
 # Local databases
 *.sqlite
 *.sqlite3
+
+# Local multi-model supervisor state and decision cache
+.supervisor/

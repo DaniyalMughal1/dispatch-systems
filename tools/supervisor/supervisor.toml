@@ -1,0 +1,64 @@
+[models]
+supervisor = "gpt-5.6"
+planner = "opus"
+builder_low = "qwen/qwen3-coder-next"
+builder_medium = "qwen/qwen3-coder-next"
+builder_high = "sonnet"
+builder_critical = "sonnet"
+builder_architecture = "opus"
+reviewer_default = "sonnet"
+reviewer_critical = "opus"
+
+[limits]
+max_iterations = 4
+max_minutes = 45
+max_total_usd = 5.0
+max_claude_calls = 3
+max_supervisor_calls = 8
+max_builder_calls = 6
+max_context_lines = 2000
+
+[workflow]
+auto_commit = true
+
+[[gates]]
+name = "supervisor-format"
+command = ["uv", "run", "--project", "tools/supervisor", "ruff", "format", "--check", "tools/supervisor"]
+timeout_seconds = 120
+
+[[gates]]
+name = "supervisor-lint"
+command = ["uv", "run", "--project", "tools/supervisor", "ruff", "check", "tools/supervisor"]
+timeout_seconds = 120
+
+[[gates]]
+name = "supervisor-types"
+command = ["uv", "run", "--project", "tools/supervisor", "mypy", "tools/supervisor/src", "tools/supervisor/tests"]
+timeout_seconds = 180
+
+[[gates]]
+name = "supervisor-tests"
+command = ["uv", "run", "--project", "tools/supervisor", "pytest", "tools/supervisor/tests"]
+timeout_seconds = 300
+
+[[gates]]
+name = "application-format"
+command = ["uv", "run", "--project", "apps/api", "ruff", "format", "--check", "apps/api"]
+timeout_seconds = 120
+
+[[gates]]
+name = "application-lint"
+command = ["uv", "run", "--project", "apps/api", "ruff", "check", "apps/api"]
+timeout_seconds = 120
+
+[[gates]]
+name = "application-types"
+command = ["uv", "run", "--project", ".", "mypy"]
+cwd = "apps/api"
+timeout_seconds = 180
+
+[[gates]]
+name = "application-tests"
+command = ["uv", "run", "--project", ".", "pytest"]
+cwd = "apps/api"
+timeout_seconds = 300
