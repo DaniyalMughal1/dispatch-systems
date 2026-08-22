@@ -43,7 +43,7 @@ architecture is still settling; it may be relaxed later once that stabilizes.
 | 5 | Identify relevant checks | None — see selection table below |
 | 6 | Human approval gate | None |
 | 7 | Implementation | None (plain coding) |
-| 8 | Tests | None yet — no test runner is configured in this repo; see "Future deterministic gates" below |
+| 8 | Tests | `cd apps/api && uv run pytest`; the optional local supervisor runs this automatically |
 | 9 | Code review | `/review` |
 | 10 | Fix/review loop | `/review` again after fixes; `/investigate` if a test reveals an actual bug, not just a missing test |
 | 11 | Final verification | `/review` if not already clean; `/qa-only` only if the feature has a UI surface; `/health` optionally for a broader quality snapshot |
@@ -104,9 +104,9 @@ A feature is done when:
 - `/review` is clean.
 - No path introduced autonomous execution of a consequential operational action
   (`dispatch-autonomy-guard` PASS).
-- **Once automated test, typecheck, lint, and formatting commands exist in this repo,
-  all of them pass.** Until that tooling exists, this bullet does not apply — do not
-  invent commands to satisfy it.
+- Automated tests, strict type checking, linting, and formatting checks all pass. From
+  `apps/api`, run `uv run pytest`, `uv run mypy`, `uv run ruff check .`, and
+  `uv run ruff format --check .`.
 - The change is committed as one or a small number of clearly bisected, logical commits.
 
 ---
@@ -122,13 +122,23 @@ Nothing in this document needs to invoke it; it's already always running.
 
 ---
 
-## Future deterministic gates
+## Deterministic gates
 
-Steps 8 and 11 currently have no automated test/typecheck/lint/format command to run,
-because none exists in this repo yet. Once those tools are actually chosen and
-configured, corresponding gates (and possibly hooks) will be added to enforce them
-deterministically — see the "Definition of done" bullet above. Do not invent or assume
-a test/typecheck/lint/format command before that tooling exists.
+The backend tooling is configured in `apps/api/pyproject.toml`. Run these commands from
+`apps/api` for steps 8 and 11:
+
+```bash
+uv run ruff format --check .
+uv run ruff check .
+uv run mypy
+uv run pytest
+```
+
+The optional repository-local supervisor in `tools/supervisor` runs these commands after
+each candidate implementation. That automation does not replace step 6: every feature
+still stops for explicit human approval before implementation. The supervisor also stops
+when a patch touches an unapproved path or introduces an architecture, specification,
+public-API, dependency, safety, or critical optimizer/scheduler decision.
 
 ---
 
