@@ -13,6 +13,23 @@ from pathlib import Path
 from dispatch_supervisor.config import load_config
 from dispatch_supervisor.engine import SupervisorEngine
 from dispatch_supervisor.models import RunPhase, RunState
+from dispatch_supervisor.providers import ClaudeProvider, ProviderError
+
+CLAUDE_SMOKE_SCHEMA: dict[str, object] = {
+    "name": "claude_doctor",
+    "schema": {
+        "type": "object",
+        "properties": {
+            "ok": {"type": "boolean"},
+            "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+            "reason": {"type": "string"},
+            "needs_human": {"type": "boolean"},
+            "uncertainties": {"type": "array", "items": {"type": "string"}},
+        },
+        "required": ["ok", "confidence", "reason", "needs_human", "uncertainties"],
+        "additionalProperties": False,
+    },
+}
 
 
 def repo_root() -> Path:
@@ -63,7 +80,7 @@ def parser() -> argparse.ArgumentParser:
     status = subcommands.add_parser("status", help="Print machine-readable run state")
     status.add_argument("run_id")
 
-    subcommands.add_parser("doctor", help="Check local executables and API-key presence")
+    subcommands.add_parser("doctor", help="Check executables, API keys, and Claude connectivity")
     return root_parser
 
 
@@ -100,16 +117,43 @@ def main(arguments: list[str] | None = None) -> int:
 
 def _doctor() -> int:
     executables = {name: shutil.which(name) is not None for name in ("git", "uv", "claude")}
+    claude_smoke = (
+        _claude_smoke()
+        if executables["claude"]
+        else {
+            "passed": False,
+            "detail": "claude executable is not available",
+        }
+    )
     checks = {
         "executables": executables,
         "openai_api_key": bool(os.environ.get("OPENAI_API_KEY")),
         "openrouter_api_key": bool(os.environ.get("OPENROUTER_API_KEY")),
+        "claude_smoke": claude_smoke,
     }
     checks["ready"] = (
-        all(executables.values()) and checks["openai_api_key"] and checks["openrouter_api_key"]
+        all(executables.values())
+        and checks["openai_api_key"]
+        and checks["openrouter_api_key"]
+        and claude_smoke["passed"]
     )
     print(json.dumps(checks, indent=2, sort_keys=True))
     return 0 if checks["ready"] else 1
+
+
+def _claude_smoke() -> dict[str, object]:
+    try:
+        reply = ClaudeProvider("haiku", timeout_seconds=60).invoke(
+            "Return ok=true. This is a tiny connectivity check; do not use tools.",
+            CLAUDE_SMOKE_SCHEMA,
+        )
+    except (ProviderError, json.JSONDecodeError) as error:
+        return {"passed": False, "detail": str(error)}
+    passed = reply.payload.get("ok") is True
+    return {
+        "passed": passed,
+        "detail": "Claude planning/review invocation succeeded" if passed else "unexpected reply",
+    }
 
 
 def _print_state(state: RunState) -> None:

@@ -5,7 +5,7 @@ from typing import Any
 from unittest.mock import patch
 
 from dispatch_supervisor.prompts import INTAKE_SCHEMA
-from dispatch_supervisor.providers import OpenAISupervisor, redact_secrets
+from dispatch_supervisor.providers import ClaudeProvider, OpenAISupervisor, redact_secrets
 
 
 class FakeResponse:
@@ -53,3 +53,29 @@ def test_openai_provider_parses_structured_output(monkeypatch: Any) -> None:
     assert reply.payload["risk"] == "low"
     assert reply.confidence.confidence == 0.95
     assert reply.input_tokens == 10
+
+
+def test_default_claude_command_does_not_enable_mcp() -> None:
+    payload = {
+        "task_class": "docs",
+        "architecture_work": False,
+        "risk": "low",
+        "risk_reasons": ["documentation only"],
+        "flags": [],
+        "planner_assignment": "Plan the docs edit",
+        "confidence": 0.95,
+        "reason": "clear",
+        "needs_human": False,
+        "uncertainties": [],
+    }
+    wrapper = {"structured_output": payload, "usage": {}}
+
+    with patch("subprocess.run") as run:
+        run.return_value.returncode = 0
+        run.return_value.stdout = json.dumps(wrapper)
+        run.return_value.stderr = ""
+        ClaudeProvider("opus").invoke("prompt", INTAKE_SCHEMA)
+
+    command = run.call_args.args[0]
+    assert "--strict-mcp-config" not in command
+    assert "--mcp-config" not in command
