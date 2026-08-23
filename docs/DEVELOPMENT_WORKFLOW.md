@@ -153,6 +153,16 @@ later stages hard-stop unless the roadmap records a named, dated, reasoned human
 `plan_change_approval` for the exact stage. The active marker is currently `phase-3d`; this context
 integration does not authorize or begin Phase 3D implementation.
 
+Planning reads `docs/PROJECT_DECISIONS.md` alongside the active `docs/BUILD_PLAN.md` stage and
+resolves those settled choices before asking a planning model. New choices are classified as
+Architecture, Public API, Scope, or Implementation. Only the first three create a decision stop;
+ordinary implementation choices are delegated within the approved plan and allowed paths.
+
+Normal feature work does not include `docs/ARCHITECTURE.md` in its planning packet or write scope.
+It remains protected and is loaded only when the spec or allowed paths explicitly identify
+architecture work. Record an architecture decision afterward in a separate approved documentation
+task when one is genuinely required.
+
 ---
 
 ## Example: "add a vehicle capacity constraint"

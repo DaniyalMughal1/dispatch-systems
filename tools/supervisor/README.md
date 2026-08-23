@@ -7,10 +7,16 @@ bounded planning/review tool, and Qwen or Claude for implementation according to
 It does **not** dispatch vehicles, change schedules, run production jobs, push branches, merge, or
 deploy. A free local inspection stage reads the bounded repository context first and extracts a
 compact fact bundle: signatures, types, imports, callers, relevant tests, source hashes, and
-approved decisions. Claude planning and review receive that bundle without repository tools, so
-they cannot reread the tree or repeatedly derive the same facts. Implementation models also
-receive no tools and return a unified patch; local code validates its paths and semantics before
-applying it.
+approved decisions. Planning receives a smaller task packet containing only the active build
+stage, relevant `BUILD_PLAN.md` and `PROJECT_DECISIONS.md` sections, the feature spec, relevant
+file contracts, and a compact inspection summary. Claude planning and review have no repository
+tools, so they cannot reread the tree or repeatedly derive the same facts. Implementation models
+also receive no tools and return a unified patch; local code validates its paths and semantics
+before applying it.
+
+Inspection facts are capped at 4,000 approximate tokens, planner output at 2,000 tokens, and plan
+approval output at 1,000 tokens. An oversized model response gets one explicit compression retry;
+a second oversized response stops the run on budget rather than continuing to spend.
 
 ## Control flow
 
@@ -54,6 +60,9 @@ Opus analysis → human approval → implementation → mandatory Opus review
 Critical classification is behavioral, not directory-based. Changes to solver variables,
 objective ordering, feasibility behavior, hard constraints, scheduler strategy, public APIs,
 architecture, specifications, dependencies, or safety boundaries are critical or a hard stop.
+`docs/ARCHITECTURE.md` remains protected when explicitly changed, but ordinary implementation
+work does not load or propose it. Architecture records are a separate approved documentation task
+after the feature unless its spec explicitly requires an architecture change.
 
 ## Requirements
 

@@ -46,6 +46,15 @@ class ProjectDecisions:
             for decision in self.decisions
         ]
 
+    def relevant(self, text: str) -> tuple[ProjectDecision, ...]:
+        terms = _terms(text)
+        matching = tuple(
+            decision
+            for decision in self.decisions
+            if terms & _terms(f"{decision.section} {decision.decision} {decision.rationale}")
+        )
+        return matching or self.decisions
+
 
 def load_project_decisions(repo_root: Path) -> ProjectDecisions:
     path = repo_root / PROJECT_DECISIONS_PATH
@@ -85,3 +94,12 @@ def _required_string(value: Any, name: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{name} must be a non-empty string")
     return value.strip()
+
+
+def _terms(text: str) -> set[str]:
+    ignored = {"and", "the", "for", "with", "from", "that", "this", "into", "only"}
+    return {
+        term.casefold()
+        for term in re.findall(r"[A-Za-z][A-Za-z0-9_-]{3,}", text)
+        if term.casefold() not in ignored
+    }

@@ -28,7 +28,8 @@ class FakeProvider:
 
     def invoke(self, prompt: str, _response_schema: dict[str, Any]) -> ModelReply:
         self.prompts.append(prompt)
-        payload = self.payloads.popleft()
+        payload = dict(self.payloads.popleft())
+        output_tokens = payload.pop("_output_tokens", None)
         return ModelReply(
             payload=payload,
             confidence=ConfidenceReport(
@@ -38,6 +39,7 @@ class FakeProvider:
                 uncertainties=tuple(payload["uncertainties"]),
             ),
             usage_usd=0.01,
+            output_tokens=output_tokens,
         )
 
 
@@ -328,9 +330,8 @@ def test_planning_and_review_use_cached_facts_without_repository_tools(git_repo:
 
     assert finished.phase is RunPhase.COMPLETE
     assert claude_invoke.call_count == 2
-    for call in claude_invoke.call_args_list:
-        prompt = call.args[0]
-        assert "FACT BUNDLE" in prompt
+    assert "PLANNING CONTEXT" in claude_invoke.call_args_list[0].args[0]
+    assert "FACT BUNDLE" in claude_invoke.call_args_list[1].args[0]
     assert isinstance(engine.planner_provider, ClaudeProvider)
     assert engine.planner_provider.inspection_root is None
 
@@ -465,3 +466,25 @@ def test_architecture_decision_remains_a_human_stop(git_repo: Path) -> None:
     assert planned.phase is RunPhase.AWAITING_APPROVAL
     assert planned.pending_question == "Should the system add a second scheduling engine?"
     assert any("architecture decision" in stop for stop in planned.hard_stops)
+
+
+def test_planner_retries_once_when_output_exceeds_its_token_budget(git_repo: Path) -> None:
+    oversized = planner_payload()
+    oversized["_output_tokens"] = 2_001
+    planner = FakeProvider([oversized, planner_payload()])
+    engine = TestEngine(
+        config(git_repo),
+        supervisor_provider=FakeProvider(supervisor_payloads()[:2]),
+        planner_provider=planner,
+        builder=FakeProvider([]),
+    )
+
+    planned = engine.start(
+        task="Add the approved README line",
+        spec_path=git_repo / "docs/spec.md",
+        allowed_paths=("README.md",),
+    )
+
+    assert planned.phase is RunPhase.AWAITING_APPROVAL
+    assert len(planner.prompts) == 2
+    assert "COMPRESSION RETRY" in planner.prompts[1]

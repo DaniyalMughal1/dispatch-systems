@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from dispatch_supervisor.models import ContextManifest, FactBundle, RiskAssessment
+from dispatch_supervisor.models import ContextManifest, FactBundle, PlanningContext, RiskAssessment
 
 CONFIDENCE_PROPERTIES: dict[str, Any] = {
     "confidence": {"type": "number", "minimum": 0, "maximum": 1},
@@ -145,7 +145,9 @@ choice as Architecture, Public API, Scope, or Implementation. Implementation cho
 to the planner and must not set needs_human. State uncertainty instead of guessing."""
 
 
-def planner_prompt(assignment: str, facts: FactBundle, allowed_paths: tuple[str, ...]) -> str:
+def planner_prompt(
+    assignment: str, context: PlanningContext, allowed_paths: tuple[str, ...]
+) -> str:
     return f"""You are a planning tool controlled by an external supervisor. Produce a plan only.
 You do not own state, approvals, routing, budget, or stopping conditions. You cannot expand scope.
 Classify every genuinely unresolved choice as Architecture, Public API, Scope, or Implementation.
@@ -167,14 +169,14 @@ ASSIGNMENT:
 ALLOWED PATHS:
 {json.dumps(allowed_paths)}
 
-FACT BUNDLE:
-{facts.content}"""
+PLANNING CONTEXT ({context.approximate_tokens} approximate tokens):
+{context.content}"""
 
 
 def plan_approval_prompt(
     task: str,
     plan: dict[str, Any],
-    facts: FactBundle,
+    context: PlanningContext,
     allowed_paths: tuple[str, ...],
 ) -> str:
     return f"""You are the workflow owner. Claude has returned a plan, but it has no authority to
@@ -197,8 +199,8 @@ ALLOWED PATHS:
 CLAUDE PLAN:
 {json.dumps(plan, indent=2)}
 
-FACT BUNDLE:
-{facts.content}"""
+PLANNING CONTEXT ({context.approximate_tokens} approximate tokens):
+{context.content}"""
 
 
 def builder_prompt(

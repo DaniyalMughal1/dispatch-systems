@@ -13,7 +13,12 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from dispatch_supervisor.confidence import ConfidenceCalibrator
-from dispatch_supervisor.context import REQUIRED_DOCS, ContextBuilder, FactBundleBuilder
+from dispatch_supervisor.context import (
+    REQUIRED_DOCS,
+    ContextBuilder,
+    FactBundleBuilder,
+    PlanningContextBuilder,
+)
 from dispatch_supervisor.decisions import DecisionCache, DecisionClass, protected_plan_decisions
 from dispatch_supervisor.models import (
     ContextManifest,
@@ -160,6 +165,14 @@ class SupervisorEngine:
             state.phase = RunPhase.INSPECTING
             self.store.save(state)
             facts = self._build_fact_bundle(state, manifest)
+            planning_context = PlanningContextBuilder(
+                self.config.repo_root, self.config.limits.max_planning_context_tokens
+            ).build(
+                task=task,
+                spec_path=resolved_spec,
+                allowed_paths=allowed_paths,
+                facts=facts,
+            )
             state.phase = RunPhase.ANALYZING
             self.store.save(state)
             intake = self._invoke(
@@ -177,20 +190,24 @@ class SupervisorEngine:
                 state,
                 "claude",
                 self.planner_provider,
-                planner_prompt(str(intake.payload["planner_assignment"]), facts, allowed_paths),
+                planner_prompt(
+                    str(intake.payload["planner_assignment"]), planning_context, allowed_paths
+                ),
                 PLAN_SCHEMA,
                 stage="planning",
                 reason="reason about only the unresolved choices after factual inspection",
+                max_output_tokens=self.config.limits.max_planning_output_tokens,
             )
             state.plan = self._without_settled_decisions(plan_reply.payload, facts)
             plan_approval = self._invoke(
                 state,
                 "supervisor",
                 self.supervisor_provider,
-                plan_approval_prompt(task, state.plan, facts, allowed_paths),
+                plan_approval_prompt(task, state.plan, planning_context, allowed_paths),
                 PLAN_APPROVAL_SCHEMA,
                 stage="plan_approval",
                 reason="independent workflow approval and final pre-human risk check",
+                max_output_tokens=self.config.limits.max_approval_output_tokens,
             )
             requested_risk = RiskLevel.maximum(
                 RiskLevel(str(intake.payload["risk"])),
@@ -571,7 +588,11 @@ class SupervisorEngine:
         return manifest
 
     def _build_fact_bundle(self, state: RunState, manifest: ContextManifest) -> FactBundle:
-        facts = FactBundleBuilder(self.config.repo_root).build(manifest)
+        facts = FactBundleBuilder(
+            self.config.repo_root, self.config.limits.max_inspection_tokens
+        ).build(manifest)
+        if facts.approximate_tokens > self.config.limits.max_inspection_tokens:
+            raise BudgetError("inspection token budget exhausted")
         self.store.write_artifact(
             state.run_id,
             "facts.json",
@@ -647,9 +668,11 @@ class SupervisorEngine:
         *,
         stage: str,
         reason: str,
+        max_output_tokens: int | None = None,
     ) -> ModelReply:
         last_error: ProviderError | None = None
         provider_name, model = self._provider_identity(provider)
+        call_prompt = prompt
         for attempt in range(1, 3):
             self.budget.before_call(state, role)
             self.progress(state, stage, provider_name, model)
@@ -666,7 +689,7 @@ class SupervisorEngine:
                 },
             )
             try:
-                reply = provider.invoke(prompt, response_schema)
+                reply = provider.invoke(call_prompt, response_schema)
             except ProviderError as error:
                 self.budget.record_failure(state, role)
                 self.store.save(state)
@@ -691,6 +714,20 @@ class SupervisorEngine:
             state.stage_metrics.append(metric)
             self.store.append_event(state.run_id, "stage_usage", metric)
             self.store.save(state)
+            measured_output = reply.output_tokens
+            if measured_output is None:
+                measured_output = max(1, len(json.dumps(reply.payload)) // 4)
+            if max_output_tokens is not None and measured_output > max_output_tokens:
+                if attempt == 1:
+                    call_prompt = (
+                        prompt + "\n\nCOMPRESSION RETRY: Your prior response exceeded the "
+                        f"{max_output_tokens}-token {stage} budget. Return the same required JSON "
+                        "with only essential decisions, steps, and evidence."
+                    )
+                    continue
+                raise BudgetError(
+                    f"{stage} output exceeded {max_output_tokens} tokens after compression retry"
+                )
             return reply
         raise last_error or ProviderError(f"{role} provider failed without an error")
 

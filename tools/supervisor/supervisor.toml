@@ -17,6 +17,10 @@ max_claude_calls = 3
 max_supervisor_calls = 8
 max_builder_calls = 6
 max_context_lines = 2000
+max_inspection_tokens = 4000
+max_planning_context_tokens = 6000
+max_planning_output_tokens = 2000
+max_approval_output_tokens = 1000
 
 [workflow]
 auto_commit = true

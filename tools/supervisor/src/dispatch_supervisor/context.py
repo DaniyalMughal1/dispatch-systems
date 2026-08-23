@@ -14,7 +14,7 @@ from typing import Any
 
 from dispatch_supervisor.build_plan import BUILD_PLAN_PATH, load_build_plan
 from dispatch_supervisor.decisions import DecisionCache, sha256_file
-from dispatch_supervisor.models import ContextManifest, FactBundle
+from dispatch_supervisor.models import ContextManifest, FactBundle, PlanningContext
 from dispatch_supervisor.project_decisions import (
     PROJECT_DECISIONS_PATH,
     load_project_decisions,
@@ -23,11 +23,11 @@ from dispatch_supervisor.project_decisions import (
 REQUIRED_DOCS = (
     "CLAUDE.md",
     "docs/PRODUCT.md",
-    "docs/ARCHITECTURE.md",
     "docs/DEVELOPMENT_WORKFLOW.md",
     BUILD_PLAN_PATH,
     PROJECT_DECISIONS_PATH,
 )
+ARCHITECTURE_PATH = "docs/ARCHITECTURE.md"
 
 
 class ContextBuilder:
@@ -41,6 +41,8 @@ class ContextBuilder:
         if not allowed_paths:
             raise ValueError("at least one explicit allowed path is required")
         required = [self.repo_root / path for path in REQUIRED_DOCS]
+        if self._needs_architecture(spec_path, allowed_paths):
+            required.append(self.repo_root / ARCHITECTURE_PATH)
         required.append(spec_path)
         for path in required:
             if not self._is_repo_text_path(path):
@@ -101,6 +103,12 @@ class ContextBuilder:
             approximate_tokens=max(1, len(content) // 4),
             content=content,
         )
+
+    def _needs_architecture(self, spec_path: Path, allowed_paths: tuple[str, ...]) -> bool:
+        if any(fnmatch.fnmatch(ARCHITECTURE_PATH, pattern) for pattern in allowed_paths):
+            return True
+        text = spec_path.read_text(encoding="utf-8").casefold()
+        return "architecture change" in text or "architectural change" in text
 
     def _context_text(self, path: Path, *, compact: bool = False) -> str:
         if self._display_path(path) == BUILD_PLAN_PATH:
@@ -403,14 +411,15 @@ class ContextBuilder:
 class FactBundleBuilder:
     """Extract and cache repository facts without using a reasoning model."""
 
-    FACT_SCHEMA_VERSION = 2
+    FACT_SCHEMA_VERSION = 3
     MAX_FACTS_PER_GROUP = 120
     MAX_TEST_FACTS_PER_GROUP = 30
     MAX_CONTRACT_CHARS = 300
 
-    def __init__(self, repo_root: Path) -> None:
+    def __init__(self, repo_root: Path, max_tokens: int = 4_000) -> None:
         self.repo_root = repo_root.resolve()
         self.cache_dir = self.repo_root / ".supervisor" / "knowledge" / "facts"
+        self.max_tokens = max_tokens
 
     def build(self, manifest: ContextManifest) -> FactBundle:
         source_hashes = self._source_hashes(manifest)
@@ -420,6 +429,7 @@ class FactBundleBuilder:
                     "schema_version": self.FACT_SCHEMA_VERSION,
                     "source_hashes": source_hashes,
                     "writable_paths": manifest.writable_paths,
+                    "max_tokens": self.max_tokens,
                 },
                 sort_keys=True,
             ).encode()
@@ -436,7 +446,7 @@ class FactBundleBuilder:
                 approximate_tokens=max(1, len(json.dumps(facts)) // 4),
             )
 
-        facts = self._extract(manifest)
+        facts = self._bounded(self._extract(manifest))
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         cached.write_text(
             json.dumps(
@@ -458,6 +468,25 @@ class FactBundleBuilder:
             facts=facts,
             approximate_tokens=max(1, len(json.dumps(facts)) // 4),
         )
+
+    def _bounded(self, facts: dict[str, Any]) -> dict[str, Any]:
+        """Trim low-priority inspection detail while preserving contracts and decisions."""
+        maximum_chars = self.max_tokens * 4
+        trimmable = ("contracts", "callers", "imports", "types", "signatures", "document_facts")
+        while len(json.dumps(facts, sort_keys=True)) > maximum_chars:
+            candidate: list[Any] | None = None
+            for group_name in trimmable:
+                group = facts.get(group_name)
+                if not isinstance(group, dict):
+                    continue
+                lists = [value for value in group.values() if isinstance(value, list) and value]
+                if lists:
+                    candidate = max(lists, key=lambda value: len(json.dumps(value)))
+                    break
+            if candidate is None:
+                raise ValueError("inspection facts cannot fit the configured token budget")
+            candidate.pop()
+        return facts
 
     def _source_hashes(self, manifest: ContextManifest) -> dict[str, str]:
         hashes = {
@@ -648,3 +677,75 @@ class FactBundleBuilder:
         if isinstance(node, ast.Attribute):
             return node.attr
         return None
+
+
+class PlanningContextBuilder:
+    """Build the only context supplied to planning and approval models."""
+
+    def __init__(self, repo_root: Path, max_tokens: int = 6_000) -> None:
+        self.repo_root = repo_root.resolve()
+        self.max_tokens = max_tokens
+
+    def build(
+        self,
+        *,
+        task: str,
+        spec_path: Path,
+        allowed_paths: tuple[str, ...],
+        facts: FactBundle,
+    ) -> PlanningContext:
+        plan = load_build_plan(self.repo_root)
+        active = plan.stage(plan.current_stage)
+        spec = spec_path.read_text(encoding="utf-8")
+        relevance_text = "\n".join((task, spec, *allowed_paths))
+        decisions = load_project_decisions(self.repo_root).relevant(relevance_text)
+        code_facts = {
+            key: facts.facts.get(key, {})
+            for key in ("signatures", "types", "contracts", "imports", "callers")
+        }
+        packet: dict[str, Any] = {
+            "task": task,
+            "current_build_stage": {
+                "id": active.stage_id,
+                "title": active.title,
+                "outcome": active.summary,
+            },
+            "relevant_build_plan": {
+                "current_build_order": _selected_markdown_section(plan.text, "Current build order"),
+                "not_yet": _selected_markdown_section(plan.text, "Not yet"),
+            },
+            "relevant_project_decisions": [
+                {
+                    "id": item.decision_id,
+                    "section": item.section,
+                    "decision": item.decision,
+                    "rationale": item.rationale,
+                }
+                for item in decisions
+            ],
+            "relevant_spec": spec,
+            "relevant_files": list(facts.facts.get("source_files", [])),
+            "inspection_summary": {
+                "code_facts": code_facts,
+                "relevant_tests": facts.facts.get("relevant_tests", []),
+                "settled_run_decisions": [
+                    item
+                    for item in facts.facts.get("settled_decisions", [])
+                    if isinstance(item, dict) and item.get("source") != PROJECT_DECISIONS_PATH
+                ],
+                "stale_decisions": facts.facts.get("stale_decisions", []),
+            },
+        }
+        content = json.dumps(packet, indent=2, sort_keys=True)
+        if len(content) > self.max_tokens * 4:
+            raise ValueError("planning context exceeds the configured token budget")
+        return PlanningContext(approximate_tokens=max(1, len(content) // 4), content=content)
+
+
+def _selected_markdown_section(text: str, heading: str) -> str:
+    match = re.search(
+        rf"^## {re.escape(heading)}\s*$\n(.*?)(?=^## |\Z)",
+        text,
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    return match.group(1).strip() if match else ""

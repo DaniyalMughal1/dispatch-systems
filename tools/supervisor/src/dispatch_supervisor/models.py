@@ -70,6 +70,10 @@ class RunLimits:
     max_supervisor_calls: int = 8
     max_builder_calls: int = 6
     max_context_lines: int = 2_000
+    max_inspection_tokens: int = 4_000
+    max_planning_context_tokens: int = 6_000
+    max_planning_output_tokens: int = 2_000
+    max_approval_output_tokens: int = 1_000
 
 
 @dataclass(frozen=True)
@@ -137,6 +141,12 @@ class FactBundle:
     @property
     def content(self) -> str:
         return json.dumps(self.facts, indent=2, sort_keys=True)
+
+
+@dataclass(frozen=True)
+class PlanningContext:
+    approximate_tokens: int
+    content: str
 
 
 @dataclass(frozen=True)

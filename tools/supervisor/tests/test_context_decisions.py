@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from dispatch_supervisor.context import ContextBuilder, FactBundleBuilder
+from dispatch_supervisor.context import ContextBuilder, FactBundleBuilder, PlanningContextBuilder
 from dispatch_supervisor.decisions import DecisionCache
 from dispatch_supervisor.project_decisions import load_project_decisions
 
@@ -35,6 +35,7 @@ def test_context_includes_required_docs_allowed_target_and_related_test(git_repo
     assert "apps/api/src/dispatch_api/example.py" in manifest.included_files
     assert "apps/api/tests/test_example.py" in manifest.included_files
     assert "README.md" not in manifest.included_files
+    assert "docs/ARCHITECTURE.md" not in manifest.included_files
 
 
 def test_context_requires_an_explicit_allowed_path(git_repo: Path) -> None:
@@ -63,6 +64,34 @@ def test_project_decisions_are_loaded_as_settled_facts(git_repo: Path) -> None:
     assert facts.facts["document_facts"]["docs/PROJECT_DECISIONS.md"] == [
         "- [approved-sentence] Documentation: Use the approved sentence"
     ]
+
+
+def test_architecture_is_loaded_only_for_architecture_work(git_repo: Path) -> None:
+    ordinary = ContextBuilder(git_repo).build(git_repo / "docs/spec.md", ("README.md",))
+    architecture = ContextBuilder(git_repo).build(
+        git_repo / "docs/spec.md", ("docs/ARCHITECTURE.md",)
+    )
+
+    assert "docs/ARCHITECTURE.md" not in ordinary.included_files
+    assert "docs/ARCHITECTURE.md" in architecture.included_files
+
+
+def test_planning_context_contains_only_bounded_planning_inputs(git_repo: Path) -> None:
+    manifest = ContextBuilder(git_repo).build(git_repo / "docs/spec.md", ("README.md",))
+    facts = FactBundleBuilder(git_repo, max_tokens=4_000).build(manifest)
+    context = PlanningContextBuilder(git_repo, max_tokens=6_000).build(
+        task="Add the approved README line",
+        spec_path=git_repo / "docs/spec.md",
+        allowed_paths=("README.md",),
+        facts=facts,
+    )
+
+    assert context.approximate_tokens <= 6_000
+    assert '"task"' in context.content
+    assert '"current_build_stage"' in context.content
+    assert '"relevant_project_decisions"' in context.content
+    assert '"inspection_summary"' in context.content
+    assert "docs/ARCHITECTURE.md" not in context.content
 
 
 def test_new_solver_target_inspects_dependencies_outside_write_allowlist(
