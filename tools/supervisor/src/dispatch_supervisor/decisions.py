@@ -6,8 +6,31 @@ import hashlib
 import json
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
+
+
+class DecisionClass(StrEnum):
+    ARCHITECTURE = "architecture"
+    PUBLIC_API = "public_api"
+    SCOPE = "scope"
+    IMPLEMENTATION = "implementation"
+
+    @property
+    def requires_human(self) -> bool:
+        return self is not DecisionClass.IMPLEMENTATION
+
+
+def protected_plan_decisions(plan: dict[str, Any]) -> tuple[dict[str, str], ...]:
+    protected: list[dict[str, str]] = []
+    for raw in plan.get("decisions", []):
+        if not isinstance(raw, dict):
+            continue
+        classification = DecisionClass(str(raw["classification"]))
+        if classification.requires_human:
+            protected.append({str(key): str(value) for key, value in raw.items()})
+    return tuple(protected)
 
 
 @dataclass(frozen=True)

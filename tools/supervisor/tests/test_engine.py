@@ -99,6 +99,7 @@ def supervisor_payloads() -> list[dict[str, Any]]:
             "risk_reasons": ["ordinary documentation"],
             "flags": [],
             "human_question": "Approve the bounded README plan?",
+            "decision_classification": "implementation",
             **confidence,
         },
         {
@@ -117,7 +118,13 @@ def planner_payload() -> dict[str, Any]:
         "steps": ["Update README"],
         "files": ["README.md"],
         "tests": ["Run deterministic gate"],
-        "decisions": ["Use the approved sentence"],
+        "decisions": [
+            {
+                "question": "Which sentence should be used?",
+                "classification": "implementation",
+                "resolution": "Use the approved sentence",
+            }
+        ],
         "flags": [],
         **common_confidence(),
     }
@@ -386,3 +393,75 @@ def test_settled_decision_is_injected_and_not_re_escalated(git_repo: Path) -> No
     assert planned.plan is not None
     assert planned.plan["decisions"] == []
     assert "approved-1" in planner.prompts[0]
+
+
+def test_implementation_decision_does_not_create_a_human_escalation(git_repo: Path) -> None:
+    supervisor_replies = supervisor_payloads()[:2]
+    supervisor_replies[1].update(
+        {
+            "approved": False,
+            "human_question": "Which internal helper name should be used?",
+            "decision_classification": "implementation",
+            "needs_human": True,
+            "reason": "An internal helper name remains open",
+        }
+    )
+    plan = planner_payload()
+    plan["decisions"] = [
+        {
+            "question": "Which internal helper name should be used?",
+            "classification": "implementation",
+            "resolution": "Use _render_summary.",
+        }
+    ]
+    engine = TestEngine(
+        config(git_repo),
+        supervisor_provider=FakeProvider(supervisor_replies),
+        planner_provider=FakeProvider([plan]),
+        builder=FakeProvider([]),
+    )
+
+    planned = engine.start(
+        task="Add the approved README line",
+        spec_path=git_repo / "docs/spec.md",
+        allowed_paths=("README.md",),
+    )
+
+    assert planned.phase is RunPhase.AWAITING_APPROVAL
+    assert planned.hard_stops == []
+    assert "internal helper" not in (planned.pending_question or "")
+
+
+def test_architecture_decision_remains_a_human_stop(git_repo: Path) -> None:
+    supervisor_replies = supervisor_payloads()[:2]
+    supervisor_replies[1].update(
+        {
+            "approved": False,
+            "human_question": "Should the system add a second scheduling engine?",
+            "decision_classification": "architecture",
+        }
+    )
+    plan = planner_payload()
+    plan["decisions"] = [
+        {
+            "question": "Should the system add a second scheduling engine?",
+            "classification": "architecture",
+            "resolution": "Await a human architecture decision.",
+        }
+    ]
+    engine = TestEngine(
+        config(git_repo),
+        supervisor_provider=FakeProvider(supervisor_replies),
+        planner_provider=FakeProvider([plan]),
+        builder=FakeProvider([]),
+    )
+
+    planned = engine.start(
+        task="Add the approved README line",
+        spec_path=git_repo / "docs/spec.md",
+        allowed_paths=("README.md",),
+    )
+
+    assert planned.phase is RunPhase.AWAITING_APPROVAL
+    assert planned.pending_question == "Should the system add a second scheduling engine?"
+    assert any("architecture decision" in stop for stop in planned.hard_stops)

@@ -14,7 +14,7 @@ from typing import Any, Protocol
 
 from dispatch_supervisor.confidence import ConfidenceCalibrator
 from dispatch_supervisor.context import REQUIRED_DOCS, ContextBuilder, FactBundleBuilder
-from dispatch_supervisor.decisions import DecisionCache
+from dispatch_supervisor.decisions import DecisionCache, DecisionClass, protected_plan_decisions
 from dispatch_supervisor.models import (
     ContextManifest,
     FactBundle,
@@ -216,18 +216,22 @@ class SupervisorEngine:
                 )
             )
             planning_hard_stops = list(assessed.hard_stops)
-            for reply in (intake, plan_reply, plan_approval):
-                if reply.confidence.needs_human:
-                    planning_hard_stops.append(
-                        f"model requested human decision: {reply.confidence.reason}"
-                    )
-            if not bool(plan_approval.payload["approved"]):
+            protected_decisions = protected_plan_decisions(state.plan)
+            planning_hard_stops.extend(
+                f"unresolved {decision['classification']} decision: {decision['question']}"
+                for decision in protected_decisions
+            )
+            approval_class = DecisionClass(str(plan_approval.payload["decision_classification"]))
+            approval_requires_human = (
+                not bool(plan_approval.payload["approved"]) and approval_class.requires_human
+            )
+            if approval_requires_human:
                 planning_hard_stops.append("plan approval identified an unresolved human decision")
             state.hard_stops = list(dict.fromkeys(planning_hard_stops))
             state.phase = RunPhase.AWAITING_APPROVAL
             state.pending_question = (
                 str(plan_approval.payload["human_question"])
-                if not bool(plan_approval.payload["approved"])
+                if approval_requires_human
                 else self._approval_summary(state)
             )
             self.store.write_artifact(
@@ -731,7 +735,9 @@ class SupervisorEngine:
         filtered["decisions"] = [
             decision
             for decision in plan.get("decisions", [])
-            if re.sub(r"\s+", " ", str(decision)).strip().casefold() not in settled
+            if not isinstance(decision, dict)
+            or re.sub(r"\s+", " ", str(decision.get("resolution", ""))).strip().casefold()
+            not in settled
         ]
         return filtered
 
@@ -740,9 +746,11 @@ class SupervisorEngine:
             self.config.repo_root / state.spec_path,
         )
         for index, decision in enumerate((state.plan or {}).get("decisions", []), start=1):
+            if not isinstance(decision, dict):
+                continue
             self.decisions.append(
                 decision_id=f"{state.run_id}-{index}",
-                decision=str(decision),
+                decision=str(decision["resolution"]),
                 why=f"Approved as part of supervisor run {state.run_id}",
                 scope="run",
                 approved_by=approved_by,

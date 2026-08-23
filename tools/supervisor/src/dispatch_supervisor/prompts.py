@@ -14,6 +14,18 @@ CONFIDENCE_PROPERTIES: dict[str, Any] = {
     "uncertainties": {"type": "array", "items": {"type": "string"}},
 }
 
+DECISION_CLASSES = ["architecture", "public_api", "scope", "implementation"]
+DECISION_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "question": {"type": "string"},
+        "classification": {"type": "string", "enum": DECISION_CLASSES},
+        "resolution": {"type": "string"},
+    },
+    "required": ["question", "classification", "resolution"],
+    "additionalProperties": False,
+}
+
 
 def schema(name: str, properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
     return {
@@ -47,7 +59,7 @@ PLAN_SCHEMA = schema(
         "steps": {"type": "array", "items": {"type": "string"}},
         "files": {"type": "array", "items": {"type": "string"}},
         "tests": {"type": "array", "items": {"type": "string"}},
-        "decisions": {"type": "array", "items": {"type": "string"}},
+        "decisions": {"type": "array", "items": DECISION_SCHEMA},
         "flags": {"type": "array", "items": {"type": "string"}},
     },
     ["summary", "steps", "files", "tests", "decisions", "flags"],
@@ -61,8 +73,16 @@ PLAN_APPROVAL_SCHEMA = schema(
         "risk_reasons": {"type": "array", "items": {"type": "string"}},
         "flags": {"type": "array", "items": {"type": "string"}},
         "human_question": {"type": "string"},
+        "decision_classification": {"type": "string", "enum": DECISION_CLASSES},
     },
-    ["approved", "risk", "risk_reasons", "flags", "human_question"],
+    [
+        "approved",
+        "risk",
+        "risk_reasons",
+        "flags",
+        "human_question",
+        "decision_classification",
+    ],
 )
 
 PATCH_SCHEMA = schema(
@@ -120,20 +140,26 @@ FACT BUNDLE ({facts.approximate_tokens} approximate tokens; cache key {facts.cac
 Classify the work and produce a concise assignment for the Claude planner. Never approve work
 outside the allowed paths. Treat settled_decisions as binding constraints. A settled decision is
 not unresolved and must not be escalated again unless the bundle identifies it as stale because a
-source hash changed, or the task creates a concrete conflict with it. State uncertainty instead of
-guessing."""
+source hash changed, or the task creates a concrete conflict with it. Classify every unresolved
+choice as Architecture, Public API, Scope, or Implementation. Implementation choices are delegated
+to the planner and must not set needs_human. State uncertainty instead of guessing."""
 
 
 def planner_prompt(assignment: str, facts: FactBundle, allowed_paths: tuple[str, ...]) -> str:
     return f"""You are a planning tool controlled by an external supervisor. Produce a plan only.
 You do not own state, approvals, routing, budget, or stopping conditions. You cannot expand scope.
-If architecture, spec, public API, dependencies, safety, solver variables, objective ordering,
-feasibility, hard constraints, or scheduler strategy may change, add the corresponding hard-stop
-flag. Only plan changes within the explicit allowed paths. The supplied bundle is the completed
-repository-inspection stage. Do not reread the repository or re-derive its facts. Treat every
-settled_decision as binding and omit it from decisions. The decisions field is only for genuinely
-new unresolved choices. Revisit a prior decision only when it is listed under stale_decisions or
-when you name a concrete conflict with the current task.
+Classify every genuinely unresolved choice as Architecture, Public API, Scope, or Implementation.
+Only Architecture, Public API, and Scope decisions require a human. Normal engineering choices,
+including internal data structures, helper names, integer time representation, and constraint
+encoding that preserve settled behavior, are Implementation decisions: choose a sound resolution
+and proceed without setting needs_human. If approved architecture, objective ordering, public
+contracts, hard-constraint semantics, dependencies, safety boundaries, or build scope may change,
+add the corresponding hard-stop flag. Only plan changes within the explicit allowed paths. The
+supplied bundle is the completed repository-inspection stage. Do not reread the repository or
+re-derive its facts. Treat every settled_decision as binding and omit it from decisions. The
+decisions field is only for genuinely new unresolved choices. For each decision return its
+question, classification, and resolution. Revisit a prior decision only when it is listed under
+stale_decisions or when you name a concrete conflict with the current task.
 
 ASSIGNMENT:
 {assignment}
@@ -156,9 +182,11 @@ approve or expand it. Verify the plan against the repository rules, task, fact b
 allowed paths. Classify semantic risk. Optimizer work is critical based on behavior, including
 solver variables, objective ordering, feasibility, hard constraints, and scheduler strategy, not
 directory names. Flag architecture/spec/public-API/dependency/safety decisions. If the plan is
-unsound, set approved=false and write the exact human question. Do not re-escalate a settled
+unsound, classify the blocking decision and write the exact human question. Set approved=false
+only for Architecture, Public API, or Scope decisions. An Implementation decision is delegated:
+approve a sound resolution and do not set needs_human. Do not re-escalate a settled
 decision unless it is stale because a source hash changed or the plan identifies a concrete
-conflict. Escalate only genuinely new unresolved decisions.
+conflict. Escalate only genuinely new unresolved Architecture, Public API, or Scope decisions.
 
 TASK:
 {task}
@@ -180,8 +208,10 @@ def builder_prompt(
     prior_feedback: str = "",
 ) -> str:
     return f"""Implement the frozen approved plan exactly. Return one unified git diff and no shell
-commands. Do not make architecture, specification, public API, dependency, safety, solver,
-objective, feasibility, hard-constraint, or scheduler-strategy decisions. Do not touch any path
+commands. Normal Implementation decisions are delegated to you when they preserve the plan and
+settled project decisions. Do not change architecture, specification, public API, dependency,
+safety, objective, feasibility semantics, hard-constraint semantics, scope, or scheduler strategy.
+Do not touch any path
 outside the explicit allowed list. If the plan cannot be implemented safely, set needs_human=true
 and return an empty patch.
 
