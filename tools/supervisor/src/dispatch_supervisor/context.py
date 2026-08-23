@@ -15,6 +15,10 @@ from typing import Any
 from dispatch_supervisor.build_plan import BUILD_PLAN_PATH, load_build_plan
 from dispatch_supervisor.decisions import DecisionCache, sha256_file
 from dispatch_supervisor.models import ContextManifest, FactBundle
+from dispatch_supervisor.project_decisions import (
+    PROJECT_DECISIONS_PATH,
+    load_project_decisions,
+)
 
 REQUIRED_DOCS = (
     "CLAUDE.md",
@@ -22,6 +26,7 @@ REQUIRED_DOCS = (
     "docs/ARCHITECTURE.md",
     "docs/DEVELOPMENT_WORKFLOW.md",
     BUILD_PLAN_PATH,
+    PROJECT_DECISIONS_PATH,
 )
 
 
@@ -100,6 +105,8 @@ class ContextBuilder:
     def _context_text(self, path: Path, *, compact: bool = False) -> str:
         if self._display_path(path) == BUILD_PLAN_PATH:
             return load_build_plan(self.repo_root).context_excerpt()
+        if self._display_path(path) == PROJECT_DECISIONS_PATH:
+            return load_project_decisions(self.repo_root).context_excerpt()
         if compact and path.suffix == ".py":
             return self._python_context_excerpt(path)
         return path.read_text(encoding="utf-8")
@@ -499,6 +506,7 @@ class FactBundleBuilder:
         decisions = DecisionCache(self.repo_root)
         active = decisions.active(self.repo_root)
         stale = decisions.stale(self.repo_root)
+        project_decisions = load_project_decisions(self.repo_root).decisions
         return {
             "source_files": list(manifest.included_files),
             "excluded_files": list(manifest.excluded_files),
@@ -517,7 +525,20 @@ class FactBundleBuilder:
                 {
                     "id": item.decision_id,
                     "decision": item.decision,
+                    "why": item.rationale,
+                    "section": item.section,
+                    "source": PROJECT_DECISIONS_PATH,
+                    "affected_paths": [],
+                }
+                for item in project_decisions
+            ]
+            + [
+                {
+                    "id": item.decision_id,
+                    "decision": item.decision,
                     "why": item.why,
+                    "section": item.scope,
+                    "source": ".supervisor/knowledge/decisions.jsonl",
                     "affected_paths": list(item.affected_paths),
                 }
                 for item in active
@@ -607,6 +628,9 @@ class FactBundleBuilder:
                 continue
             if relative == BUILD_PLAN_PATH:
                 facts[relative] = load_build_plan(self.repo_root).fact_lines()
+                continue
+            if relative == PROJECT_DECISIONS_PATH:
+                facts[relative] = load_project_decisions(self.repo_root).fact_lines()
                 continue
             selected = [
                 line.strip()

@@ -25,6 +25,12 @@ def git_repo(tmp_path: Path) -> Path:
             "\n```\n\n## Not yet\n\n- Frontend.\n\n## Development loop\n\n"
             "Spec, approve, build, test.\n\n## MVP success metric\n\nZero violations.\n"
         ),
+        "docs/PROJECT_DECISIONS.md": (
+            "# Project decisions\n\n```json supervisor-project-decisions\n"
+            '{"version":1,"decisions":[{"id":"approved-sentence",'
+            '"section":"Documentation","decision":"Use the approved sentence",'
+            '"rationale":"The wording was approved."}]}\n```\n'
+        ),
         "docs/spec.md": "# Feature spec\nUpdate the ordinary documentation.\n",
         "README.md": "# Before\n",
         ".gitignore": ".supervisor/\n",

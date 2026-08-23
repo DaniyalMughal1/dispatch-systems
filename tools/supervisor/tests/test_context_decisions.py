@@ -7,6 +7,7 @@ import pytest
 
 from dispatch_supervisor.context import ContextBuilder, FactBundleBuilder
 from dispatch_supervisor.decisions import DecisionCache
+from dispatch_supervisor.project_decisions import load_project_decisions
 
 
 def test_context_includes_required_docs_allowed_target_and_related_test(git_repo: Path) -> None:
@@ -26,8 +27,11 @@ def test_context_includes_required_docs_allowed_target_and_related_test(git_repo
 
     assert "CLAUDE.md" in manifest.included_files
     assert "docs/BUILD_PLAN.md" in manifest.included_files
+    assert "docs/PROJECT_DECISIONS.md" in manifest.included_files
     assert "Current stage: phase-3d" in manifest.content
     assert "supervisor-build-plan" not in manifest.content
+    assert "Use the approved sentence" in manifest.content
+    assert "supervisor-project-decisions" not in manifest.content
     assert "apps/api/src/dispatch_api/example.py" in manifest.included_files
     assert "apps/api/tests/test_example.py" in manifest.included_files
     assert "README.md" not in manifest.included_files
@@ -40,6 +44,25 @@ def test_context_requires_an_explicit_allowed_path(git_repo: Path) -> None:
         assert "explicit allowed path" in str(error)
     else:
         raise AssertionError("missing allowed paths should fail")
+
+
+def test_project_decisions_are_loaded_as_settled_facts(git_repo: Path) -> None:
+    loaded = load_project_decisions(git_repo)
+    manifest = ContextBuilder(git_repo).build(git_repo / "docs/spec.md", ("README.md",))
+    facts = FactBundleBuilder(git_repo).build(manifest)
+
+    assert loaded.decisions[0].decision_id == "approved-sentence"
+    assert facts.facts["settled_decisions"][0] == {
+        "id": "approved-sentence",
+        "decision": "Use the approved sentence",
+        "why": "The wording was approved.",
+        "section": "Documentation",
+        "source": "docs/PROJECT_DECISIONS.md",
+        "affected_paths": [],
+    }
+    assert facts.facts["document_facts"]["docs/PROJECT_DECISIONS.md"] == [
+        "- [approved-sentence] Documentation: Use the approved sentence"
+    ]
 
 
 def test_new_solver_target_inspects_dependencies_outside_write_allowlist(
