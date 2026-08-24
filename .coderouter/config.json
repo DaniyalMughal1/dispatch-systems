@@ -1,0 +1,46 @@
+{
+  "routes": {
+    "plan": "claude_code,sonnet",
+    "masterplan": "claude_code,opus",
+    "review": "claude_code,sonnet",
+    "debug": "claude_code,sonnet",
+    "handoffFixer": "openrouter_agent,qwen/qwen3-coder-next"
+  },
+  "routeOverrides": [
+    {
+      "taskType": "docs",
+      "route": "openrouter_agent,qwen/qwen3-coder-next"
+    },
+    {
+      "taskType": "test",
+      "route": "openrouter_agent,qwen/qwen3-coder-next"
+    },
+    {
+      "taskType": "trivial",
+      "route": "openrouter_agent,qwen/qwen3-coder-next"
+    }
+  ],
+  "validators": {
+    "lint": "cd apps/api && uv run ruff format --check . && uv run ruff check .",
+    "typecheck": "cd apps/api && uv run mypy",
+    "test": "cd apps/api && uv run pytest"
+  },
+  "workflows": {
+    "handoff": true,
+    "dualPlan": true,
+    "tournament": false,
+    "maxHandoffPasses": 2,
+    "maxContenders": 2
+  },
+  "costCeilings": {
+    "perRun": 2.5,
+    "perDay": 15
+  },
+  "research": {
+    "web": "off",
+    "github": false,
+    "docs": true,
+    "maxHitsPerProvider": 3
+  },
+  "ratingPrompt": false
+}

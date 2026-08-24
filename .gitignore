@@ -37,3 +37,8 @@ htmlcov/
 
 # Local multi-model supervisor state and decision cache
 .supervisor/
+
+# CodeRouter local run state (project profile files remain tracked)
+.coderouter/memory.db
+.coderouter/plans/
+.coderouter/runs/
