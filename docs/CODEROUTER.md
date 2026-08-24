@@ -94,6 +94,11 @@ cd /Users/daniyalmughal/Documents/dispatch-systems
 npx --yes coderouter-cli@0.1.8 repl --cwd "$PWD"
 ```
 
+CodeRouter `0.1.8` starts its interactive REPL with `apply on`, unlike one-shot commands. Before
+entering any task, type `/apply` once and confirm that the footer reads `apply off`. The command
+toggles the setting; do not type it again during the session unless you intentionally want to
+re-enable automatic application after review and approval.
+
 Start a bounded low-risk implementation with an explicit Qwen route. Omit `--apply`:
 
 ```bash
