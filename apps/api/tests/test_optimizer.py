@@ -1,0 +1,467 @@
+"""Tests for the Phase 3D Slice 1 CP-SAT scheduling solver (dispatch_api.optimizer).
+
+Covers the spec's required test list, the empty-pairing/pairing_used edge
+cases from the approved AddCircuit correction, and the bounded HC12
+dropoff-slack fix (a narrow dropoff_window that only a drifted-but-legal
+dropoff can satisfy). Builder-function convention mirrors test_constraints.py
+(local, file-private, not imported elsewhere).
+"""
+
+from collections import defaultdict
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
+
+from dispatch_api.constraints import HC12_TOLERANCE_SECONDS
+from dispatch_api.models import (
+    Assignment,
+    ConstraintType,
+    Driver,
+    DriverId,
+    DriverQualification,
+    DriverVehiclePairing,
+    Location,
+    SchedulingRequest,
+    TimeWindow,
+    Trip,
+    TripId,
+    Vehicle,
+    VehicleId,
+    VehicleType,
+    VehicleTypeCompatibility,
+)
+from dispatch_api.optimizer import schedule
+from tests.fakes import FakeTravelTimeProvider
+
+_NEAR_PICKUP = Location(latitude=43.65, longitude=-79.38, label="near-pickup")
+_NEAR_DROPOFF = Location(latitude=43.66, longitude=-79.39, label="near-dropoff")
+_DEPOT = Location(latitude=43.645, longitude=-79.375, label="depot")
+_FAR_DEPOT = Location(latitude=43.9, longitude=-79.38, label="far-depot")
+_PICKUP_B = Location(latitude=43.70, longitude=-79.40, label="pickup-b")
+_DROPOFF_B = Location(latitude=43.71, longitude=-79.41, label="dropoff-b")
+
+_PROVIDER = FakeTravelTimeProvider()
+
+
+def _instant(hour: int, minute: int = 0) -> datetime:
+    return datetime(2026, 1, 5, hour, minute, tzinfo=UTC)
+
+
+def _window(start: datetime, end: datetime) -> TimeWindow:
+    return TimeWindow(start=start, end=end)
+
+
+def _valid_trip(trip_id: str = "trip-1") -> Trip:
+    return Trip(
+        trip_id=TripId(trip_id),
+        pickup_location=_NEAR_PICKUP,
+        dropoff_location=_NEAR_DROPOFF,
+        pickup_window=_window(_instant(8, 0), _instant(9, 0)),
+        passenger_count=1,
+        wheelchair_passenger_count=0,
+        required_vehicle_type=VehicleType.AMBULATORY,
+        required_driver_qualifications=set(),
+    )
+
+
+def _valid_vehicle(vehicle_id: str = "vehicle-1") -> Vehicle:
+    return Vehicle(
+        vehicle_id=VehicleId(vehicle_id),
+        vehicle_type=VehicleType.AMBULATORY,
+        seat_capacity=4,
+        wheelchair_capacity=2,
+        availability_window=_window(_instant(6, 0), _instant(20, 0)),
+    )
+
+
+def _valid_driver(driver_id: str = "driver-1") -> Driver:
+    return Driver(
+        driver_id=DriverId(driver_id),
+        shift=_window(_instant(6, 0), _instant(20, 0)),
+        qualifications=set(),
+        qualified_vehicle_types={VehicleType.AMBULATORY},
+    )
+
+
+def _valid_pairing(
+    driver_id: str = "driver-1", vehicle_id: str = "vehicle-1"
+) -> DriverVehiclePairing:
+    return DriverVehiclePairing(
+        driver_id=DriverId(driver_id),
+        vehicle_id=VehicleId(vehicle_id),
+        start_location=_DEPOT,
+        end_location=_DEPOT,
+    )
+
+
+def _compat() -> VehicleTypeCompatibility:
+    return {VehicleType.AMBULATORY: {VehicleType.AMBULATORY}}
+
+
+def _request(
+    trips: list[Trip],
+    vehicles: list[Vehicle] | None = None,
+    drivers: list[Driver] | None = None,
+    pairings: list[DriverVehiclePairing] | None = None,
+) -> SchedulingRequest:
+    return SchedulingRequest(
+        operating_day=date(2026, 1, 5),
+        operating_day_timezone="UTC",
+        trips=trips,
+        vehicles=vehicles if vehicles is not None else [_valid_vehicle()],
+        drivers=drivers if drivers is not None else [_valid_driver()],
+        pairings=pairings if pairings is not None else [_valid_pairing()],
+        vehicle_type_compatibility=_compat(),
+    )
+
+
+# --- Spec-required cases -----------------------------------------------
+
+
+def test_one_trip_one_feasible_pairing_scheduled() -> None:
+    trip = _valid_trip()
+    result = schedule(_request([trip]), _PROVIDER)
+    assert result.exceptions == []
+    assert len(result.assignments) == 1
+    assignment = result.assignments[0]
+    assert assignment.trip_id == trip.trip_id
+    assert assignment.driver_id == DriverId("driver-1")
+    assert assignment.vehicle_id == VehicleId("vehicle-1")
+
+
+def test_one_trip_no_feasible_pairing_hc13_precheck_unscheduled() -> None:
+    trip = replace(_valid_trip(), max_ride_minutes=1)
+    result = schedule(_request([trip]), _PROVIDER)
+    assert result.assignments == []
+    assert len(result.exceptions) == 1
+    exception = result.exceptions[0]
+    assert exception.trip_id == trip.trip_id
+    assert (
+        exception.violated_constraints[0].constraint_type == ConstraintType.MAX_RIDE_TIME_EXCEEDED
+    )
+
+
+def test_one_trip_no_statically_eligible_pairing_unscheduled() -> None:
+    trip = replace(_valid_trip(), passenger_count=5)
+    result = schedule(_request([trip]), _PROVIDER)
+    assert result.assignments == []
+    assert len(result.exceptions) == 1
+    assert (
+        result.exceptions[0].violated_constraints[0].constraint_type
+        == ConstraintType.NO_STATICALLY_ELIGIBLE_PAIRING
+    )
+
+
+def test_multiple_trips_all_feasible_all_scheduled() -> None:
+    trip1 = replace(_valid_trip("trip-1"), pickup_window=_window(_instant(8, 0), _instant(9, 0)))
+    trip2 = replace(_valid_trip("trip-2"), pickup_window=_window(_instant(12, 0), _instant(13, 0)))
+    result = schedule(_request([trip1, trip2]), _PROVIDER)
+    assert result.exceptions == []
+    assert {a.trip_id for a in result.assignments} == {trip1.trip_id, trip2.trip_id}
+
+
+def test_more_trips_than_jointly_feasible_max_count_selected() -> None:
+    same_instant = _window(_instant(8, 0), _instant(8, 0))
+    trip1 = replace(_valid_trip("trip-1"), pickup_window=same_instant)
+    trip2 = replace(_valid_trip("trip-2"), pickup_window=same_instant)
+    result = schedule(_request([trip1, trip2]), _PROVIDER)
+    assert len(result.assignments) == 1
+    assert len(result.exceptions) == 1
+    scheduled_id = result.assignments[0].trip_id
+    unscheduled = result.exceptions[0]
+    assert {scheduled_id, unscheduled.trip_id} == {trip1.trip_id, trip2.trip_id}
+    assert unscheduled.violated_constraints[0].constraint_type == ConstraintType.RESOURCE_CONTENTION
+
+
+def test_no_trip_assigned_twice_across_pairings() -> None:
+    trip = _valid_trip()
+    request = _request(
+        [trip],
+        vehicles=[_valid_vehicle("vehicle-1"), _valid_vehicle("vehicle-2")],
+        drivers=[_valid_driver("driver-1"), _valid_driver("driver-2")],
+        pairings=[_valid_pairing("driver-1", "vehicle-1"), _valid_pairing("driver-2", "vehicle-2")],
+    )
+    result = schedule(request, _PROVIDER)
+    assert len(result.assignments) == 1
+
+
+def test_eligible_pairing_left_unused_when_another_wins() -> None:
+    trip = _valid_trip()
+    request = _request(
+        [trip],
+        vehicles=[_valid_vehicle("vehicle-1"), _valid_vehicle("vehicle-2")],
+        drivers=[_valid_driver("driver-1"), _valid_driver("driver-2")],
+        pairings=[_valid_pairing("driver-1", "vehicle-1"), _valid_pairing("driver-2", "vehicle-2")],
+    )
+    result = schedule(request, _PROVIDER)
+    assert result.exceptions == []
+    assert len(result.assignments) == 1
+    winner = result.assignments[0].vehicle_id
+    assert winner in {VehicleId("vehicle-1"), VehicleId("vehicle-2")}
+
+
+def test_no_driver_double_booking_assignments_do_not_overlap() -> None:
+    trip1 = replace(_valid_trip("trip-1"), pickup_window=_window(_instant(8, 0), _instant(9, 0)))
+    trip2 = replace(_valid_trip("trip-2"), pickup_window=_window(_instant(12, 0), _instant(13, 0)))
+    result = schedule(_request([trip1, trip2]), _PROVIDER)
+    assert len(result.assignments) == 2
+    by_driver: dict[DriverId, list[Assignment]] = defaultdict(list)
+    for assignment in result.assignments:
+        by_driver[assignment.driver_id].append(assignment)
+    for assignments in by_driver.values():
+        ordered = sorted(assignments, key=lambda a: a.scheduled_pickup_time)
+        for earlier, later in zip(ordered, ordered[1:], strict=False):
+            assert earlier.scheduled_dropoff_time <= later.scheduled_pickup_time
+
+
+def test_no_vehicle_double_booking_assignments_do_not_overlap() -> None:
+    # IV7 guarantees each pairing's vehicle_id is unique to that pairing (at
+    # most one pairing per vehicle_id), so vehicle non-overlap reduces to the
+    # same per-pairing sequencing guarantee verified for drivers above.
+    trip1 = replace(_valid_trip("trip-1"), pickup_window=_window(_instant(8, 0), _instant(9, 0)))
+    trip2 = replace(_valid_trip("trip-2"), pickup_window=_window(_instant(12, 0), _instant(13, 0)))
+    result = schedule(_request([trip1, trip2]), _PROVIDER)
+    assert len(result.assignments) == 2
+    by_vehicle: dict[VehicleId, list[Assignment]] = defaultdict(list)
+    for assignment in result.assignments:
+        by_vehicle[assignment.vehicle_id].append(assignment)
+    for assignments in by_vehicle.values():
+        ordered = sorted(assignments, key=lambda a: a.scheduled_pickup_time)
+        for earlier, later in zip(ordered, ordered[1:], strict=False):
+            assert earlier.scheduled_dropoff_time <= later.scheduled_pickup_time
+
+
+def test_hc1_seat_capacity_incompatibility_prevents_assignment() -> None:
+    trip = replace(_valid_trip(), passenger_count=5)
+    result = schedule(_request([trip]), _PROVIDER)
+    assert result.assignments == []
+    violation = result.exceptions[0].violated_constraints[0]
+    assert violation.constraint_type == ConstraintType.NO_STATICALLY_ELIGIBLE_PAIRING
+    assert "seat_capacity" in violation.message
+
+
+def test_hc2_wheelchair_capacity_incompatibility_prevents_assignment() -> None:
+    trip = replace(_valid_trip(), wheelchair_passenger_count=3)
+    result = schedule(_request([trip]), _PROVIDER)
+    assert result.assignments == []
+    violation = result.exceptions[0].violated_constraints[0]
+    assert violation.constraint_type == ConstraintType.NO_STATICALLY_ELIGIBLE_PAIRING
+    assert "wheelchair_capacity" in violation.message
+
+
+def test_hc3_vehicle_type_incompatibility_prevents_assignment() -> None:
+    trip = replace(_valid_trip(), required_vehicle_type=VehicleType.WHEELCHAIR)
+    result = schedule(_request([trip]), _PROVIDER)
+    assert result.assignments == []
+    violation = result.exceptions[0].violated_constraints[0]
+    assert violation.constraint_type == ConstraintType.NO_STATICALLY_ELIGIBLE_PAIRING
+    assert "not compatible" in violation.message
+
+
+def test_hc4_driver_vehicle_eligibility_incompatibility_prevents_assignment() -> None:
+    driver = replace(_valid_driver(), qualified_vehicle_types={VehicleType.WHEELCHAIR})
+    result = schedule(_request([_valid_trip()], drivers=[driver]), _PROVIDER)
+    assert result.assignments == []
+    violation = result.exceptions[0].violated_constraints[0]
+    assert violation.constraint_type == ConstraintType.NO_STATICALLY_ELIGIBLE_PAIRING
+    assert "not qualified" in violation.message
+
+
+def test_hc5_driver_qualification_incompatibility_prevents_assignment() -> None:
+    trip = replace(
+        _valid_trip(), required_driver_qualifications={DriverQualification.WHEELCHAIR_SERVICE}
+    )
+    result = schedule(_request([trip]), _PROVIDER)
+    assert result.assignments == []
+    violation = result.exceptions[0].violated_constraints[0]
+    assert violation.constraint_type == ConstraintType.NO_STATICALLY_ELIGIBLE_PAIRING
+    assert "missing required qualifications" in violation.message
+
+
+def test_hc7_dropoff_window_infeasibility_prevents_assignment() -> None:
+    pickup_instant = _instant(8, 0)
+    trip = replace(
+        _valid_trip(),
+        pickup_window=_window(pickup_instant, pickup_instant),
+        dropoff_window=_window(_instant(6, 0), _instant(7, 0)),
+    )
+    result = schedule(_request([trip]), _PROVIDER)
+    assert result.assignments == []
+    assert len(result.exceptions) == 1
+    assert (
+        result.exceptions[0].violated_constraints[0].constraint_type
+        == ConstraintType.RESOURCE_CONTENTION
+    )
+
+
+def test_hc8_start_of_day_unreachable_prevents_assignment() -> None:
+    pickup_instant = _instant(6, 0)  # exactly shift/availability start
+    trip = replace(_valid_trip(), pickup_window=_window(pickup_instant, pickup_instant))
+    pairing = replace(_valid_pairing(), start_location=_FAR_DEPOT, end_location=_FAR_DEPOT)
+    result = schedule(_request([trip], pairings=[pairing]), _PROVIDER)
+    assert result.assignments == []
+    assert len(result.exceptions) == 1
+    assert (
+        result.exceptions[0].violated_constraints[0].constraint_type
+        == ConstraintType.RESOURCE_CONTENTION
+    )
+
+
+def test_hc9_inter_trip_unreachable_excludes_the_losing_trip() -> None:
+    trip1 = replace(
+        _valid_trip("trip-1"),
+        pickup_location=_NEAR_PICKUP,
+        dropoff_location=_NEAR_DROPOFF,
+        pickup_window=_window(_instant(8, 0), _instant(8, 0)),
+    )
+    trip2 = replace(
+        _valid_trip("trip-2"),
+        pickup_location=_PICKUP_B,
+        dropoff_location=_DROPOFF_B,
+        pickup_window=_window(_instant(8, 1), _instant(8, 1)),
+    )
+    result = schedule(_request([trip1, trip2]), _PROVIDER)
+    assert len(result.assignments) == 1
+    assert len(result.exceptions) == 1
+
+
+def test_hc10_end_of_day_unreachable_prevents_assignment() -> None:
+    own_duration = _PROVIDER.get_travel_estimate(_NEAR_PICKUP, _NEAR_DROPOFF).duration_seconds
+    pickup_instant = _instant(20, 0) - timedelta(seconds=own_duration + 30)
+    trip = replace(_valid_trip(), pickup_window=_window(pickup_instant, pickup_instant))
+    pairing = replace(_valid_pairing(), start_location=_DEPOT, end_location=_FAR_DEPOT)
+    result = schedule(_request([trip], pairings=[pairing]), _PROVIDER)
+    assert result.assignments == []
+    assert len(result.exceptions) == 1
+    assert (
+        result.exceptions[0].violated_constraints[0].constraint_type
+        == ConstraintType.RESOURCE_CONTENTION
+    )
+
+
+def test_hc11_outside_resource_window_prevents_assignment() -> None:
+    trip = replace(_valid_trip(), pickup_window=_window(_instant(6, 0), _instant(7, 0)))
+    vehicle = replace(
+        _valid_vehicle(), availability_window=_window(_instant(9, 0), _instant(20, 0))
+    )
+    result = schedule(_request([trip], vehicles=[vehicle]), _PROVIDER)
+    assert result.assignments == []
+    assert len(result.exceptions) == 1
+    assert (
+        result.exceptions[0].violated_constraints[0].constraint_type
+        == ConstraintType.RESOURCE_CONTENTION
+    )
+
+
+def test_deterministic_result_for_identical_input() -> None:
+    trip1 = replace(_valid_trip("trip-1"), pickup_window=_window(_instant(8, 0), _instant(9, 0)))
+    same_instant = _window(_instant(8, 0), _instant(8, 0))
+    trip2 = replace(_valid_trip("trip-2"), pickup_window=same_instant)
+    trip3 = replace(_valid_trip("trip-3"), pickup_window=same_instant)
+    request = _request([trip1, trip2, trip3])
+    result_a = schedule(request, _PROVIDER)
+    result_b = schedule(request, _PROVIDER)
+    assert result_a == result_b
+
+
+# --- Confirmed-correction cases: empty/unused-pairing AddCircuit support ---
+
+
+def test_empty_trip_list_returns_empty_result() -> None:
+    result = schedule(_request([]), _PROVIDER)
+    assert result.assignments == []
+    assert result.exceptions == []
+
+
+def test_all_trips_infeasible_all_become_exceptions() -> None:
+    trip1 = replace(_valid_trip("trip-1"), passenger_count=5)
+    trip2 = replace(_valid_trip("trip-2"), passenger_count=5)
+    result = schedule(_request([trip1, trip2]), _PROVIDER)
+    assert result.assignments == []
+    assert {e.trip_id for e in result.exceptions} == {trip1.trip_id, trip2.trip_id}
+    for exception in result.exceptions:
+        assert (
+            exception.violated_constraints[0].constraint_type
+            == ConstraintType.NO_STATICALLY_ELIGIBLE_PAIRING
+        )
+
+
+def test_multiple_pairings_some_remain_unused() -> None:
+    trip = _valid_trip()
+    request = _request(
+        [trip],
+        vehicles=[
+            _valid_vehicle("vehicle-1"),
+            _valid_vehicle("vehicle-2"),
+            _valid_vehicle("vehicle-3"),
+        ],
+        drivers=[_valid_driver("driver-1"), _valid_driver("driver-2"), _valid_driver("driver-3")],
+        pairings=[
+            _valid_pairing("driver-1", "vehicle-1"),
+            _valid_pairing("driver-2", "vehicle-2"),
+            _valid_pairing("driver-3", "vehicle-3"),
+        ],
+    )
+    result = schedule(request, _PROVIDER)
+    assert len(result.assignments) == 1
+    assert result.exceptions == []
+
+
+# --- Verification-finding cases -----------------------------------------
+
+
+def test_travel_estimate_unavailable_excludes_trip() -> None:
+    trip = _valid_trip()
+    provider = FakeTravelTimeProvider(
+        unavailable_locations=frozenset({trip.pickup_location, trip.dropoff_location})
+    )
+    result = schedule(_request([trip]), provider)
+    assert result.assignments == []
+    assert len(result.exceptions) == 1
+    assert (
+        result.exceptions[0].violated_constraints[0].constraint_type
+        == ConstraintType.TRAVEL_ESTIMATE_UNAVAILABLE
+    )
+
+
+def test_resource_contention_vs_no_statically_eligible_pairing_distinction() -> None:
+    same_instant = _window(_instant(8, 0), _instant(8, 0))
+    contender_1 = replace(_valid_trip("trip-contend-1"), pickup_window=same_instant)
+    contender_2 = replace(_valid_trip("trip-contend-2"), pickup_window=same_instant)
+    ineligible = replace(_valid_trip("trip-ineligible"), passenger_count=5)
+    result = schedule(_request([contender_1, contender_2, ineligible]), _PROVIDER)
+
+    assert len(result.assignments) == 1
+    types_by_trip = {
+        e.trip_id: e.violated_constraints[0].constraint_type for e in result.exceptions
+    }
+    assert types_by_trip[ineligible.trip_id] == ConstraintType.NO_STATICALLY_ELIGIBLE_PAIRING
+
+    contenders = {contender_1.trip_id, contender_2.trip_id}
+    scheduled = {a.trip_id for a in result.assignments}
+    losing_contender = next(iter(contenders - scheduled))
+    assert types_by_trip[losing_contender] == ConstraintType.RESOURCE_CONTENTION
+
+
+def test_hc12_drift_tolerance_satisfies_narrow_dropoff_window() -> None:
+    """A zero-slack dropoff_time == nominal encoding would wrongly reject this
+    candidate; the bounded [nominal-tolerance, nominal+tolerance] encoding
+    must accept it, matching the real HC12_TOLERANCE_SECONDS-drift semantics
+    evaluate_pairing_sequence already allows.
+    """
+    own_duration = _PROVIDER.get_travel_estimate(_NEAR_PICKUP, _NEAR_DROPOFF).duration_seconds
+    pickup_instant = _instant(8, 0)
+    nominal_dropoff = pickup_instant + timedelta(seconds=own_duration)
+    narrow_window = _window(
+        nominal_dropoff - timedelta(seconds=HC12_TOLERANCE_SECONDS),
+        nominal_dropoff - timedelta(seconds=10),
+    )
+    trip = replace(
+        _valid_trip(),
+        pickup_window=_window(pickup_instant, pickup_instant),
+        dropoff_window=narrow_window,
+    )
+    result = schedule(_request([trip]), _PROVIDER)
+    assert result.exceptions == []
+    assert len(result.assignments) == 1
+    assignment = result.assignments[0]
+    assert narrow_window.start <= assignment.scheduled_dropoff_time <= narrow_window.end
