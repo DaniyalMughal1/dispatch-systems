@@ -1,10 +1,11 @@
-"""Tests for the Phase 3D Slice 1 CP-SAT scheduling solver (dispatch_api.optimizer).
+"""Tests for the Phase 3D Slice 1-2 CP-SAT scheduling solver (dispatch_api.optimizer).
 
 Covers the spec's required test list, the empty-pairing/pairing_used edge
-cases from the approved AddCircuit correction, and the bounded HC12
-dropoff-slack fix (a narrow dropoff_window that only a drifted-but-legal
-dropoff can satisfy). Builder-function convention mirrors test_constraints.py
-(local, file-private, not imported elsewhere).
+cases from the approved AddCircuit correction, the bounded HC12 dropoff-slack
+fix (a narrow dropoff_window that only a drifted-but-legal dropoff can
+satisfy), and Slice 2's SO2 lateness-minimization secondary objective.
+Builder-function convention mirrors test_constraints.py (local, file-private,
+not imported elsewhere).
 """
 
 from collections import defaultdict
@@ -465,3 +466,80 @@ def test_hc12_drift_tolerance_satisfies_narrow_dropoff_window() -> None:
     assert len(result.assignments) == 1
     assignment = result.assignments[0]
     assert narrow_window.start <= assignment.scheduled_dropoff_time <= narrow_window.end
+
+
+# --- Slice 2: SO2 lateness minimization ----------------------------------
+
+
+def test_so2_minimizes_lateness_among_so1_tied_schedules() -> None:
+    """SO1 (schedule this one trip) is achievable at any pickup instant in
+    the window; only SO2 favors an early enough pickup that dropoff meets
+    appointment_time with zero lateness instead of an arbitrary later one.
+    """
+    appointment = _instant(8, 10)
+    trip = replace(
+        _valid_trip(),
+        pickup_window=_window(_instant(8, 0), _instant(9, 0)),
+        appointment_time=appointment,
+    )
+    result = schedule(_request([trip]), _PROVIDER)
+    assert len(result.assignments) == 1
+    assert result.assignments[0].scheduled_dropoff_time <= appointment
+
+
+def test_so2_never_reduces_so1_trip_count() -> None:
+    """trip-late's appointment_time is impossible to meet given its fixed
+    pickup instant -- dropping it would lower total lateness to zero, but
+    SO1's max-count constraint is fixed before SO2 ever runs, so it must
+    still be scheduled despite its unavoidable lateness.
+    """
+    easy = replace(
+        _valid_trip("trip-easy"),
+        pickup_window=_window(_instant(8, 0), _instant(9, 0)),
+        appointment_time=_instant(8, 10),
+    )
+    unavoidably_late = replace(
+        _valid_trip("trip-late"),
+        pickup_window=_window(_instant(12, 0), _instant(12, 0)),
+        appointment_time=_instant(6, 0),
+    )
+    result = schedule(_request([easy, unavoidably_late]), _PROVIDER)
+    assert result.exceptions == []
+    assert {a.trip_id for a in result.assignments} == {easy.trip_id, unavoidably_late.trip_id}
+    late_assignment = next(a for a in result.assignments if a.trip_id == unavoidably_late.trip_id)
+    assert unavoidably_late.appointment_time is not None
+    assert late_assignment.scheduled_dropoff_time > unavoidably_late.appointment_time
+
+
+def test_so2_trip_without_appointment_time_does_not_distort_scheduling() -> None:
+    with_appointment = replace(
+        _valid_trip("trip-appt"),
+        pickup_window=_window(_instant(8, 0), _instant(9, 0)),
+        appointment_time=_instant(8, 10),
+    )
+    without_appointment = replace(
+        _valid_trip("trip-no-appt"), pickup_window=_window(_instant(12, 0), _instant(13, 0))
+    )
+    result = schedule(_request([with_appointment, without_appointment]), _PROVIDER)
+    assert result.exceptions == []
+    assert {a.trip_id for a in result.assignments} == {
+        with_appointment.trip_id,
+        without_appointment.trip_id,
+    }
+
+
+def test_so2_deterministic_result_for_identical_input() -> None:
+    trip1 = replace(
+        _valid_trip("trip-1"),
+        pickup_window=_window(_instant(8, 0), _instant(9, 0)),
+        appointment_time=_instant(8, 10),
+    )
+    trip2 = replace(
+        _valid_trip("trip-2"),
+        pickup_window=_window(_instant(12, 0), _instant(12, 0)),
+        appointment_time=_instant(6, 0),
+    )
+    request = _request([trip1, trip2])
+    result_a = schedule(request, _PROVIDER)
+    result_b = schedule(request, _PROVIDER)
+    assert result_a == result_b

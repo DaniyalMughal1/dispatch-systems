@@ -1,9 +1,12 @@
-"""Phase 3D Slice 1 — deterministic CP-SAT scheduling solver.
+"""Phase 3D Slice 1-2 — deterministic CP-SAT scheduling solver.
 
-Assigns Trips to fixed DriverVehiclePairing candidates to maximize the number
-of scheduled Trips (the only Slice 1 objective — see
-docs/PROJECT_DECISIONS.md's phase-3d-slice-1-objective entry). Never invents
-or scores pairings; never fabricates an assignment that violates HC1-HC13.
+Assigns Trips to fixed DriverVehiclePairing candidates via a lexicographic
+two-phase solve: SO1 (Slice 1) maximizes the number of scheduled Trips, then
+SO2 (Slice 2) fixes that count as a hard constraint and minimizes total
+appointment lateness — max(0, scheduled_dropoff_time - appointment_time),
+zero for trips with no appointment_time — among schedules that already
+achieve it. SO1 is never traded away for less lateness. Never invents or
+scores pairings; never fabricates an assignment that violates HC1-HC13.
 
 This module is the only place dispatch_api imports ortools. dispatch_api.
 constraints stays OR-Tools-independent (see its own module docstring); this
@@ -344,6 +347,7 @@ def _solve(
     assign: dict[tuple[TripId, VehicleId], cp_model.IntVar] = {}
     pickup_time: dict[TripId, cp_model.IntVar] = {}
     dropoff_time: dict[TripId, cp_model.IntVar] = {}
+    dropoff_upper_bound: dict[TripId, int] = {}
 
     trip_candidate_vehicles: dict[TripId, list[VehicleId]] = defaultdict(list)
 
@@ -381,9 +385,10 @@ def _solve(
         dwell_seconds = (trip.dwell_time_minutes or 0) * 60
         nominal_lo = pickup_lo + dwell_seconds + own_duration
         nominal_hi = pickup_hi + dwell_seconds + own_duration
+        dropoff_upper_bound[trip_id] = nominal_hi + HC12_TOLERANCE_SECONDS
         dropoff_time[trip_id] = model.new_int_var(
             nominal_lo - HC12_TOLERANCE_SECONDS,
-            nominal_hi + HC12_TOLERANCE_SECONDS,
+            dropoff_upper_bound[trip_id],
             f"dropoff[{trip_id}]",
         )
         nominal = pickup_time[trip_id] + dwell_seconds + own_duration
@@ -403,19 +408,37 @@ def _solve(
         dropoff_time,
     )
 
-    model.maximize(sum(assign.values()))
-
     solver = cp_model.CpSolver()
     solver.parameters.num_search_workers = 1
     solver.parameters.random_seed = OPTIMIZER_RANDOM_SEED
     solver.parameters.max_time_in_seconds = MAX_SOLVE_SECONDS
-    status = solver.solve(model)
 
+    # Phase A (SO1): maximize the count of scheduled trips.
+    model.maximize(sum(assign.values()))
+    status = solver.solve(model)
     if status != cp_model.OPTIMAL:
         raise OptimizerInternalError(
-            f"CP-SAT solve did not reach OPTIMAL (status={solver.status_name(status)}); "
-            "an unsatisfiable model or a non-optimal solve on this objective indicates a "
-            "modeling bug, not a legitimate scheduling infeasibility"
+            "CP-SAT phase-A (max trip count) solve did not reach OPTIMAL "
+            f"(status={solver.status_name(status)}); an unsatisfiable model or a "
+            "non-optimal solve on this objective indicates a modeling bug, not a "
+            "legitimate scheduling infeasibility"
+        )
+    max_scheduled_count = sum(solver.value(var) for var in assign.values())
+
+    # Phase B (SO2): fix SO1's trip count as a hard constraint, then minimize
+    # total appointment lateness among schedules that already achieve it. SO1
+    # is never traded away for less lateness — the phase-A optimum is a
+    # constraint here, not a starting point the objective could relax.
+    model.add(sum(assign.values()) == max_scheduled_count)
+    late = _build_lateness_terms(model, trip_by_id, assign, dropoff_time, dropoff_upper_bound)
+    model.minimize(sum(late.values()) if late else 0)
+    status = solver.solve(model)
+    if status != cp_model.OPTIMAL:
+        raise OptimizerInternalError(
+            "CP-SAT phase-B (minimize lateness) solve did not reach OPTIMAL "
+            f"(status={solver.status_name(status)}); phase A already proved "
+            f"{max_scheduled_count} trips feasible, so this indicates a modeling bug, "
+            "not a legitimate scheduling infeasibility"
         )
 
     solved: dict[VehicleId, _SolvedPairing] = {}
@@ -427,6 +450,42 @@ def _solve(
             pairing_result.dropoff_seconds[trip_id] = solver.value(dropoff_time[trip_id])
 
     return solved
+
+
+def _build_lateness_terms(
+    model: cp_model.CpModel,
+    trip_by_id: dict[TripId, Trip],
+    assign: dict[tuple[TripId, VehicleId], cp_model.IntVar],
+    dropoff_time: dict[TripId, cp_model.IntVar],
+    dropoff_upper_bound: dict[TripId, int],
+) -> dict[TripId, cp_model.IntVar]:
+    """SO2: late[trip] = max(0, scheduled_dropoff_time - appointment_time).
+
+    Reified per candidate (trip, pairing) assign literal — at most one is
+    ever true per trip — so an unscheduled trip's late[trip] is left
+    unconstrained except by its own domain lower bound of 0, which the
+    minimize objective drives to exactly 0. Trips with no appointment_time
+    get no late[trip] at all; they never enter the SO2 objective.
+    """
+    candidates_by_trip: dict[TripId, list[VehicleId]] = defaultdict(list)
+    for trip_id, vehicle_id in assign:
+        candidates_by_trip[trip_id].append(vehicle_id)
+
+    late: dict[TripId, cp_model.IntVar] = {}
+    for trip_id, vehicle_ids in candidates_by_trip.items():
+        trip = trip_by_id[trip_id]
+        if trip.appointment_time is None:
+            continue
+        appointment_seconds = int(trip.appointment_time.timestamp())
+        upper_bound = max(0, dropoff_upper_bound[trip_id] - appointment_seconds)
+        late_var = model.new_int_var(0, upper_bound, f"late[{trip_id}]")
+        for vehicle_id in vehicle_ids:
+            model.add(late_var >= dropoff_time[trip_id] - appointment_seconds).only_enforce_if(
+                assign[(trip_id, vehicle_id)]
+            )
+        late[trip_id] = late_var
+
+    return late
 
 
 def _build_pairing_circuits(
