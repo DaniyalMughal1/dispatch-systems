@@ -86,7 +86,7 @@ decision log entry).
 """
 
 
-def _resolve_travel_estimate(
+def resolve_travel_estimate(
     origin: Location,
     destination: Location,
     travel_time_provider: TravelTimeProvider,
@@ -100,7 +100,10 @@ def _resolve_travel_estimate(
 
     Shared by every HC check that needs a travel estimate (HC8, HC9, HC10,
     HC12, and the relocated HC13) so the TravelTimeUnavailableError ->
-    ConstraintViolation translation logic lives in exactly one place.
+    ConstraintViolation translation logic lives in exactly one place. Also
+    used directly by dispatch_api.optimizer for its own travel-time
+    precomputation pass, so the CP-SAT model's failure translation matches
+    this module's exactly.
     """
     try:
         return travel_time_provider.get_travel_estimate(origin, destination)
@@ -281,7 +284,7 @@ def check_hc12_travel_duration_consistency(
     Catches TravelTimeUnavailableError internally and translates it into a
     ConstraintType.TRAVEL_ESTIMATE_UNAVAILABLE violation.
     """
-    estimate = _resolve_travel_estimate(
+    estimate = resolve_travel_estimate(
         trip.pickup_location,
         trip.dropoff_location,
         travel_time_provider,
@@ -330,7 +333,7 @@ def check_hc8_start_of_day_reachability(
     Catches TravelTimeUnavailableError internally and translates it into a
     ConstraintType.TRAVEL_ESTIMATE_UNAVAILABLE violation.
     """
-    estimate = _resolve_travel_estimate(
+    estimate = resolve_travel_estimate(
         pairing.start_location,
         trip.pickup_location,
         travel_time_provider,
@@ -376,7 +379,7 @@ def check_hc9_inter_trip_reachability(
     risk). Catches TravelTimeUnavailableError internally and translates it
     into a ConstraintType.TRAVEL_ESTIMATE_UNAVAILABLE violation.
     """
-    estimate = _resolve_travel_estimate(
+    estimate = resolve_travel_estimate(
         prior_trip.dropoff_location,
         next_trip.pickup_location,
         travel_time_provider,
@@ -424,7 +427,7 @@ def check_hc10_end_of_day_reachability(
     if pairing.end_location is None:
         return None
 
-    estimate = _resolve_travel_estimate(
+    estimate = resolve_travel_estimate(
         trip.dropoff_location,
         pairing.end_location,
         travel_time_provider,
@@ -472,7 +475,7 @@ def check_trip_max_ride_time_feasibility(
     if trip.max_ride_minutes is None:
         return None
 
-    estimate = _resolve_travel_estimate(
+    estimate = resolve_travel_estimate(
         trip.pickup_location,
         trip.dropoff_location,
         travel_time_provider,
@@ -523,7 +526,7 @@ class SequenceOrderError:
     """Non-raising signal that a sequence passed to evaluate_pairing_sequence
     was not in valid chronological order.
 
-    Mirrors the TravelEstimate | ConstraintViolation union _resolve_travel_estimate
+    Mirrors the TravelEstimate | ConstraintViolation union resolve_travel_estimate
     already returns — this module never raises for a non-capability problem,
     only TravelTimeUnavailableError propagates internally (see this module's
     docstring), so an out-of-order sequence gets a structured, inspectable
