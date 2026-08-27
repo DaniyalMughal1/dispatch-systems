@@ -36,3 +36,7 @@ files = ["src", "tests"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "benchmark: representative-scale solver timing benchmarks (slow, real seconds) — excluded by default via addopts, run with `-m benchmark`",
+]
+addopts = "-m 'not benchmark'"
