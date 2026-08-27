@@ -67,6 +67,15 @@ MAX_SOLVE_SECONDS = 30.0
 problem; any solve that reaches this limit without proving OPTIMAL is
 treated as an internal error (see _solve), never a silent partial result."""
 
+_TEST_ONLY_MAX_SOLVE_SECONDS_OVERRIDE: float | None = None
+"""Test-only escape hatch for `_solve`'s time limit — NOT part of the public
+contract, never read or set by `schedule()` callers or any application path.
+Exists solely so a test can force a real non-OPTIMAL solver status (via
+`unittest.mock.patch`/pytest `monkeypatch` on this module attribute) and
+deterministically exercise the OptimizerInternalError branch below, which no
+representative-scale input ever triggers under the real MAX_SOLVE_SECONDS.
+Production code must never set this."""
+
 
 class OptimizerInternalError(Exception):
     """Raised when the solver's own invariants are violated — a modeling bug,
@@ -411,7 +420,11 @@ def _solve(
     solver = cp_model.CpSolver()
     solver.parameters.num_search_workers = 1
     solver.parameters.random_seed = OPTIMIZER_RANDOM_SEED
-    solver.parameters.max_time_in_seconds = MAX_SOLVE_SECONDS
+    solver.parameters.max_time_in_seconds = (
+        MAX_SOLVE_SECONDS
+        if _TEST_ONLY_MAX_SOLVE_SECONDS_OVERRIDE is None
+        else _TEST_ONLY_MAX_SOLVE_SECONDS_OVERRIDE
+    )
 
     # Phase A (SO1): maximize the count of scheduled trips.
     model.maximize(sum(assign.values()))

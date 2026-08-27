@@ -12,10 +12,14 @@ from collections import defaultdict
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 
+import pytest
+
+import dispatch_api.optimizer as optimizer
 from dispatch_api.constraints import HC12_TOLERANCE_SECONDS
 from dispatch_api.models import (
     Assignment,
     ConstraintType,
+    ConstraintViolation,
     Driver,
     DriverId,
     DriverQualification,
@@ -30,7 +34,7 @@ from dispatch_api.models import (
     VehicleType,
     VehicleTypeCompatibility,
 )
-from dispatch_api.optimizer import schedule
+from dispatch_api.optimizer import OptimizerInternalError, schedule
 from tests.fakes import FakeTravelTimeProvider
 
 _NEAR_PICKUP = Location(latitude=43.65, longitude=-79.38, label="near-pickup")
@@ -543,3 +547,43 @@ def test_so2_deterministic_result_for_identical_input() -> None:
     result_a = schedule(request, _PROVIDER)
     result_b = schedule(request, _PROVIDER)
     assert result_a == result_b
+
+
+# --- Invariant-failure branches (docs/specs/phase3d-optimization-quality.md D4) ---
+
+
+def test_non_optimal_solve_raises_optimizer_internal_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A 0.0s override deterministically forces CP-SAT to report a
+    non-OPTIMAL status before it can prove optimality, exercising the
+    otherwise-unreachable OptimizerInternalError branch. Patches only the
+    private, test-only `_TEST_ONLY_MAX_SOLVE_SECONDS_OVERRIDE` module
+    attribute -- never the public MAX_SOLVE_SECONDS constant, and never
+    reachable through schedule()'s public signature. No real solve at the
+    approved MAX_SOLVE_SECONDS=30.0 has ever hit this branch.
+    """
+    monkeypatch.setattr(optimizer, "_TEST_ONLY_MAX_SOLVE_SECONDS_OVERRIDE", 0.0)
+    with pytest.raises(OptimizerInternalError, match="did not reach OPTIMAL"):
+        schedule(_request([_valid_trip()]), _PROVIDER)
+
+
+def test_verification_mismatch_raises_optimizer_internal_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Patches the *optimizer module's* imported reference to
+    evaluate_pairing_sequence (never the real function in
+    dispatch_api.constraints, and never anything reachable from a
+    schedule() caller) so an otherwise-valid solve is forced through the
+    post-solve verification-mismatch branch -- proving _assemble_result
+    fails loudly instead of trusting an unverified schedule. Production
+    verification is untouched; only this one test's call sees the fake.
+    """
+    fake_violation = ConstraintViolation(
+        constraint_type=ConstraintType.OUTSIDE_PICKUP_WINDOW,
+        trip_id=TripId("trip-1"),
+        message="synthetic mismatch injected by test",
+    )
+    monkeypatch.setattr(
+        optimizer, "evaluate_pairing_sequence", lambda *args, **kwargs: [fake_violation]
+    )
+    with pytest.raises(OptimizerInternalError, match="post-solve verification"):
+        schedule(_request([_valid_trip()]), _PROVIDER)
