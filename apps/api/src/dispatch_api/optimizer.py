@@ -227,6 +227,12 @@ class _PairingArcs:
     `between` arc from a preceding trip (and symmetrically for `depot_in`) —
     AddCircuit's own connectivity requirement makes an entirely unreachable
     trip infeasible on its own, with no special-casing needed here.
+
+    `depot_in` stays empty for every trip when the pairing's `end_location`
+    is `None` — that is not a resolution failure. `_build_pairing_circuits`
+    handles that case with an unconstrained topological closure arc instead
+    of a real `depot_in` leg, since HC10 does not apply without a fixed end
+    location (see `check_hc10_end_of_day_reachability`).
     """
 
     def __init__(self) -> None:
@@ -550,7 +556,19 @@ def _build_pairing_circuits(
                 ).only_enforce_if(depot_out_lit)
                 cp_arcs.append((depot, node, depot_out_lit))
 
-            if trip_id in arcs.depot_in:
+            if pairing.end_location is None:
+                # HC10 does not apply when no fixed end_location is set (see
+                # constraints.py's check_hc10_end_of_day_reachability) -- but
+                # AddCircuit still requires a way to close a non-empty route.
+                # This is a zero-cost topological closure arc, not a real
+                # travel leg: no duration, no timing constraint, and it never
+                # enters SO1/SO2 or any other feasibility check. Every
+                # candidate gets one, since any of them could end up last in
+                # whatever sequence the solver picks.
+                closure_lit = model.new_bool_var(f"closure[{trip_id},{pairing.vehicle_id}]")
+                model.add_implication(closure_lit, assign_lit)
+                cp_arcs.append((node, depot, closure_lit))
+            elif trip_id in arcs.depot_in:
                 depot_in_lit = model.new_bool_var(f"depot_in[{trip_id},{pairing.vehicle_id}]")
                 model.add_implication(depot_in_lit, assign_lit)
                 model.add(

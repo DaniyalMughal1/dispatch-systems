@@ -197,17 +197,17 @@ def test_scheduled_facts_max_ride_minutes_conditional() -> None:
     assert ScheduledFactCode.MAX_RIDE_TIME_SATISFIED not in _facts_for(explanation2, "trip-without")
 
 
-# NOTE: a positive "no end_location -> END_OF_DAY_REACHABLE never present" test is not included.
-# Discovered while writing this suite: dispatch_api.optimizer currently makes ANY pairing with
-# end_location=None completely unschedulable -- _precompute_travel_arcs only populates
-# arcs.depot_in when pairing.end_location is not None, and _build_pairing_circuits only adds a
-# (node, depot) return arc when a trip has a depot_in entry, so the AddCircuit model has no way to
-# close a non-empty route for such a pairing. This is a pre-existing optimizer.py bug (HC10's own
-# real semantics in constraints.py already correctly treat end_location=None as "HC10 does not
-# apply" -- it's the CP-SAT transcription that can't represent the case), unrelated to and not
-# fixed by this explanations slice per "do not alter optimizer production behavior." Every existing
-# test_optimizer.py fixture happens to always set end_location, so this was never previously
-# exercised. Reported separately; not fixed here.
+def test_scheduled_facts_no_end_location_never_hc10() -> None:
+    """Restored now that optimizer.py's end_location=None circuit-closure bug is fixed
+    (see test_optimizer.py's "end_location=None circuit-closure fix" section) -- this
+    trip previously could not be scheduled at all, making this fact-absence case
+    impossible to exercise honestly."""
+    trip = _valid_trip()
+    pairing = replace(_valid_pairing(), end_location=None)
+    request = _request([trip], pairings=[pairing])
+    result = schedule(request, _PROVIDER)
+    explanation = explain_result(request, result, _PROVIDER)
+    assert ScheduledFactCode.END_OF_DAY_REACHABLE not in _facts_for(explanation, "trip-1")
 
 
 # --- SO1/SO2 facts ---------------------------------------------------------

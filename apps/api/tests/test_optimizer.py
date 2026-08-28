@@ -587,3 +587,70 @@ def test_verification_mismatch_raises_optimizer_internal_error(
     )
     with pytest.raises(OptimizerInternalError, match="post-solve verification"):
         schedule(_request([_valid_trip()]), _PROVIDER)
+
+
+# --- end_location=None circuit-closure fix ---------------------------------
+
+
+def test_end_location_none_single_trip_scheduled() -> None:
+    trip = _valid_trip()
+    pairing = replace(_valid_pairing(), end_location=None)
+    result = schedule(_request([trip], pairings=[pairing]), _PROVIDER)
+    assert result.exceptions == []
+    assert len(result.assignments) == 1
+
+
+def test_end_location_none_multiple_sequential_trips_scheduled() -> None:
+    trip1 = replace(_valid_trip("trip-1"), pickup_window=_window(_instant(8, 0), _instant(9, 0)))
+    trip2 = replace(_valid_trip("trip-2"), pickup_window=_window(_instant(12, 0), _instant(13, 0)))
+    pairing = replace(_valid_pairing(), end_location=None)
+    result = schedule(_request([trip1, trip2], pairings=[pairing]), _PROVIDER)
+    assert result.exceptions == []
+    assert {a.trip_id for a in result.assignments} == {trip1.trip_id, trip2.trip_id}
+
+
+def test_end_location_none_hc8_start_of_day_still_enforced() -> None:
+    """The closure fix must not bypass HC8 -- start-of-day reachability is
+    unrelated to end_location and must still fail when genuinely unreachable.
+    """
+    pickup_instant = _instant(6, 0)
+    trip = replace(_valid_trip(), pickup_window=_window(pickup_instant, pickup_instant))
+    pairing = replace(_valid_pairing(), start_location=_FAR_DEPOT, end_location=None)
+    result = schedule(_request([trip], pairings=[pairing]), _PROVIDER)
+    assert result.assignments == []
+    assert len(result.exceptions) == 1
+
+
+def test_end_location_none_inter_trip_infeasibility_still_fails() -> None:
+    """The closure fix must not let the solver "cheat" a Hamiltonian circuit
+    by skipping real HC9 inter-trip reachability -- an infeasible transition
+    stays infeasible with end_location=None exactly as it does with it set.
+    """
+    pairing = replace(_valid_pairing(), end_location=None)
+    trip1 = replace(
+        _valid_trip("trip-1"),
+        pickup_location=_NEAR_PICKUP,
+        dropoff_location=_NEAR_DROPOFF,
+        pickup_window=_window(_instant(8, 0), _instant(8, 0)),
+    )
+    trip2 = replace(
+        _valid_trip("trip-2"),
+        pickup_location=_PICKUP_B,
+        dropoff_location=_DROPOFF_B,
+        pickup_window=_window(_instant(8, 1), _instant(8, 1)),
+    )
+    result = schedule(_request([trip1, trip2], pairings=[pairing]), _PROVIDER)
+    assert len(result.assignments) == 1
+    assert len(result.exceptions) == 1
+
+
+def test_end_location_none_deterministic_result_for_identical_input() -> None:
+    trip1 = replace(_valid_trip("trip-1"), pickup_window=_window(_instant(8, 0), _instant(9, 0)))
+    same_instant = _window(_instant(8, 0), _instant(8, 0))
+    trip2 = replace(_valid_trip("trip-2"), pickup_window=same_instant)
+    trip3 = replace(_valid_trip("trip-3"), pickup_window=same_instant)
+    pairing = replace(_valid_pairing(), end_location=None)
+    request = _request([trip1, trip2, trip3], pairings=[pairing])
+    result_a = schedule(request, _PROVIDER)
+    result_b = schedule(request, _PROVIDER)
+    assert result_a == result_b
