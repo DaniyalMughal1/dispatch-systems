@@ -165,3 +165,100 @@ class SchedulingRequestDTO(BaseModel):
                 for k, values in self.vehicle_type_compatibility.items()
             },
         )
+
+
+# --- from-domain: real dataclasses -> DTOs (docs/specs/frontend.md section 8) -----------------
+#
+# The reverse of to_domain() above, completing a bidirectional mapping this file already had one
+# direction of. Used only by POST /v1/imports/csv to serialize dispatch_api.connectors.csv's
+# output SchedulingRequest into the exact same shape /v1/schedules/generate and /simulate already
+# accept as a request body -- no new request shape, no duplicated field mapping.
+
+
+def _vehicle_type_to_dto(value: VehicleType) -> VehicleTypeDTO:
+    return value.value
+
+
+def _qualification_to_dto(value: DriverQualification) -> DriverQualificationDTO:
+    return value.value
+
+
+def _location_dto(location: Location) -> LocationDTO:
+    return LocationDTO(
+        latitude=location.latitude, longitude=location.longitude, label=location.label
+    )
+
+
+def _window_dto(window: TimeWindow) -> TimeWindowDTO:
+    return TimeWindowDTO(start=window.start, end=window.end)
+
+
+def trip_dto(trip: Trip) -> TripDTO:
+    return TripDTO(
+        trip_id=str(trip.trip_id),
+        pickup_location=_location_dto(trip.pickup_location),
+        dropoff_location=_location_dto(trip.dropoff_location),
+        pickup_window=_window_dto(trip.pickup_window),
+        passenger_count=trip.passenger_count,
+        wheelchair_passenger_count=trip.wheelchair_passenger_count,
+        required_vehicle_type=_vehicle_type_to_dto(trip.required_vehicle_type),
+        required_driver_qualifications=sorted(
+            _qualification_to_dto(q) for q in trip.required_driver_qualifications
+        ),
+        appointment_time=trip.appointment_time,
+        dropoff_window=(
+            _window_dto(trip.dropoff_window) if trip.dropoff_window is not None else None
+        ),
+        max_ride_minutes=trip.max_ride_minutes,
+        dwell_time_minutes=trip.dwell_time_minutes,
+        return_trip_id=str(trip.return_trip_id) if trip.return_trip_id is not None else None,
+    )
+
+
+def vehicle_dto(vehicle: Vehicle) -> VehicleDTO:
+    return VehicleDTO(
+        vehicle_id=str(vehicle.vehicle_id),
+        vehicle_type=_vehicle_type_to_dto(vehicle.vehicle_type),
+        seat_capacity=vehicle.seat_capacity,
+        wheelchair_capacity=vehicle.wheelchair_capacity,
+        availability_window=_window_dto(vehicle.availability_window),
+    )
+
+
+def driver_dto(driver: Driver) -> DriverDTO:
+    return DriverDTO(
+        driver_id=str(driver.driver_id),
+        shift=_window_dto(driver.shift),
+        qualifications=sorted(_qualification_to_dto(q) for q in driver.qualifications),
+        qualified_vehicle_types=sorted(
+            _vehicle_type_to_dto(v) for v in driver.qualified_vehicle_types
+        ),
+    )
+
+
+def pairing_dto(pairing: DriverVehiclePairing) -> DriverVehiclePairingDTO:
+    return DriverVehiclePairingDTO(
+        driver_id=str(pairing.driver_id),
+        vehicle_id=str(pairing.vehicle_id),
+        start_location=_location_dto(pairing.start_location),
+        end_location=(
+            _location_dto(pairing.end_location) if pairing.end_location is not None else None
+        ),
+    )
+
+
+def scheduling_request_dto(request: SchedulingRequest) -> SchedulingRequestDTO:
+    return SchedulingRequestDTO(
+        operating_day=request.operating_day,
+        operating_day_timezone=request.operating_day_timezone,
+        trips=[trip_dto(t) for t in request.trips],
+        vehicles=[vehicle_dto(v) for v in request.vehicles],
+        drivers=[driver_dto(d) for d in request.drivers],
+        pairings=[pairing_dto(p) for p in request.pairings],
+        vehicle_type_compatibility={
+            _vehicle_type_to_dto(vehicle_type): sorted(
+                _vehicle_type_to_dto(compatible) for compatible in compatible_types
+            )
+            for vehicle_type, compatible_types in request.vehicle_type_compatibility.items()
+        },
+    )

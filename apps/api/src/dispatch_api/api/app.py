@@ -23,16 +23,30 @@ from .errors import (
     internal_error,
     map_application_service_error,
 )
-from .routers import health, schedules
+from .routers import health, imports, schedules
 
 logger = logging.getLogger("dispatch_api.api")
 
-MAX_REQUEST_BODY_BYTES = 5 * 1024 * 1024  # 5MB, docs/specs/scheduling-api.md D6
+MAX_REQUEST_BODY_BYTES = 5 * 1024 * 1024  # 5MB, docs/specs/scheduling-api.md D6 -- unchanged,
+# still applies to every route except the one named below.
+
+# docs/specs/frontend.md section 8: the CSV connector independently permits up to 5 MiB per file
+# across up to 6 files (docs/specs/csv-import.md section 14) -- 6 x 5 MiB = 30 MiB is the
+# connector-valid worst case. 32 MiB leaves ~2 MiB of headroom for multipart framing overhead
+# (boundary delimiters + per-part headers). This does not reduce the connector's own per-file
+# limit, and does not widen MAX_REQUEST_BODY_BYTES for any other route.
+MAX_IMPORT_REQUEST_BODY_BYTES = 32 * 1024 * 1024
+IMPORT_CSV_PATH = "/v1/imports/csv"
 
 
 class PayloadSizeLimitMiddleware:
     """Rejects an over-limit request before any route handler, service call, or DB work runs
     (per D6's explicit "enforced before expensive scheduling/database work begins").
+
+    Path-aware (docs/specs/frontend.md section 8): every route keeps the original 5MB limit
+    except IMPORT_CSV_PATH, which uses the larger MAX_IMPORT_REQUEST_BODY_BYTES instead --
+    global request-size protection is never removed, only widened for the one route whose
+    connector-approved input shape can legitimately exceed 5MB.
 
     Plain ASGI middleware, not starlette.middleware.base.BaseHTTPMiddleware -- the latter's
     call_next() re-raises exceptions from the wrapped app in a way that bypasses
@@ -49,6 +63,11 @@ class PayloadSizeLimitMiddleware:
             await self.app(scope, receive, send)
             return
 
+        limit = (
+            MAX_IMPORT_REQUEST_BODY_BYTES
+            if scope["path"] == IMPORT_CSV_PATH
+            else MAX_REQUEST_BODY_BYTES
+        )
         headers = dict(scope.get("headers") or [])
         content_length = headers.get(b"content-length")
         if content_length is not None:
@@ -56,20 +75,21 @@ class PayloadSizeLimitMiddleware:
                 size = int(content_length)
             except ValueError:
                 size = 0
-            if size > MAX_REQUEST_BODY_BYTES:
+            if size > limit:
                 correlation_id = headers.get(CORRELATION_ID_HEADER.lower().encode(), b"").decode()
-                await self._reject_too_large(scope, receive, send, correlation_id)
+                await self._reject_too_large(scope, receive, send, correlation_id, limit)
                 return
         await self.app(scope, receive, send)
 
     @staticmethod
     async def _reject_too_large(
-        scope: Scope, receive: Receive, send: Send, correlation_id: str
+        scope: Scope, receive: Receive, send: Send, correlation_id: str, limit: int
     ) -> None:
+        limit_mb = limit // (1024 * 1024)
         body = ErrorResponseDTO(
             error=ErrorDetailDTO(
                 code="REQUEST_TOO_LARGE",
-                message="request body exceeds the 5MB limit",
+                message=f"request body exceeds the {limit_mb}MB limit",
                 correlation_id=correlation_id,
             )
         )
@@ -96,6 +116,7 @@ def create_app() -> FastAPI:
     app = FastAPI(title="Dispatch Systems Scheduling API")
     app.add_middleware(PayloadSizeLimitMiddleware)
     app.include_router(schedules.router)
+    app.include_router(imports.router)
     app.include_router(health.router)
 
     @app.exception_handler(ApiError)

@@ -16,6 +16,7 @@ dependencies = [
     "sqlalchemy>=2.0.52",
     "alembic>=1.19.1",
     "psycopg[binary]>=3.3.4",
+    "python-multipart>=0.0.20",
 ]
 
 [dependency-groups]
@@ -39,7 +40,7 @@ select = ["E", "F", "I", "UP", "B"]
 [tool.ruff.lint.flake8-bugbear]
 # FastAPI's Depends()/Header() default-argument pattern is the framework's documented,
 # request-time-evaluated dependency-injection idiom, not a real B008 mutable-default hazard.
-extend-immutable-calls = ["fastapi.Depends", "fastapi.Header", "fastapi.Query", "fastapi.Body"]
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Header", "fastapi.Query", "fastapi.Body", "fastapi.File"]
 
 [tool.mypy]
 python_version = "3.12"

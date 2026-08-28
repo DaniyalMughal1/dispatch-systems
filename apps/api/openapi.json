@@ -1,0 +1,1918 @@
+{
+  "components": {
+    "schemas": {
+      "AssignmentChangeDTO": {
+        "properties": {
+          "baseline_assignment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AssignmentDTO"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "candidate_assignment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AssignmentDTO"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "codes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Codes",
+            "type": "array"
+          },
+          "trip_id": {
+            "title": "Trip Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "trip_id",
+          "codes",
+          "baseline_assignment",
+          "candidate_assignment"
+        ],
+        "title": "AssignmentChangeDTO",
+        "type": "object"
+      },
+      "AssignmentDTO": {
+        "properties": {
+          "driver_id": {
+            "title": "Driver Id",
+            "type": "string"
+          },
+          "scheduled_dropoff_time": {
+            "format": "date-time",
+            "title": "Scheduled Dropoff Time",
+            "type": "string"
+          },
+          "scheduled_pickup_time": {
+            "format": "date-time",
+            "title": "Scheduled Pickup Time",
+            "type": "string"
+          },
+          "trip_id": {
+            "title": "Trip Id",
+            "type": "string"
+          },
+          "vehicle_id": {
+            "title": "Vehicle Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "trip_id",
+          "driver_id",
+          "vehicle_id",
+          "scheduled_pickup_time",
+          "scheduled_dropoff_time"
+        ],
+        "title": "AssignmentDTO",
+        "type": "object"
+      },
+      "AssignmentExplanationDTO": {
+        "properties": {
+          "facts": {
+            "items": {
+              "$ref": "#/components/schemas/ScheduledTripFactDTO"
+            },
+            "title": "Facts",
+            "type": "array"
+          },
+          "trip_id": {
+            "title": "Trip Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "trip_id",
+          "facts"
+        ],
+        "title": "AssignmentExplanationDTO",
+        "type": "object"
+      },
+      "Body_importCsvV1": {
+        "properties": {
+          "drivers": {
+            "anyOf": [
+              {
+                "contentMediaType": "application/octet-stream",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Drivers"
+          },
+          "metadata": {
+            "anyOf": [
+              {
+                "contentMediaType": "application/octet-stream",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metadata"
+          },
+          "pairings": {
+            "anyOf": [
+              {
+                "contentMediaType": "application/octet-stream",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pairings"
+          },
+          "trips": {
+            "anyOf": [
+              {
+                "contentMediaType": "application/octet-stream",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trips"
+          },
+          "vehicle_type_compatibility": {
+            "anyOf": [
+              {
+                "contentMediaType": "application/octet-stream",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vehicle Type Compatibility"
+          },
+          "vehicles": {
+            "anyOf": [
+              {
+                "contentMediaType": "application/octet-stream",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vehicles"
+          }
+        },
+        "title": "Body_importCsvV1",
+        "type": "object"
+      },
+      "CompareRequestDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "baseline_proposal_id": {
+            "format": "uuid",
+            "title": "Baseline Proposal Id",
+            "type": "string"
+          },
+          "candidate_proposal_id": {
+            "format": "uuid",
+            "title": "Candidate Proposal Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "baseline_proposal_id",
+          "candidate_proposal_id"
+        ],
+        "title": "CompareRequestDTO",
+        "type": "object"
+      },
+      "ConstraintViolationDTO": {
+        "properties": {
+          "candidate_driver_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Driver Id"
+          },
+          "candidate_vehicle_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Vehicle Id"
+          },
+          "constraint_type": {
+            "title": "Constraint Type",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "trip_id": {
+            "title": "Trip Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "constraint_type",
+          "trip_id",
+          "message",
+          "candidate_driver_id",
+          "candidate_vehicle_id"
+        ],
+        "title": "ConstraintViolationDTO",
+        "type": "object"
+      },
+      "CsvImportErrorDTO": {
+        "properties": {
+          "error_code": {
+            "title": "Error Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "source_file": {
+            "title": "Source File",
+            "type": "string"
+          }
+        },
+        "required": [
+          "error_code",
+          "source_file",
+          "message"
+        ],
+        "title": "CsvImportErrorDTO",
+        "type": "object"
+      },
+      "CsvImportResponseDTO": {
+        "properties": {
+          "import_errors": {
+            "items": {
+              "$ref": "#/components/schemas/CsvImportErrorDTO"
+            },
+            "title": "Import Errors",
+            "type": "array"
+          },
+          "provenance": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImportProvenanceDTO"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "row_errors": {
+            "items": {
+              "$ref": "#/components/schemas/CsvRowErrorDTO"
+            },
+            "title": "Row Errors",
+            "type": "array"
+          },
+          "row_provenance": {
+            "items": {
+              "$ref": "#/components/schemas/RowProvenanceEntryDTO"
+            },
+            "title": "Row Provenance",
+            "type": "array"
+          },
+          "scheduling_request": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SchedulingRequestDTO"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "success": {
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "success",
+          "scheduling_request",
+          "provenance",
+          "row_provenance",
+          "row_errors",
+          "import_errors"
+        ],
+        "title": "CsvImportResponseDTO",
+        "type": "object"
+      },
+      "CsvRowErrorDTO": {
+        "properties": {
+          "error_code": {
+            "title": "Error Code",
+            "type": "string"
+          },
+          "field": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Field"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "raw_value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raw Value"
+          },
+          "source_entity_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Entity Id"
+          },
+          "source_file": {
+            "title": "Source File",
+            "type": "string"
+          },
+          "source_row_number": {
+            "title": "Source Row Number",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "error_code",
+          "source_file",
+          "source_row_number",
+          "source_entity_id",
+          "field",
+          "message",
+          "raw_value"
+        ],
+        "title": "CsvRowErrorDTO",
+        "type": "object"
+      },
+      "DriverDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "driver_id": {
+            "title": "Driver Id",
+            "type": "string"
+          },
+          "qualifications": {
+            "default": [],
+            "items": {
+              "const": "wheelchair_service",
+              "type": "string"
+            },
+            "title": "Qualifications",
+            "type": "array"
+          },
+          "qualified_vehicle_types": {
+            "default": [],
+            "items": {
+              "enum": [
+                "ambulatory",
+                "wheelchair"
+              ],
+              "type": "string"
+            },
+            "title": "Qualified Vehicle Types",
+            "type": "array"
+          },
+          "shift": {
+            "$ref": "#/components/schemas/TimeWindowDTO"
+          }
+        },
+        "required": [
+          "driver_id",
+          "shift"
+        ],
+        "title": "DriverDTO",
+        "type": "object"
+      },
+      "DriverVehiclePairingDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "driver_id": {
+            "title": "Driver Id",
+            "type": "string"
+          },
+          "end_location": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LocationDTO"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "start_location": {
+            "$ref": "#/components/schemas/LocationDTO"
+          },
+          "vehicle_id": {
+            "title": "Vehicle Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "driver_id",
+          "vehicle_id",
+          "start_location"
+        ],
+        "title": "DriverVehiclePairingDTO",
+        "type": "object"
+      },
+      "ErrorDetailDTO": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "correlation_id": {
+            "title": "Correlation Id",
+            "type": "string"
+          },
+          "details": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Details"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "correlation_id"
+        ],
+        "title": "ErrorDetailDTO",
+        "type": "object"
+      },
+      "ErrorResponseDTO": {
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/ErrorDetailDTO"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "title": "ErrorResponseDTO",
+        "type": "object"
+      },
+      "ExceptionChangeDTO": {
+        "properties": {
+          "baseline_reason_codes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Baseline Reason Codes",
+            "type": "array"
+          },
+          "candidate_reason_codes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Candidate Reason Codes",
+            "type": "array"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "trip_id": {
+            "title": "Trip Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "trip_id",
+          "code",
+          "baseline_reason_codes",
+          "candidate_reason_codes"
+        ],
+        "title": "ExceptionChangeDTO",
+        "type": "object"
+      },
+      "ExceptionExplanationDTO": {
+        "properties": {
+          "reasons": {
+            "items": {
+              "$ref": "#/components/schemas/UnscheduledTripReasonDTO"
+            },
+            "title": "Reasons",
+            "type": "array"
+          },
+          "trip_id": {
+            "title": "Trip Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "trip_id",
+          "reasons"
+        ],
+        "title": "ExceptionExplanationDTO",
+        "type": "object"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "HealthResponseDTO": {
+        "properties": {
+          "status": {
+            "const": "ok",
+            "default": "ok",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "title": "HealthResponseDTO",
+        "type": "object"
+      },
+      "ImportProvenanceDTO": {
+        "properties": {
+          "accepted_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Accepted Counts",
+            "type": "object"
+          },
+          "bundle_fingerprint": {
+            "title": "Bundle Fingerprint",
+            "type": "string"
+          },
+          "file_hashes": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "File Hashes",
+            "type": "object"
+          },
+          "import_id": {
+            "title": "Import Id",
+            "type": "string"
+          },
+          "imported_at": {
+            "title": "Imported At",
+            "type": "string"
+          },
+          "rejected_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Rejected Counts",
+            "type": "object"
+          },
+          "row_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Row Counts",
+            "type": "object"
+          },
+          "schema_version": {
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "source_type": {
+            "title": "Source Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "import_id",
+          "source_type",
+          "imported_at",
+          "schema_version",
+          "file_hashes",
+          "bundle_fingerprint",
+          "row_counts",
+          "accepted_counts",
+          "rejected_counts"
+        ],
+        "title": "ImportProvenanceDTO",
+        "type": "object"
+      },
+      "LocationDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "latitude": {
+            "title": "Latitude",
+            "type": "number"
+          },
+          "longitude": {
+            "title": "Longitude",
+            "type": "number"
+          }
+        },
+        "required": [
+          "latitude",
+          "longitude"
+        ],
+        "title": "LocationDTO",
+        "type": "object"
+      },
+      "ObjectivePreferenceResultDTO": {
+        "properties": {
+          "decided_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided By"
+          },
+          "preference": {
+            "title": "Preference",
+            "type": "string"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Reasons",
+            "type": "array"
+          }
+        },
+        "required": [
+          "preference",
+          "decided_by",
+          "reasons"
+        ],
+        "title": "ObjectivePreferenceResultDTO",
+        "type": "object"
+      },
+      "ProposalComparisonResponseDTO": {
+        "properties": {
+          "assignment_changes": {
+            "items": {
+              "$ref": "#/components/schemas/AssignmentChangeDTO"
+            },
+            "title": "Assignment Changes",
+            "type": "array"
+          },
+          "baseline_correlation_id": {
+            "title": "Baseline Correlation Id",
+            "type": "string"
+          },
+          "baseline_input_fingerprint": {
+            "title": "Baseline Input Fingerprint",
+            "type": "string"
+          },
+          "baseline_objective_set": {
+            "title": "Baseline Objective Set",
+            "type": "string"
+          },
+          "baseline_proposal_fingerprint": {
+            "title": "Baseline Proposal Fingerprint",
+            "type": "string"
+          },
+          "candidate_correlation_id": {
+            "title": "Candidate Correlation Id",
+            "type": "string"
+          },
+          "candidate_input_fingerprint": {
+            "title": "Candidate Input Fingerprint",
+            "type": "string"
+          },
+          "candidate_objective_set": {
+            "title": "Candidate Objective Set",
+            "type": "string"
+          },
+          "candidate_proposal_fingerprint": {
+            "title": "Candidate Proposal Fingerprint",
+            "type": "string"
+          },
+          "comparison_schema_version": {
+            "title": "Comparison Schema Version",
+            "type": "string"
+          },
+          "compatibility": {
+            "$ref": "#/components/schemas/ProposalCompatibilityDTO"
+          },
+          "exception_changes": {
+            "items": {
+              "$ref": "#/components/schemas/ExceptionChangeDTO"
+            },
+            "title": "Exception Changes",
+            "type": "array"
+          },
+          "metrics": {
+            "$ref": "#/components/schemas/ProposalMetricsDeltaDTO"
+          },
+          "preference": {
+            "$ref": "#/components/schemas/ObjectivePreferenceResultDTO"
+          }
+        },
+        "required": [
+          "comparison_schema_version",
+          "compatibility",
+          "metrics",
+          "preference",
+          "assignment_changes",
+          "exception_changes",
+          "baseline_input_fingerprint",
+          "candidate_input_fingerprint",
+          "baseline_proposal_fingerprint",
+          "candidate_proposal_fingerprint",
+          "baseline_objective_set",
+          "candidate_objective_set",
+          "baseline_correlation_id",
+          "candidate_correlation_id"
+        ],
+        "title": "ProposalComparisonResponseDTO",
+        "type": "object"
+      },
+      "ProposalCompatibilityDTO": {
+        "properties": {
+          "comparable_for_objective_preference": {
+            "title": "Comparable For Objective Preference",
+            "type": "boolean"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Reasons",
+            "type": "array"
+          },
+          "same_fingerprint_schema_version": {
+            "title": "Same Fingerprint Schema Version",
+            "type": "boolean"
+          },
+          "same_input_fingerprint": {
+            "title": "Same Input Fingerprint",
+            "type": "boolean"
+          },
+          "same_objective_set": {
+            "title": "Same Objective Set",
+            "type": "boolean"
+          },
+          "same_operating_day": {
+            "title": "Same Operating Day",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "comparable_for_objective_preference",
+          "same_input_fingerprint",
+          "same_objective_set",
+          "same_operating_day",
+          "same_fingerprint_schema_version",
+          "reasons"
+        ],
+        "title": "ProposalCompatibilityDTO",
+        "type": "object"
+      },
+      "ProposalMetricsDTO": {
+        "properties": {
+          "coverage_percent": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coverage Percent"
+          },
+          "drivers_used_count": {
+            "title": "Drivers Used Count",
+            "type": "integer"
+          },
+          "late_trip_count": {
+            "title": "Late Trip Count",
+            "type": "integer"
+          },
+          "max_appointment_lateness_seconds": {
+            "title": "Max Appointment Lateness Seconds",
+            "type": "integer"
+          },
+          "scheduled_count": {
+            "title": "Scheduled Count",
+            "type": "integer"
+          },
+          "total_appointment_lateness_seconds": {
+            "title": "Total Appointment Lateness Seconds",
+            "type": "integer"
+          },
+          "total_assignment_elapsed_seconds": {
+            "title": "Total Assignment Elapsed Seconds",
+            "type": "integer"
+          },
+          "total_trip_count": {
+            "title": "Total Trip Count",
+            "type": "integer"
+          },
+          "unscheduled_count": {
+            "title": "Unscheduled Count",
+            "type": "integer"
+          },
+          "vehicles_used_count": {
+            "title": "Vehicles Used Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "scheduled_count",
+          "unscheduled_count",
+          "total_trip_count",
+          "coverage_percent",
+          "total_appointment_lateness_seconds",
+          "max_appointment_lateness_seconds",
+          "late_trip_count",
+          "vehicles_used_count",
+          "drivers_used_count",
+          "total_assignment_elapsed_seconds"
+        ],
+        "title": "ProposalMetricsDTO",
+        "type": "object"
+      },
+      "ProposalMetricsDeltaDTO": {
+        "properties": {
+          "baseline": {
+            "$ref": "#/components/schemas/ProposalMetricsDTO"
+          },
+          "candidate": {
+            "$ref": "#/components/schemas/ProposalMetricsDTO"
+          },
+          "coverage_percent_delta": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coverage Percent Delta"
+          },
+          "drivers_used_count_delta": {
+            "title": "Drivers Used Count Delta",
+            "type": "integer"
+          },
+          "late_trip_count_delta": {
+            "title": "Late Trip Count Delta",
+            "type": "integer"
+          },
+          "max_appointment_lateness_seconds_delta": {
+            "title": "Max Appointment Lateness Seconds Delta",
+            "type": "integer"
+          },
+          "scheduled_count_delta": {
+            "title": "Scheduled Count Delta",
+            "type": "integer"
+          },
+          "total_appointment_lateness_seconds_delta": {
+            "title": "Total Appointment Lateness Seconds Delta",
+            "type": "integer"
+          },
+          "total_assignment_elapsed_seconds_delta": {
+            "title": "Total Assignment Elapsed Seconds Delta",
+            "type": "integer"
+          },
+          "unscheduled_count_delta": {
+            "title": "Unscheduled Count Delta",
+            "type": "integer"
+          },
+          "vehicles_used_count_delta": {
+            "title": "Vehicles Used Count Delta",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "baseline",
+          "candidate",
+          "scheduled_count_delta",
+          "unscheduled_count_delta",
+          "coverage_percent_delta",
+          "total_appointment_lateness_seconds_delta",
+          "max_appointment_lateness_seconds_delta",
+          "late_trip_count_delta",
+          "vehicles_used_count_delta",
+          "drivers_used_count_delta",
+          "total_assignment_elapsed_seconds_delta"
+        ],
+        "title": "ProposalMetricsDeltaDTO",
+        "type": "object"
+      },
+      "RowProvenanceEntryDTO": {
+        "properties": {
+          "entity_id": {
+            "title": "Entity Id",
+            "type": "string"
+          },
+          "entity_kind": {
+            "title": "Entity Kind",
+            "type": "string"
+          },
+          "source_entity_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Entity Id"
+          },
+          "source_file": {
+            "title": "Source File",
+            "type": "string"
+          },
+          "source_row_number": {
+            "title": "Source Row Number",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "entity_kind",
+          "entity_id",
+          "source_file",
+          "source_row_number",
+          "source_entity_id"
+        ],
+        "title": "RowProvenanceEntryDTO",
+        "type": "object"
+      },
+      "ScheduleMetadataDTO": {
+        "properties": {
+          "correlation_id": {
+            "title": "Correlation Id",
+            "type": "string"
+          },
+          "generated_at": {
+            "format": "date-time",
+            "title": "Generated At",
+            "type": "string"
+          },
+          "input_fingerprint": {
+            "title": "Input Fingerprint",
+            "type": "string"
+          },
+          "objective_set": {
+            "title": "Objective Set",
+            "type": "string"
+          },
+          "proposal_fingerprint": {
+            "title": "Proposal Fingerprint",
+            "type": "string"
+          }
+        },
+        "required": [
+          "correlation_id",
+          "generated_at",
+          "objective_set",
+          "input_fingerprint",
+          "proposal_fingerprint"
+        ],
+        "title": "ScheduleMetadataDTO",
+        "type": "object"
+      },
+      "ScheduleProposalResponseDTO": {
+        "properties": {
+          "explanation": {
+            "$ref": "#/components/schemas/SchedulingExplanationDTO"
+          },
+          "kind": {
+            "enum": [
+              "generated",
+              "simulated"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "metadata": {
+            "$ref": "#/components/schemas/ScheduleMetadataDTO"
+          },
+          "proposal_id": {
+            "format": "uuid",
+            "title": "Proposal Id",
+            "type": "string"
+          },
+          "proposal_version": {
+            "title": "Proposal Version",
+            "type": "integer"
+          },
+          "schedule": {
+            "$ref": "#/components/schemas/SchedulingResultDTO"
+          }
+        },
+        "required": [
+          "proposal_id",
+          "proposal_version",
+          "kind",
+          "metadata",
+          "schedule",
+          "explanation"
+        ],
+        "title": "ScheduleProposalResponseDTO",
+        "type": "object"
+      },
+      "ScheduledTripFactDTO": {
+        "properties": {
+          "candidate_driver_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Driver Id"
+          },
+          "candidate_vehicle_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Vehicle Id"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "lateness_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lateness Seconds"
+          },
+          "trip_id": {
+            "title": "Trip Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "trip_id",
+          "candidate_driver_id",
+          "candidate_vehicle_id",
+          "lateness_seconds"
+        ],
+        "title": "ScheduledTripFactDTO",
+        "type": "object"
+      },
+      "SchedulingExceptionDTO": {
+        "properties": {
+          "trip_id": {
+            "title": "Trip Id",
+            "type": "string"
+          },
+          "violated_constraints": {
+            "items": {
+              "$ref": "#/components/schemas/ConstraintViolationDTO"
+            },
+            "title": "Violated Constraints",
+            "type": "array"
+          }
+        },
+        "required": [
+          "trip_id",
+          "violated_constraints"
+        ],
+        "title": "SchedulingExceptionDTO",
+        "type": "object"
+      },
+      "SchedulingExplanationDTO": {
+        "properties": {
+          "assignment_explanations": {
+            "items": {
+              "$ref": "#/components/schemas/AssignmentExplanationDTO"
+            },
+            "title": "Assignment Explanations",
+            "type": "array"
+          },
+          "exception_explanations": {
+            "items": {
+              "$ref": "#/components/schemas/ExceptionExplanationDTO"
+            },
+            "title": "Exception Explanations",
+            "type": "array"
+          },
+          "operating_day": {
+            "format": "date",
+            "title": "Operating Day",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operating_day",
+          "assignment_explanations",
+          "exception_explanations"
+        ],
+        "title": "SchedulingExplanationDTO",
+        "type": "object"
+      },
+      "SchedulingRequestDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "drivers": {
+            "items": {
+              "$ref": "#/components/schemas/DriverDTO"
+            },
+            "title": "Drivers",
+            "type": "array"
+          },
+          "operating_day": {
+            "format": "date",
+            "title": "Operating Day",
+            "type": "string"
+          },
+          "operating_day_timezone": {
+            "title": "Operating Day Timezone",
+            "type": "string"
+          },
+          "pairings": {
+            "items": {
+              "$ref": "#/components/schemas/DriverVehiclePairingDTO"
+            },
+            "title": "Pairings",
+            "type": "array"
+          },
+          "trips": {
+            "items": {
+              "$ref": "#/components/schemas/TripDTO"
+            },
+            "title": "Trips",
+            "type": "array"
+          },
+          "vehicle_type_compatibility": {
+            "additionalProperties": {
+              "items": {
+                "enum": [
+                  "ambulatory",
+                  "wheelchair"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "propertyNames": {
+              "enum": [
+                "ambulatory",
+                "wheelchair"
+              ]
+            },
+            "title": "Vehicle Type Compatibility",
+            "type": "object"
+          },
+          "vehicles": {
+            "items": {
+              "$ref": "#/components/schemas/VehicleDTO"
+            },
+            "title": "Vehicles",
+            "type": "array"
+          }
+        },
+        "required": [
+          "operating_day",
+          "operating_day_timezone",
+          "trips",
+          "vehicles",
+          "drivers",
+          "pairings",
+          "vehicle_type_compatibility"
+        ],
+        "title": "SchedulingRequestDTO",
+        "type": "object"
+      },
+      "SchedulingResultDTO": {
+        "properties": {
+          "assignments": {
+            "items": {
+              "$ref": "#/components/schemas/AssignmentDTO"
+            },
+            "title": "Assignments",
+            "type": "array"
+          },
+          "exceptions": {
+            "items": {
+              "$ref": "#/components/schemas/SchedulingExceptionDTO"
+            },
+            "title": "Exceptions",
+            "type": "array"
+          },
+          "operating_day": {
+            "format": "date",
+            "title": "Operating Day",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operating_day",
+          "assignments",
+          "exceptions"
+        ],
+        "title": "SchedulingResultDTO",
+        "type": "object"
+      },
+      "TimeWindowDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "end": {
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          },
+          "start": {
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "end"
+        ],
+        "title": "TimeWindowDTO",
+        "type": "object"
+      },
+      "TripDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "appointment_time": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Appointment Time"
+          },
+          "dropoff_location": {
+            "$ref": "#/components/schemas/LocationDTO"
+          },
+          "dropoff_window": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TimeWindowDTO"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "dwell_time_minutes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dwell Time Minutes"
+          },
+          "max_ride_minutes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Ride Minutes"
+          },
+          "passenger_count": {
+            "title": "Passenger Count",
+            "type": "integer"
+          },
+          "pickup_location": {
+            "$ref": "#/components/schemas/LocationDTO"
+          },
+          "pickup_window": {
+            "$ref": "#/components/schemas/TimeWindowDTO"
+          },
+          "required_driver_qualifications": {
+            "default": [],
+            "items": {
+              "const": "wheelchair_service",
+              "type": "string"
+            },
+            "title": "Required Driver Qualifications",
+            "type": "array"
+          },
+          "required_vehicle_type": {
+            "enum": [
+              "ambulatory",
+              "wheelchair"
+            ],
+            "title": "Required Vehicle Type",
+            "type": "string"
+          },
+          "return_trip_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Return Trip Id"
+          },
+          "trip_id": {
+            "title": "Trip Id",
+            "type": "string"
+          },
+          "wheelchair_passenger_count": {
+            "title": "Wheelchair Passenger Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "trip_id",
+          "pickup_location",
+          "dropoff_location",
+          "pickup_window",
+          "passenger_count",
+          "wheelchair_passenger_count",
+          "required_vehicle_type"
+        ],
+        "title": "TripDTO",
+        "type": "object"
+      },
+      "UnscheduledTripReasonDTO": {
+        "properties": {
+          "candidate_driver_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Driver Id"
+          },
+          "candidate_vehicle_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Vehicle Id"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "source_violation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ConstraintViolationDTO"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "trip_id": {
+            "title": "Trip Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "trip_id",
+          "candidate_driver_id",
+          "candidate_vehicle_id",
+          "source_violation"
+        ],
+        "title": "UnscheduledTripReasonDTO",
+        "type": "object"
+      },
+      "ValidationError": {
+        "properties": {
+          "ctx": {
+            "title": "Context",
+            "type": "object"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "title": "Error Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError",
+        "type": "object"
+      },
+      "VehicleDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "availability_window": {
+            "$ref": "#/components/schemas/TimeWindowDTO"
+          },
+          "seat_capacity": {
+            "title": "Seat Capacity",
+            "type": "integer"
+          },
+          "vehicle_id": {
+            "title": "Vehicle Id",
+            "type": "string"
+          },
+          "vehicle_type": {
+            "enum": [
+              "ambulatory",
+              "wheelchair"
+            ],
+            "title": "Vehicle Type",
+            "type": "string"
+          },
+          "wheelchair_capacity": {
+            "title": "Wheelchair Capacity",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "vehicle_id",
+          "vehicle_type",
+          "seat_capacity",
+          "wheelchair_capacity",
+          "availability_window"
+        ],
+        "title": "VehicleDTO",
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "title": "Dispatch Systems Scheduling API",
+    "version": "0.1.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/healthz": {
+      "get": {
+        "operationId": "healthCheck",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponseDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Health Check",
+        "tags": [
+          "health"
+        ]
+      }
+    },
+    "/v1/imports/csv": {
+      "post": {
+        "operationId": "importCsvV1",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_importCsvV1"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CsvImportResponseDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Import Csv Endpoint",
+        "tags": [
+          "imports"
+        ]
+      }
+    },
+    "/v1/schedules/compare": {
+      "post": {
+        "operationId": "compareSchedulesV1",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Correlation-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Correlation-Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompareRequestDTO"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProposalComparisonResponseDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDTO"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDTO"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Compare Schedules Endpoint",
+        "tags": [
+          "schedules"
+        ]
+      }
+    },
+    "/v1/schedules/generate": {
+      "post": {
+        "operationId": "generateScheduleV1",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Correlation-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Correlation-Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SchedulingRequestDTO"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleProposalResponseDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDTO"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDTO"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDTO"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDTO"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Generate Schedule Endpoint",
+        "tags": [
+          "schedules"
+        ]
+      }
+    },
+    "/v1/schedules/simulate": {
+      "post": {
+        "operationId": "simulateScheduleV1",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Correlation-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Correlation-Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SchedulingRequestDTO"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleProposalResponseDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDTO"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDTO"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDTO"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDTO"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Simulate Schedule Endpoint",
+        "tags": [
+          "schedules"
+        ]
+      }
+    }
+  }
+}
