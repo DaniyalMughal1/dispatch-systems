@@ -2,8 +2,10 @@
 
 ## Status
 
-**Proposed. Not approved for implementation until this document is approved.** Written for the
-`frontend` build-plan stage per its BUILD_PLAN scope: "Build the operator UI on the same
+**Approved for implementation**, with the modifications recorded in section 23 (Q1-Q10, all
+resolved) — most consequentially Q6's request-size correction (section 8) and Q7's reversal from
+sessionStorage rehydration to a fully ephemeral, no-persistence workspace (section 17). Written for
+the `frontend` build-plan stage per its BUILD_PLAN scope: "Build the operator UI on the same
 application services used by the API. Let operators generate, inspect, simulate, compare, and
 revise schedules."
 
@@ -44,7 +46,12 @@ of existing convention. Sections 2, 7, and 8 are flagged as approval questions a
 
 ## 2. Framework/dependency recommendation
 
-**Recommend Next.js 15 (App Router), TypeScript, pnpm.** (Approval question Q1/Q2.)
+**Approved: Next.js (App Router), TypeScript, pnpm.** (Q1/Q2.) "Next.js" is the architectural
+choice recorded here — the specific release is explicitly **not** part of that decision. At
+implementation time, select a current stable Next.js release compatible with the rest of the
+approved toolchain, pin the resolved version in `package.json`/the pnpm lockfile, and report the
+exact installed version (see the implementation report). No unrelated repository tooling
+(Python/backend dependency versions, `uv`, `ruff`, `mypy` versions) is touched by this stage.
 
 - **Next.js over React+Vite**: the product roadmap's own explicit exclusion list still names
   authentication as a near-future stage (`access-control`), and this is meant to become "the"
@@ -182,10 +189,9 @@ apps/web/src/
       errors.ts                  — `ApiError` type + envelope parsing (section 7)
       types.ts                   — generated OpenAPI types (section 7), re-exported narrowly
     state/
-      WorkspaceContext.tsx        — React Context provider (section 6)
+      WorkspaceContext.tsx        — React Context provider (section 6); in-memory only, no
+                                    persistence layer (section 17)
       useWorkspace.ts              — the one hook components use to read/mutate workspace state
-    storage/
-      sessionCache.ts               — sessionStorage read/write for refresh survival (section 17)
   types/
     workspace.ts                    — frontend-only view types (RequestStatus, WorkspaceState) —
                                        never a second copy of a backend DTO shape
@@ -245,11 +251,20 @@ own internal mutation bookkeeping, which never crosses into rendered UI as an id
 IDs are surfaced in the UI (e.g. an "error details" disclosure) for support/debugging, never as a
 primary label.
 
+**`WorkspaceState` lives in memory only (React Context state), with no localStorage/sessionStorage
+mirror of any kind (Q7, section 17).** TanStack Query owns only the request lifecycle
+(loading/success/error, retry/cancellation bookkeeping) for each mutation — it is never treated as
+a second source of business truth; the moment a mutation succeeds, its result is copied into
+`WorkspaceState` and TanStack Query's own cache is not separately consulted for rendering.
+
 ## 7. API client / type strategy
 
-**Types: generate from FastAPI's own OpenAPI schema via `openapi-typescript`** (a single
-zero-runtime-dependency dev tool that emits one `.d.ts` file; no server needs to be running at
-generation time). (Approval question Q5.)
+**Approved (Q5): generate TypeScript types (not a runtime client) from FastAPI's own OpenAPI
+schema via `openapi-typescript`** (a single zero-runtime-dependency dev tool that emits one `.d.ts`
+file; no server needs to be running at generation time). Every request/response shape the frontend
+uses is imported from this generated file — **no DTO interface is ever hand-duplicated** anywhere
+else in `apps/web` (a component that needs `ScheduleProposalResponseDTO`'s shape imports the
+generated type, it does not redeclare it).
 
 - **Export command** (new, small, backend-side script — not touching any route/DTO):
   `apps/api/scripts/export_openapi.py`, a ~5-line script that imports `dispatch_api.api.app.app`
@@ -305,12 +320,14 @@ the correlation ID surfaced for support).
 
 ## 8. CSV-import integration decision
 
-**The connector cannot be reached from a browser today, and must not be duplicated in
-TypeScript.** The only viable smallest-correct option is **Option A**: a new, thin backend
-multipart endpoint. (Approval question Q6 — this is the one backend/public-contract change this
-spec proposes, and it is flagged precisely because it touches the already-closed API boundary.)
+**Approved (Q6): the connector cannot be reached from a browser today, and must not be duplicated
+in TypeScript.** The only viable smallest-correct option is a new, thin backend multipart endpoint
+— the one backend/public-contract change this spec makes, flagged precisely because it touches the
+already-closed API boundary.
 
-**`POST /v1/imports/csv`** (new router, `dispatch_api/api/routers/imports.py`):
+**`POST /v1/imports/csv`**, `operation_id="importCsvV1"` (new router,
+`dispatch_api/api/routers/imports.py`), matching the existing `generateScheduleV1`/
+`simulateScheduleV1`/`compareSchedulesV1`/`healthCheck` operation-ID convention exactly:
 
 - Accepts `multipart/form-data` with up to six optional parts, keyed by the connector's own fixed
   filenames: `metadata.csv`, `trips.csv`, `vehicles.csv`, `drivers.csv`, `pairings.csv`,
@@ -318,11 +335,9 @@ spec proposes, and it is flagged precisely because it touches the already-closed
   level — **the endpoint does not decide what's "required"**; it reads whichever parts are present
   into `dict[str, bytes]` and hands that straight to
   `dispatch_api.connectors.csv.import_csv_bundle`, which already has its own correct
-  `MISSING_REQUIRED_FILE` logic. No duplicated presence-checking.
-- **Always returns `200 OK`** with a `CsvImportResponseDTO` body — CSV validation failure is
-  expected, data-shaped output (mirroring `CsvImportResult.success`), not an HTTP-layer error; a
-  genuinely malformed multipart request (wrong content-type entirely) still 422s via FastAPI's
-  normal `RequestValidationError` handling, reusing the existing envelope.
+  `MISSING_REQUIRED_FILE` logic and its own row-level validation. **No CSV validation is
+  reproduced in the controller** — the handler's own code never inspects file contents, only reads
+  bytes and forwards them.
 - **New DTO** (`dispatch_api/api/dto/csv_import.py`): typed mirrors of `RowProvenance`,
   `ImportProvenance`, `CsvRowError`, `CsvImportError`, and:
 
@@ -349,9 +364,75 @@ spec proposes, and it is flagged precisely because it touches the already-closed
   other caller of those endpoints. This keeps the new route a single-purpose adapter, consistent
   with the existing controller-boundary tripwire's spirit (it imports nothing from `optimizer.py`,
   `independent_validator`, or `explanations`).
-- **Existing 5MB `PayloadSizeLimitMiddleware` request-body cap already applies** to this endpoint's
-  multipart body unchanged — no new size-limit code needed; it composes with the connector's own
-  per-file 5MB limit (whichever is smaller effectively binds first for a large single file).
+- **No import history, no `GET` endpoint, no persisted import record, no background job.** Every
+  call is stateless: read the uploaded bytes, run the connector, return the result. Nothing is
+  written to any table.
+
+### Exact status-code contract (defined here, before implementation, per Q6)
+
+| Outcome | HTTP status | Body |
+|---|---|---|
+| Connector ran, bundle fully valid | `200 OK` | `CsvImportResponseDTO` with `success: true`, populated `scheduling_request`/`provenance`, empty error lists |
+| Connector ran, bundle invalid (missing file, malformed row, canonical IV failure, anything `CsvImportResult` itself would report) | `200 OK` | `CsvImportResponseDTO` with `success: false`, `scheduling_request: null`, populated `row_errors`/`import_errors` |
+| Multipart request itself is malformed (wrong content-type, undecodable body) | `422` | Existing `ErrorResponseDTO` envelope, `REQUEST_SCHEMA_INVALID`, via FastAPI's existing `RequestValidationError` handler — unchanged, reused as-is |
+| Request body exceeds this route's size limit (below) | `413` | Existing `ErrorResponseDTO` envelope, `REQUEST_TOO_LARGE` |
+| A genuinely unexpected internal failure (not a connector-reported outcome) | `500` | Existing `ErrorResponseDTO` envelope, `INTERNAL_ERROR` |
+
+A malformed CSV row is **never** a 4xx/5xx — it is expected, data-shaped output the connector was
+explicitly designed to return rather than raise (`docs/specs/csv-import.md` section 16: "never
+raises for malformed user data"). Only a genuine HTTP/transport/schema/internal failure gets a
+non-200 status. This mirrors `CsvImportResult.success` directly: the HTTP layer adds no new notion
+of success/failure beyond what the connector already decided.
+
+### Request-size limit (Q6's required correction)
+
+The existing `PayloadSizeLimitMiddleware` enforces a single **5 MB** cap on every request body.
+The CSV connector independently permits **up to 5 MB per file**, across up to 6 files — so a
+connector-valid bundle (well within `docs/specs/csv-import.md`'s own approved per-file limits) can
+legitimately exceed 5 MB in total, and would be incorrectly rejected at the transport layer before
+ever reaching the connector.
+
+**Fix: make `PayloadSizeLimitMiddleware` path-aware, with two explicit constants:**
+
+```python
+MAX_REQUEST_BODY_BYTES = 5 * 1024 * 1024          # unchanged -- /v1/schedules/*, unchanged contract
+MAX_IMPORT_REQUEST_BODY_BYTES = 32 * 1024 * 1024  # new -- /v1/imports/csv only
+```
+
+- **`/v1/schedules/generate`, `/simulate`, `/compare`, `GET /healthz` keep the existing 5 MB
+  limit, byte-for-byte unchanged** — this spec does not widen the already-closed scheduling API's
+  contract.
+- **`/v1/imports/csv` alone gets the new 32 MiB (33,554,432-byte) limit.** Derivation, documented
+  in code where the constant is defined: 6 files × 5 MiB/file (the connector's own approved
+  per-file ceiling, `docs/specs/csv-import.md` section 14) = 30 MiB: the connector-valid worst
+  case. 32 MiB leaves ~2 MiB of headroom for multipart framing overhead (boundary delimiters and
+  per-part headers, a few hundred bytes each × 6 parts — negligible, but the constant is chosen to
+  comfortably exceed it rather than sit exactly on the theoretical minimum). This does **not**
+  reduce the connector's own 5 MB-per-file limit — both limits remain independently true and
+  compose correctly: a single file over 5 MB still fails inside the connector
+  (`FILE_TOO_LARGE`, still returned as `200`/`success: false`, per the status table above); a
+  request whose *total* multipart body exceeds 32 MiB fails at the middleware, before the connector
+  ever runs, exactly like the existing 5 MB guard does for the JSON endpoints today.
+- The middleware's path check dispatches on `scope["path"]` (or the matched route, if a cleaner
+  mechanism is available at implementation time) — a small, explicit `if` on a known path prefix,
+  not a generic per-route configuration framework. Global request-size protection is **not**
+  removed for any route; every route still has *some* explicit cap.
+
+### Verifying the reverse direction: can an imported `SchedulingRequest` exceed the existing 5 MB `/generate`/`/simulate` limit?
+
+Required by Q6 before any implementation change to the existing scheduling API limit: **measure,
+do not assume.** A JSON `SchedulingRequestDTO` body is verbose relative to its source CSV (every
+object repeats its field names; CSV repeats only the header once) — so even though a
+connector-valid CSV bundle can be as large as ~30 MB of CSV text, the resulting JSON could
+plausibly be larger still per logical row, or smaller in total if row *counts* driving that 30 MB
+were themselves the limiting factor rather than 2,000-character field payloads. This is a real
+question with a concrete, measurable answer, not a judgment call — see the implementation report
+for the actual measured figures (both a realistic-scale bundle and the connector's own
+theoretical-maximum bundle). **If the measurement finds a connector-valid bundle whose resulting
+`SchedulingRequestDTO` JSON exceeds 5 MB, `/generate`/`/simulate`'s existing 5 MB limit is
+NOT widened by this stage** — that would be silently reopening the already-closed scheduling API
+contract, which this spec does not have authorization to do. The finding is reported as a concrete,
+named mismatch for a separate decision instead.
 
 **Frontend CSV import UX** (`ImportPanel.tsx`): six labeled drop slots (five marked "Required",
 one marked "Optional"); each slot accepts exactly one `.csv` file via native file input or
@@ -411,7 +492,23 @@ sub-label, "Not executed — for comparison only." Never colored red/green to im
 (truncated with a copy affordance), `proposal_fingerprint`, and `input_fingerprint` are shown in a
 small identity strip under the badge — useful for support/debugging, per section 13.
 
-**Editable fields in V1: none.** (Approval question Q8 — strongly recommend **re-import only**.)
+**Editable fields in V1: none (Q8 — approved as recommended: re-import only).** Exact approved
+workflow:
+
+```text
+generated baseline
+      |
+operator changes CSV externally
+      |
+re-import
+      |
+valid new SchedulingRequest
+      |
+simulate
+      |
+compare baseline vs simulation
+```
+
 There is no general editing API or UI capability anywhere in the backend today — inventing one
 (even a "narrow set of editable fields," which would still need a client-side mapping back into a
 full `SchedulingRequestDTO`, plus decisions about which fields are safe to edit without breaking
@@ -428,7 +525,8 @@ fresh import.
 Simulation remains side-effect-free in backend semantics unchanged from today (`simulate_schedule`
 is not touched by this stage) — the frontend adds no client-side notion of "committing" a
 simulation; a simulated proposal is exactly as durable (and exactly as un-executed) as the backend
-already makes it.
+already makes it. No trip CRUD, no inline table editing, no drag/drop, no mutable-schedule resource
+of any kind is added — re-import is the only mutation path this stage provides.
 
 ## 12. Comparison UX
 
@@ -474,6 +572,8 @@ a frontend-generated substitute:
 
 - `proposal_id` (server UUID4) — the only identity used to reference a proposal in
   `ComparisonPicker`/`compareProposals()`.
+- `proposal_version` (currently always `1`, per the backend's own honest "no mutable schedule
+  exists yet" framing) — shown alongside `proposal_id`, never hidden or assumed.
 - `kind` (`"generated"`/`"simulated"`) — drives `ProposalBadge`.
 - `metadata.proposal_fingerprint` / `metadata.input_fingerprint` — shown in the identity strip
   (section 11), explained on hover/disclosure as content-identity digests, never described as
@@ -498,6 +598,7 @@ No full-page spinner anywhere. Each panel owns its own state:
 | No unscheduled trips | `UnscheduledView`, empty list | Explicit "All trips scheduled" message, not a blank table. |
 | No comparison selected | `ComparisonView`, before two proposals chosen | Explicit prompt to pick baseline/candidate; view renders nothing else until both are set. |
 | Proposal not found | N/A this stage — no lookup-by-ID exists (section 17), so this state cannot occur | Not built. |
+| Workspace reset after refresh | Page (re)load, always | The workspace always starts from the empty "no data imported" state — this is not an error, just V1's honest starting point (section 17); no "recovering your session..." message is shown because there is genuinely nothing to recover. |
 | API unavailable | Any call, network failure or 5xx with no envelope | A generic "Can't reach the server" `Alert`, distinct from a typed `ApiError` — the one place a non-typed fallback message is shown, since there is truthfully no structured error to show. |
 
 ## 15. Accessibility and responsiveness
@@ -534,8 +635,11 @@ DTO, or business-logic module:
 4. **New, tiny**: `apps/api/scripts/export_openapi.py` — dumps `app.openapi()` to a file for
    frontend type generation (section 7). Not part of `dispatch_api`'s importable package surface;
    a standalone script.
-5. **`app.include_router(imports.router)`** added to `create_app()` in `app.py` — the only touch to
-   an existing file outside the four above, one line.
+5. **`app.include_router(imports.router)`** added to `create_app()` in `app.py`.
+6. **`PayloadSizeLimitMiddleware` made path-aware** (still in `app.py`): the existing 5 MB limit is
+   preserved byte-for-byte for every existing route; a new, separate 32 MiB limit applies only to
+   `/v1/imports/csv` (section 8's request-size subsection has the exact constants and derivation).
+   This is the only change to an existing behavior anywhere in `dispatch_api.api`.
 
 **No CORS middleware is added** — solved entirely on the frontend side via Next.js `rewrites()`
 (section 7), which is same-origin from the browser's perspective and needs no backend
@@ -549,78 +653,111 @@ connector API, analytics/telemetry.
 
 ## 17. Refresh/session behavior
 
-**V1 frontend is session-local, not persisted/browsable across a fresh navigation.** (Approval
-question Q7 — recommend this over adding a new GET endpoint.)
+**Modified from the original proposal (Q7): V1 workspace state is fully ephemeral. No
+`GET /v1/schedules/{proposal_id}` is added, and no raw operational/scheduling data (imported
+`SchedulingRequest`, CSV-derived data, proposal payloads, explanations) is written to
+`sessionStorage`/`localStorage` merely to survive a refresh.**
 
-There is no `GET /v1/schedules/{proposal_id}` today, and this spec does not propose adding one —
-`ScheduleProposalResponseDTO`'s **full body is already returned inline** by `/generate` and
-`/simulate`, so the frontend already holds everything it needs the instant a call succeeds; a new
-GET endpoint would only matter for recovering state the frontend itself already had and lost. That
-narrow case — a mid-session accidental refresh — is handled without any backend change:
-`lib/storage/sessionCache.ts` mirrors `WorkspaceState` (import result, held proposals, selection)
-into `sessionStorage` on every change, and rehydrates from it on mount. This survives a refresh or
-accidental tab reload within the same browser tab session; it does **not** survive closing the tab,
-does not work across devices/browsers, and is explicitly not "proposal history" — there is no list
-of past sessions, no way to reopen yesterday's import. This is an honest, minimal answer to "what
-happens on refresh," not a persistence feature.
+On a browser refresh, `WorkspaceState` is gone — the page reloads into the same empty "no data
+imported" starting state described in section 14's "Workspace reset after refresh" row. The
+operator re-imports and continues; nothing attempts to silently recover the prior state. This is
+intentional, not an oversight: there is no authentication or history/retrieval semantics in this
+product yet, and browser-side persistence of transportation operational data (trip pickup
+locations, passenger counts, driver/vehicle identifiers) is not justified for an MVP stage that
+has neither a security model for that storage nor a real need for it — `ScheduleProposalResponseDTO`
+is already fully available the instant a call succeeds, and a lost-on-refresh in-memory value is
+the honest cost of not building persistence speculatively.
 
-If a future stage's own scope genuinely requires reopening a specific past proposal by ID (e.g. a
-shareable link, or multi-session review), that stage should add the minimal
-`GET /v1/schedules/proposals/{proposal_id}` endpoint itself, with its own approval — not
+**Purely cosmetic, non-operational UI state MAY be kept locally if genuinely useful** (e.g. which
+panel/tab is expanded) — this is explicitly allowed by Q7, but nothing in this stage's approved
+scope currently requires it, so none is built merely to exercise the allowance.
+
+**Server-persisted proposal rows are untouched by this decision** — `/generate`/`/simulate` still
+write to `proposals` exactly as they do today; this frontend simply does not yet provide any way to
+browse or retrieve that history. A future, explicitly authenticated proposal-history/retrieval
+stage can add `GET`-by-ID or a listing endpoint deliberately, with its own spec and approval — not
 pre-built here speculatively.
 
 ## 18. Testing strategy
 
-**Stack: Vitest + React Testing Library** for unit/component tests (fast, native TypeScript/ESM,
-standard pairing with Next.js/Vite-family tooling). **No Playwright/E2E browser automation this
-stage** (Approval question Q9 — recommend deferring): the workflow's correctness is proven at the
-component/integration level against a mocked API client, and the demo flow (section 20) serves as
-the manual end-to-end proof for this stage; adding a real browser+backend+DB E2E harness is
-disproportionate scope for a first frontend pass and can be added in a later hardening stage if
-justified then.
+**Stack: Vitest + React Testing Library** for unit/component/integration tests (fast, native
+TypeScript/ESM, standard pairing with Next.js tooling). **No Playwright/E2E browser automation
+this stage (Q9 — approved as recommended, not installed).** The critical workflow is proven through
+component tests, mocked HTTP/API client behavior, and frontend integration tests; the demo flow
+(section 20) is the manual end-to-end proof for this stage. A true browser E2E test can be added
+later once deployment/auth/persistent navigation make it materially useful — not before.
 
-Test list (mapped to the instruction's required coverage):
+Test list (the complete approved 32-item coverage; frontend items live under `apps/web/tests/`,
+backend items under `apps/api/tests/api/`):
 
-1. Import panel: required-file selection state (Import button disabled until all 5 required slots
-   filled; enabled once filled; optional slot never required).
-2. Import error rendering: given a mocked `success: false` response, every row/import error
-   appears with file/row/source-ID/code/message.
-3. Successful import state: given a mocked `success: true` response, summary renders and Step 3
-   actions become enabled.
-4. Generate happy path: mocked successful `/generate` response renders `ScheduleView` with the
-   correct rows and a "Generated" badge.
-5. Generate API error: mocked typed `ApiError` renders the code-specific `Alert`, not a generic
+1. Empty workspace renders the "no data imported" starting state.
+2. Required CSV file selection: Import button disabled until all 5 required slots filled; optional
+   slot never required.
+3. Missing-file state: a mocked `MISSING_REQUIRED_FILE` import error renders correctly.
+4. CSV row-error rendering: file/row/source-ID/field/code/message all appear for a mocked
+   `row_errors` entry.
+5. Import-level error rendering: same, for a mocked `import_errors` entry.
+6. Successful import renders the summary and enables Step 3's actions.
+7. Provenance summary: import ID, filenames, accepted/rejected counts, and an abbreviated/copyable
+   bundle fingerprint render — never a raw giant hash dump or the full provenance object.
+8. Generate happy path: mocked successful `/generate` response renders `ScheduleView` correctly.
+9. Generate typed API error: mocked `ApiError` renders its code-specific `Alert`, not a generic
    toast.
-6. Schedule table rendering: column values map correctly from a fixture `AssignmentDTO`.
-7. Unscheduled reason rendering: fixture `UnscheduledTripReasonDTO` values map to the correct
-   static label; empty list renders the empty state (not a blank table).
-8. Generated vs. simulated visual distinction: `ProposalBadge` renders the two distinct badge
-   states from `kind`.
-9. Compare happy path: mocked `ProposalComparisonResponseDTO` renders compatibility, deltas,
-   preference, and change tables correctly.
-10. `NOT_COMPARABLE` rendering: mocked `preference: "not_comparable"` renders the explicit banner
-    and reasons, with metric deltas still shown, and no "better" language anywhere in the DOM.
-11. Proposal identity rendering: `proposal_id`/fingerprints/timestamp render from a fixture DTO,
-    never a locally generated ID.
-12. Loading/empty/error states: each row of section 14's table gets at least one test.
-13. Typed API error handling: `client.ts`'s `apiRequest` throws a well-formed `ApiError` for a
-    mocked non-2xx envelope response, and a distinct generic error for a non-JSON/network failure.
-14. **Static check — no direct optimizer/business logic in frontend**: a small script/test asserts
-    no source file under `apps/web/src` contains scheduling-domain vocabulary that would indicate
-    reimplemented logic (e.g. no local IV/HC constant tables, no local CSV column-parsing code) —
-    a documentation-and-review check more than an automated one, backed by the fact that
-    `lib/api/` is the only place data crosses the wire and nothing else computes schedule facts.
-15. **Static check — no Google provider calls from browser**: a grep-based test asserts no
-    occurrence of `googleapis`, `maps.googleapis.com`, or a Google API key pattern anywhere under
-    `apps/web/src`.
-16. **Static check — no `fetch`/network call outside `lib/api/`**: a grep-based test asserts every
-    `fetch(` call in `apps/web/src` lives inside `lib/api/client.ts`.
-17. **Static check — no `dangerouslySetInnerHTML`**: a grep-based test asserts zero occurrences
-    anywhere under `apps/web/src` (section 8/security: CSV-derived and backend-derived strings are
-    always rendered as plain React text, never raw HTML).
-18. Accessibility basics: `jest-axe` (or equivalent, run under Vitest) against the rendered
-    Workspace in each major state (empty, import error, schedule view, comparison view) asserting
-    zero critical violations. New, small dev dependency — listed in section 22 for approval.
+10. Schedule table rendering: column values map correctly from a fixture `AssignmentDTO`.
+11. Unscheduled reasons/explanations: fixture `UnscheduledTripReasonDTO` values map to the correct
+    static label; empty list renders the "All trips scheduled" empty state.
+12. Generated badge renders for `kind: "generated"`.
+13. Simulation badge explicitly indicates the non-executed state (the literal "Simulation — not
+    executed" text/marker is present in the DOM, not just a color difference).
+14. Re-import-modified-CSV → simulation flow: a second import (different fixture data) followed by
+    "Simulate" appends a new held proposal without discarding the existing generated baseline.
+15. Comparison comparable state: mocked `preference: "candidate_preferred"`/`"baseline_preferred"`/
+    `"objective_tie"` render the exact backend result, no invented tie-breaker.
+16. `NOT_COMPARABLE` state: mocked `preference: "not_comparable"` renders the explicit banner and
+    reasons, no "better"/"worse" language anywhere in the DOM.
+17. Factual deltas still rendered for `NOT_COMPARABLE`: the metrics table is present and populated
+    even when preference is withheld.
+18. Proposal identity rendering: `proposal_id`/`proposal_version`/fingerprints/timestamp render
+    from a fixture DTO, never a locally generated ID.
+19. Loading states: at least one test per in-progress state in section 14's table (import,
+    generate, simulate, compare).
+20. API-unavailable state: a network-failure mock renders the generic "Can't reach the server"
+    alert, distinct from a typed `ApiError`.
+21. Correlation-ID error rendering: a mocked `ApiError` with a `correlationId` renders it in the
+    expandable/support-oriented error detail.
+22. **Static check — no raw scheduling/business-rule implementation in the frontend**: asserts no
+    source file under `apps/web/src` contains reimplemented IV/HC constant tables or CSV
+    column-parsing logic.
+23. **Static check — the API client is the only normal HTTP boundary used by UI components**: a
+    grep-based test asserts every `fetch(` call in `apps/web/src` lives inside `lib/api/client.ts`.
+24. **Static check — no Google/provider browser calls**: a grep-based test asserts no occurrence of
+    `googleapis`, `maps.googleapis.com`, or a Google API key pattern anywhere under `apps/web/src`.
+25. Basic keyboard/accessibility behavior: `jest-axe` (run under Vitest) against the rendered
+    Workspace in each major state (empty, import error, schedule view, comparison view) asserts
+    zero critical violations; a keyboard-navigation test tabs through the import panel's file
+    controls and confirms focus order/visibility.
+26. OpenAPI generated types compile: `pnpm typecheck` passing is itself the assertion — a dedicated
+    test also imports one generated type and constructs a minimal literal of that shape, so a
+    silently-empty/broken generation is caught even if nothing else references that type yet.
+27. CSV endpoint, valid bundle (backend): `POST /v1/imports/csv` with a synthetic valid bundle
+    returns `200`, `success: true`, and a `scheduling_request` that round-trips correctly.
+28. CSV endpoint, malformed-data result (backend): a synthetic invalid bundle (e.g. missing file,
+    bad row) returns `200`, `success: false`, with the expected error entries — proving bad data
+    never becomes a 4xx/5xx.
+29. CSV endpoint request-size behavior (backend): a multipart body between 5 MB and 32 MiB is
+    accepted (proving the path-aware limit actually widened for this route); a body over 32 MiB is
+    rejected `413`.
+30. Existing scheduling endpoints retain their 5 MB limit (backend): a regression test posts a
+    >5 MB JSON body to `/v1/schedules/generate` and confirms it still `413`s, unchanged.
+31. Import endpoint uses its separately-approved aggregate multipart limit, confirmed distinct from
+    (30) by the same test module — both constants asserted by value, not just by behavior, so a
+    future accidental edit to either is caught immediately.
+32. `/healthz`/frontend backend-connectivity state, if implemented: a header indicator reflects a
+    mocked healthy/unhealthy `checkHealth()` result.
+
+Also, from the original proposal, still required: a static check that zero
+`dangerouslySetInnerHTML` occurrences exist anywhere under `apps/web/src` (CSV-derived and
+backend-derived strings are always rendered as plain React text).
 
 ## 19. File-by-file implementation plan
 
@@ -661,7 +798,6 @@ apps/web/
     lib/api/{client,imports,schedules,health,errors,types}.ts
     lib/state/WorkspaceContext.tsx
     lib/state/useWorkspace.ts
-    lib/storage/sessionCache.ts
     lib/labels/unscheduledReasons.ts    (section 10's static code->text lookup)
     lib/labels/comparabilityReasons.ts  (section 12's static code->text lookup)
     types/workspace.ts
@@ -670,11 +806,15 @@ apps/web/
 
 apps/api/
   scripts/export_openapi.py                     (new)
+  openapi.json                                    (new, generated output -- committed; regenerated
+                                                    by re-running the script, section 7)
   src/dispatch_api/api/routers/imports.py         (new)
   src/dispatch_api/api/dto/csv_import.py           (new)
   src/dispatch_api/api/dto/scheduling_request.py    (add scheduling_request_dto(), nothing removed)
-  src/dispatch_api/api/app.py                        (add one include_router line)
-  tests/api/test_imports_router.py                     (new)
+  src/dispatch_api/api/app.py                        (add include_router line + path-aware
+                                                        PayloadSizeLimitMiddleware, section 8/16)
+  tests/api/test_imports_router.py                     (new -- covers test-list items 27-29)
+  tests/api/test_request_size_limits.py                 (new -- covers test-list items 30-31)
 ```
 
 ## 20. Realistic synthetic demo flow
@@ -693,9 +833,12 @@ coordinates, matching the existing sample-datasets stage's own labelling discipl
 - New: `apps/api/scripts/export_openapi.py`.
 - New: `apps/api/src/dispatch_api/api/routers/imports.py`,
   `apps/api/src/dispatch_api/api/dto/csv_import.py`,
-  `apps/api/tests/api/test_imports_router.py`.
+  `apps/api/tests/api/test_imports_router.py`,
+  `apps/api/tests/api/test_request_size_limits.py`, `apps/api/openapi.json` (generated).
 - Edited (additive only): `apps/api/src/dispatch_api/api/dto/scheduling_request.py` (new function
-  only), `apps/api/src/dispatch_api/api/app.py` (one new `include_router` line).
+  only), `apps/api/src/dispatch_api/api/app.py` (one new `include_router` line + the path-aware
+  `PayloadSizeLimitMiddleware` change, section 8/16 — the one behavioral change to an existing
+  file this stage makes).
 - New: root-level frontend tooling files only if genuinely workspace-wide (e.g. a root
   `pnpm-workspace.yaml` if `packages/shared` is ever used) — not assumed needed by this spec; if
   implementation finds it unnecessary, `apps/web` can be a self-contained pnpm project instead.
@@ -718,7 +861,9 @@ cd apps/api && uv run pytest
 Frontend (new):
 
 ```bash
+cd apps/api && uv run --no-sync python scripts/export_openapi.py   # regenerate openapi.json
 cd apps/web && pnpm install
+cd apps/web && pnpm gen:api-types   # openapi-typescript ../api/openapi.json -o src/lib/api/types.ts
 cd apps/web && pnpm lint
 cd apps/web && pnpm typecheck   # tsc --noEmit
 cd apps/web && pnpm test        # vitest run
@@ -727,43 +872,71 @@ cd apps/web && pnpm build       # next build, proves the app actually compiles
 
 ## 23. Every dependency / public-contract / backend change requiring approval
 
-**Q1 — Frontend framework.** Recommend **Next.js 15, App Router**. Alternative: React + Vite.
-**Q2 — Package manager.** Recommend **pnpm**. Alternative: npm or yarn.
-**Q3 — Styling/component approach.** Recommend **Tailwind CSS + Radix UI primitives** (local
-"shadcn"-style copied components, not a runtime UI-framework dependency) for the few components
-needing real accessibility behavior (tabs). Alternative: a full component library (e.g. MUI), which
-this spec recommends against as heavier than this stage needs.
-**Q4 — Data-fetching/state.** Recommend **TanStack Query** for server-state (generate/simulate/
-compare/import call lifecycles) + plain React Context for workspace state. Alternative: Redux or
-Zustand — recommended against, not justified by this scope.
-**Q5 — Type strategy.** Recommend **`openapi-typescript`** (types only) + a hand-written thin
-client, generated from a new `apps/api/scripts/export_openapi.py` static export. Alternative:
-full client/hook codegen (`orval`), or fully manual DTOs — both recommended against (section 7).
-**Q6 — New backend endpoint, `POST /v1/imports/csv`.** Required for the frontend to use the
-existing CSV connector at all, per the explicit "do not duplicate the connector in TypeScript"
-constraint. This is the one change to the already-closed API boundary this spec proposes; see
-section 8 for its exact, minimal shape (one route, one new DTO file, one additive function on an
-existing DTO file, one `include_router` line).
-**Q7 — Refresh/session behavior.** Recommend **session-local only** (sessionStorage rehydration,
-no new backend endpoint). Alternative: add a minimal `GET /v1/schedules/proposals/{proposal_id}`
-endpoint now instead — recommended against for V1 (section 17).
-**Q8 — Simulation input-editing.** Recommend **re-import modified CSV only**, no in-app field
-editing, no new editing API. Alternative: a narrow set of client-side-editable fields mapped back
-into a full request — recommended against as premature scope (section 11).
-**Q9 — E2E testing.** Recommend **deferring Playwright/browser E2E** this stage; Vitest +
-component tests + the manual synthetic demo flow are the proof for this stage. Alternative: one
-critical-path Playwright test now.
-**Q10 — CORS.** Recommend **Next.js `rewrites()` proxy** (zero backend change). Alternative:
-add `CORSMiddleware` to `app.py` — a small, low-risk backend change, but unnecessary if Q10's
-recommendation is accepted.
+All ten resolved. Recorded here for the permanent record (mirrors
+`docs/PROJECT_DECISIONS.md`'s eventual closeout entry):
 
-New runtime/dev dependencies this spec would introduce (all requiring explicit approval before
-`pnpm add`, per CLAUDE.md): `next`, `react`, `react-dom`, `typescript`, `tailwindcss`,
-`@radix-ui/react-tabs` (and any other single-primitive Radix package actually used),
-`class-variance-authority` or `clsx` (small variant-class helpers), `@tanstack/react-query`,
-`openapi-typescript` (dev), `vitest`, `@testing-library/react`, `@testing-library/jest-dom`,
-`jest-axe` (or equivalent accessibility-testing dev dependency), `eslint`/`eslint-config-next`
-(dev). No dependency beyond this list is proposed.
+- **Q1 — Frontend framework. APPROVED WITH VERSION CLARIFICATION.** Next.js, App Router,
+  TypeScript. The specific Next.js release is an implementation-time choice (a current stable
+  release compatible with the rest of the toolchain), not itself an architectural decision — pinned
+  in `package.json`/lockfile and reported after implementation. Primarily client-rendered; no
+  SSR/server-component complexity added merely because Next.js supports it.
+- **Q2 — Package manager. APPROVED.** pnpm, scoped to `apps/web`. Only the minimum
+  package/workspace configuration needed for `apps/web` is created — the Python/backend workspace
+  is not restructured.
+- **Q3 — Styling/components. APPROVED.** Tailwind CSS + Radix UI primitives where genuinely useful
+  (tabs), small repository-owned components in the shadcn composition pattern. No MUI/Ant
+  Design/Chakra/other full component framework. Only components actually used by the operator
+  workspace are added — not the entire shadcn catalog.
+- **Q4 — State/data-fetching. APPROVED.** TanStack Query for HTTP/server-mutation state only; no
+  Redux/Zustand/MobX. Ordinary React local state (via `WorkspaceContext`) for selected proposal,
+  workspace view state, file-selection state, and other purely local UI concerns. TanStack Query is
+  never treated as a source of business truth (section 6).
+- **Q5 — Type strategy. APPROVED.** `openapi-typescript` generates TypeScript types (not a runtime
+  client) from the real FastAPI OpenAPI document; one small handwritten typed client around
+  `fetch`. Generation is deterministic (static `openapi.json` export, no live server dependency),
+  documented via a `pnpm gen:api-types` script, and the generated type file is committed so a fresh
+  checkout builds without the backend running. No DTO interface is manually duplicated elsewhere.
+  The handwritten client exposes exactly `importCsv`, `generateSchedule`, `simulateSchedule`,
+  `compareSchedules`, `healthCheck` — nothing scattered across components.
+- **Q6 — New backend endpoint, `POST /v1/imports/csv`. APPROVED WITH REQUIRED REQUEST-LIMIT
+  CORRECTION.** A thin adapter over `import_csv_bundle`, reproducing no CSV validation itself
+  (section 8). The request-size mismatch between the existing 5 MB whole-request limit and the
+  connector's 5 MB-per-file × 6-file ceiling is fixed with a path-aware middleware: the existing
+  `/v1/schedules/*` routes keep their 5 MB limit exactly as before; `/v1/imports/csv` alone gets an
+  explicit, documented 32 MiB limit (derivation: 6 × 5 MiB = 30 MiB connector-valid worst case + a
+  ~2 MiB multipart-overhead margin). Neither limit is removed or silently reduced — see section 8's
+  full subsection and the implementation report for the measured question of whether a
+  connector-valid `SchedulingRequest` can itself exceed the *existing, unwidened* 5 MB
+  `/generate`/`/simulate` limit. All-or-nothing CSV semantics are preserved at the HTTP layer via
+  the exact status-code contract in section 8 (malformed CSV data is always `200`, never a 4xx/5xx);
+  `operation_id="importCsvV1"` matches the existing naming convention. No import history, GET
+  endpoint, persisted import record, or background job is added.
+- **Q7 — Refresh/session behavior. MODIFIED.** No `GET /v1/schedules/{proposal_id}` is added, and
+  no raw operational/scheduling data is written to `sessionStorage`/`localStorage`. V1 workspace
+  state is intentionally ephemeral — a refresh returns to the empty starting state (section 17).
+  Purely cosmetic, non-operational local UI state is allowed if useful, but none is built this
+  stage since nothing in scope currently needs it. Server-persisted proposal rows are unaffected;
+  a future authenticated history/retrieval stage owns adding real lookup deliberately.
+- **Q8 — Simulation input-editing. APPROVED.** Re-import a modified CSV bundle only — no in-app
+  field editing, no trip CRUD, no inline table editing, no drag/drop, no mutable-schedule resource
+  (section 11's exact workflow diagram).
+- **Q9 — E2E testing. APPROVED.** No Playwright this stage. Vitest + React Testing Library
+  component/integration tests against a mocked API client cover the critical workflow (section 18's
+  32-item list); a true browser E2E test is deferred until deployment/auth/persistent navigation
+  make it materially useful.
+- **Q10 — CORS. APPROVED.** No `CORSMiddleware` added to FastAPI. Next.js `rewrites()` proxies
+  same-origin `/api/...` browser calls to a server/config-only `BACKEND_URL` (never a
+  `NEXT_PUBLIC_*` variable). Google Routes credentials and any database credentials stay
+  backend-only and are never referenced by any frontend environment variable; the browser never
+  calls Google Routes directly (unchanged — it already couldn't).
+
+New runtime/dev dependencies this spec introduces (approved; exact resolved versions reported after
+implementation): `next`, `react`, `react-dom`, `typescript`, `tailwindcss`, `@radix-ui/react-tabs`
+(and any other single-primitive Radix package actually used), `class-variance-authority` or `clsx`
+(small variant-class helpers), `@tanstack/react-query`, `openapi-typescript` (dev), `vitest`,
+`@testing-library/react`, `@testing-library/jest-dom`, `jest-axe` (or equivalent
+accessibility-testing dev dependency), `eslint`/`eslint-config-next` (dev). No dependency beyond
+this list is approved; Playwright is explicitly **not** installed this stage (Q9).
 
 ## 24. What would over-engineer this stage (explicitly not built)
 
