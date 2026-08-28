@@ -67,8 +67,16 @@ probes). No readiness/deep-dependency probing is added — not demonstrated as n
 **No `GET /v1/schedules/proposals/{proposal_id}` this stage** (unchanged from the original
 proposal, D7 confirms this half). **Controller boundary rule**: every route handler calls exactly
 one `dispatch_api.services.*` function (or, for `/healthz`, nothing) and never imports
-`dispatch_api.optimizer`, `dispatch_api.independent_validator`, or `dispatch_api.explanations` —
-enforced by a static architecture test (section 14).
+`dispatch_api.optimizer`, and never calls `independent_validator.validate_schedule`/
+`validate_schedule_or_raise` or `explanations.explain_result` — the deterministic core's own
+orchestration entry points — enforced by a static architecture test (section 14). This
+deliberately does not forbid importing plain typed data shapes (`ValidationResult`,
+`SchedulingExplanation`, `ScheduledFactCode`, etc.) from those two modules to reconstruct or
+serialize an already-approved `GenerateScheduleResult`/`SimulationResult` — `dispatch_api.
+services.types` itself imports exactly those same types for its own field annotations, so the
+persistence/DTO layer doing the same to round-trip that same public contract is not a boundary
+violation; the violation this rule actually guards against is invoking the core's orchestration
+functions from a controller, bypassing `dispatch_api.services`.
 
 ## 3. Exact request/response DTOs
 
@@ -425,7 +433,9 @@ configured Postgres URL, never blocks default CI).
   `compute_proposal_fingerprint` produce the exact same output on fixed sample inputs as recorded
   before the `canonical.py` refactor (section 13).
 - `test_controller_boundary_tripwire.py`: static test — no file under `dispatch_api/api/` imports
-  `dispatch_api.optimizer`, `dispatch_api.independent_validator`, or `dispatch_api.explanations`.
+  `dispatch_api.optimizer`, or calls `independent_validator.validate_schedule`/
+  `validate_schedule_or_raise`/`explanations.explain_result` (plain type imports from those two
+  modules remain allowed; see the section 2 note).
 - `test_openapi_schema.py`: `operation_id`s are exactly `generateScheduleV1`, `simulateScheduleV1`,
   `compareSchedulesV1`, `healthCheck`; every documented non-2xx response has a registered schema.
 - `apps/api/tests/api/live_db/test_postgres_integration.py` (`live_db` marker, opt-in, skips
