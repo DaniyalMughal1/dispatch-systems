@@ -358,7 +358,32 @@ without a BOM), `EMPTY_FILE` (zero data rows including a missing header), `FILE_
 
 `MALFORMED_CSV_STRUCTURE` is reserved for the case where the file bytes cannot be parsed as CSV at
 all (e.g. binary content) — distinct from `MALFORMED_ROW`, which is a per-row structural error for
-an otherwise-readable file with a ragged row.
+an otherwise-readable file with a ragged row. `FIELD_TOO_LONG` is a row-level error (not listed in
+section 7, added here for completeness) for a single cell exceeding the approved field-length limit
+(section 14) — it is row-scoped, not file-scoped, so it carries the same `CsvRowError` shape as any
+other structural row error.
+
+**`CsvImportResult` — the top-level return type composing everything above:**
+
+```python
+@dataclass(frozen=True)
+class CsvImportResult:
+    success: bool
+    scheduling_request: SchedulingRequest | None
+    provenance: ImportProvenance | None
+    row_errors: list[CsvRowError]
+    import_errors: list[CsvImportError]
+    row_provenance: dict[tuple[str, str], RowProvenance]
+```
+
+`provenance` is populated whenever the bundle's files could be read and hashed, even on a failed
+import (useful for debugging what was submitted) — it is only `None` when a file could not be read
+at all. `row_provenance` is keyed by `(entity_kind, canonical_id)` (e.g.
+`("trip", "trip-1")`) rather than by the bare id string, since `TripId`/`VehicleId`/`DriverId` are
+independent `NewType(str)` namespaces that could otherwise collide on the same literal string
+(e.g. a trip and a driver both named `"1"`) — `entity_kind` is one of `"trip"`, `"vehicle"`,
+`"driver"`. `success` is `True` if and only if `row_errors` and `import_errors` are both empty and
+`scheduling_request` is not `None`.
 
 ## 9. All-or-nothing / partial-import semantics
 
