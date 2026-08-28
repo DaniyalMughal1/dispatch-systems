@@ -166,27 +166,69 @@ def claim_idempotency_key(
 ) -> IdempotencyReplay | None:
     """Returns an IdempotencyReplay if a settled, matching prior response should be replayed
     verbatim (no service call). Returns None if the caller should proceed to execute the
-    operation (either no record exists, or a prior attempt claimed the key but never settled).
-    Raises IdempotencyConflict if a settled record exists with a different request fingerprint.
+    operation (either no record exists, a prior attempt claimed the key but never settled, or
+    this call just atomically reclaimed an expired record). Raises IdempotencyConflict if an
+    unexpired, settled record exists with a different request fingerprint.
 
-    The unique (idempotency_key, endpoint) primary key -- not any in-memory check -- is what
-    makes the "claim" step race-safe across concurrent requests/processes.
+    The unique (idempotency_key, endpoint) primary key, plus a conditional UPDATE for the
+    expired-reclaim case (docs/specs/database-persistence-completion.md), are the sole
+    concurrency authority -- never an in-memory check. Every retry below is a single, bounded,
+    non-recursive re-read of authoritative DB state; this function never calls itself.
     """
     now = now_utc()
     existing = session.get(IdempotencyRecordRow, (idempotency_key, endpoint))
-    if existing is not None and _as_aware_utc(existing.expires_at) > now:
-        if existing.settled:
-            if existing.request_input_fingerprint != request_input_fingerprint:
-                raise IdempotencyConflict()
-            assert existing.response_status is not None
-            return IdempotencyReplay(
-                response_status=existing.response_status,
-                response_body_json=existing.response_body_json,
-            )
-        # Found but not settled: another attempt (possibly still in flight, possibly
-        # previously failed) claimed this key. Proceed without a fresh INSERT.
-        return None
 
+    if existing is None:
+        if _try_insert_new_claim(
+            session, idempotency_key, endpoint, request_input_fingerprint, now
+        ):
+            return None
+        # Lost the first-ever-claim race -- another caller inserted first. Re-read once,
+        # non-recursively, and fall through to the branches below.
+        session.expire_all()
+        existing = session.get(IdempotencyRecordRow, (idempotency_key, endpoint))
+        assert existing is not None
+
+    if _as_aware_utc(existing.expires_at) > now:
+        return _resolve_unexpired(existing, request_input_fingerprint)
+
+    # Expired: reclaim atomically in place rather than INSERTing against the still-existing
+    # primary key (docs/specs/database-persistence-completion.md section 1's root-cause fix).
+    if _try_reclaim_expired_row(session, idempotency_key, endpoint, request_input_fingerprint, now):
+        return None
+    # Lost the reclaim race -- another caller reclaimed it first. Re-read once, non-recursively;
+    # its expires_at was just refreshed by the winner, so the unexpired-row branch applies.
+    session.expire_all()
+    existing = session.get(IdempotencyRecordRow, (idempotency_key, endpoint))
+    assert existing is not None
+    return _resolve_unexpired(existing, request_input_fingerprint)
+
+
+def _resolve_unexpired(
+    existing: IdempotencyRecordRow, request_input_fingerprint: str
+) -> IdempotencyReplay | None:
+    """Unexpired-row semantics, unchanged from the original approved contract: settled +
+    matching fingerprint replays; settled + different fingerprint conflicts; unsettled
+    proceeds without a fresh write (another attempt, possibly still in flight, owns the claim)."""
+    if existing.settled:
+        if existing.request_input_fingerprint != request_input_fingerprint:
+            raise IdempotencyConflict()
+        assert existing.response_status is not None
+        return IdempotencyReplay(
+            response_status=existing.response_status,
+            response_body_json=existing.response_body_json,
+        )
+    return None
+
+
+def _try_insert_new_claim(
+    session: Session,
+    idempotency_key: str,
+    endpoint: str,
+    request_input_fingerprint: str,
+    now: datetime,
+) -> bool:
+    """True if this call won the first-ever-claim race (no row existed for this key before)."""
     row = IdempotencyRecordRow(
         idempotency_key=idempotency_key,
         endpoint=endpoint,
@@ -200,16 +242,51 @@ def claim_idempotency_key(
             session.add(row)
             session.flush()
     except IntegrityError:
-        # A concurrent request claimed this key first between our lookup and our insert --
-        # re-run the lookup and follow the same branches above.
-        session.expire_all()
-        return claim_idempotency_key(
-            session,
-            idempotency_key=idempotency_key,
-            endpoint=endpoint,
-            request_input_fingerprint=request_input_fingerprint,
+        return False
+    return True
+
+
+def _try_reclaim_expired_row(
+    session: Session,
+    idempotency_key: str,
+    endpoint: str,
+    request_input_fingerprint: str,
+    now: datetime,
+) -> bool:
+    """Atomically resets an expired (idempotency_key, endpoint) row into a fresh, unsettled
+    claim for a new request -- same physical row (idempotency_key/endpoint preserved), every
+    stale field wiped so nothing from the prior operation can be replayed or gate a conflict
+    (docs/specs/database-persistence-completion.md sections 2/4). Mirrors
+    settle_idempotency_key's own conditional-UPDATE-plus-rowcount pattern exactly: True means
+    this call won the reclaim race; False means another caller reclaimed it first."""
+    result = session.execute(
+        update(IdempotencyRecordRow)
+        .where(
+            IdempotencyRecordRow.idempotency_key == idempotency_key,
+            IdempotencyRecordRow.endpoint == endpoint,
+            IdempotencyRecordRow.expires_at <= now,
         )
-    return None
+        .values(
+            request_input_fingerprint=request_input_fingerprint,
+            settled=False,
+            response_status=None,
+            response_body_json=None,
+            proposal_id=None,
+            created_at=now,
+            expires_at=now + IDEMPOTENCY_RETENTION,
+        ),
+        # The WHERE clause compares a datetime column; SQLAlchemy's default "evaluate"
+        # session-sync strategy re-checks that comparison in Python against any already-loaded
+        # ORM object, which breaks on SQLite's read-back-naive tzinfo quirk (the actual SQL-level
+        # comparison, executed by the database engine on the real column values, is unaffected --
+        # both sides go through the same dialect serialization and compare correctly). Disabling
+        # session sync here is safe: every caller re-reads fresh state via session.get()/
+        # expire_all() immediately after, never relies on in-session attribute sync from this
+        # statement.
+        execution_options={"synchronize_session": False},
+    )
+    rowcount: int = cast(CursorResult[Any], result).rowcount
+    return rowcount == 1
 
 
 def settle_idempotency_key(
