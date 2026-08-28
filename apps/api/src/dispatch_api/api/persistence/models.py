@@ -1,0 +1,118 @@
+"""SQLAlchemy ORM models for the api stage's four persisted tables
+(docs/specs/scheduling-api.md section 7).
+
+Deliberately independent of HTTP DTOs (dispatch_api.api.dto), domain models
+(dispatch_api.models), and application-service types (dispatch_api.services.types) -- storage
+shape is not fused with any of those layers. Portable column types only (json/text/uuid/
+timestamp/boolean/integer) so this schema and these models work unmodified against both SQLite
+(default fast tests) and PostgreSQL (production, opt-in live_db integration test) -- no
+Postgres-only JSONB or other dialect-specific type.
+"""
+
+import uuid
+from datetime import date, datetime
+
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    Date,
+    DateTime,
+    ForeignKey,
+    Integer,
+    PrimaryKeyConstraint,
+    Text,
+)
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.types import Uuid
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class SchedulingRequestRow(Base):
+    """An immutable canonical input version, keyed by content-identity input_fingerprint.
+
+    Identical request content deduplicates to one row (docs/specs/scheduling-api.md section 8);
+    a row is never updated in place once written.
+    """
+
+    __tablename__ = "scheduling_requests"
+
+    input_fingerprint: Mapped[str] = mapped_column(Text, primary_key=True)
+    operating_day: Mapped[date] = mapped_column(Date, nullable=False)
+    fingerprint_schema_version: Mapped[str] = mapped_column(Text, nullable=False)
+    canonical_request_json: Mapped[object] = mapped_column(JSON, nullable=False)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class ProposalRow(Base):
+    """One immutable, permanent proposal record. Never updated or deleted once written
+    (docs/specs/scheduling-api.md section 8) -- proposal_version is always 1 this stage (no
+    mutable "schedule" aggregate exists yet); the column exists now so a future revision system
+    does not require a schema migration to introduce it."""
+
+    __tablename__ = "proposals"
+
+    proposal_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    proposal_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    kind: Mapped[str] = mapped_column(Text, nullable=False)  # "generated" | "simulated"
+    input_fingerprint: Mapped[str] = mapped_column(
+        Text, ForeignKey("scheduling_requests.input_fingerprint"), nullable=False
+    )
+    proposal_fingerprint: Mapped[str] = mapped_column(Text, nullable=False)
+    objective_set: Mapped[str] = mapped_column(Text, nullable=False)
+    fingerprint_schema_version: Mapped[str] = mapped_column(Text, nullable=False)
+    api_version: Mapped[str] = mapped_column(Text, nullable=False)
+    correlation_id: Mapped[str] = mapped_column(Text, nullable=False)
+    canonical_schedule_json: Mapped[object] = mapped_column(JSON, nullable=False)
+    canonical_explanation_json: Mapped[object] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class IdempotencyRecordRow(Base):
+    """Race-safety design: docs/specs/scheduling-api.md section 9. The (idempotency_key,
+    endpoint) primary key is the concurrency authority -- a concurrent INSERT that violates it,
+    or a conditional UPDATE ... WHERE settled = false that affects zero rows, is how a
+    settlement race is detected and resolved, never an in-memory check.
+
+    24h retention (created_at + 24h = expires_at) with lazy expiry is an explicit MVP
+    operational choice, not a permanent retention policy."""
+
+    __tablename__ = "idempotency_records"
+
+    idempotency_key: Mapped[str] = mapped_column(Text, nullable=False)
+    endpoint: Mapped[str] = mapped_column(Text, nullable=False)
+    request_input_fingerprint: Mapped[str] = mapped_column(Text, nullable=False)
+    settled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    response_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    response_body_json: Mapped[object | None] = mapped_column(JSON, nullable=True)
+    proposal_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("proposals.proposal_id"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (PrimaryKeyConstraint("idempotency_key", "endpoint"),)
+
+
+class AuditEventRow(Base):
+    """One row per request outcome (docs/specs/scheduling-api.md section 10). caller_type is
+    always "http_api" and actor_id is always NULL this stage -- no authenticated identity is
+    fabricated; the column exists, nullable, for a future access-control stage."""
+
+    __tablename__ = "audit_events"
+
+    event_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    event_type: Mapped[str] = mapped_column(Text, nullable=False)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    correlation_id: Mapped[str] = mapped_column(Text, nullable=False)
+    caller_type: Mapped[str] = mapped_column(Text, nullable=False)
+    actor_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    api_version: Mapped[str] = mapped_column(Text, nullable=False)
+    input_fingerprint: Mapped[str | None] = mapped_column(Text, nullable=True)
+    proposal_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    proposal_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    proposal_fingerprint: Mapped[str | None] = mapped_column(Text, nullable=True)
+    outcome: Mapped[str] = mapped_column(Text, nullable=False)  # "success" | "failure"
+    error_code: Mapped[str | None] = mapped_column(Text, nullable=True)

@@ -5,15 +5,15 @@ none of which are guaranteed stable across processes or Python versions.
 These are content-identity digests, NOT a security mechanism: not a signature, not tamper
 evidence, not authentication, not authorization. No cryptographic signing or persistence is
 added here.
+
+Canonicalization itself lives in dispatch_api.services.canonical (docs/specs/scheduling-api.md
+section 13) -- shared verbatim with dispatch_api.api.persistence so there is exactly one
+canonical serialization definition, not two.
 """
 
-import hashlib
-import json
-from dataclasses import fields, is_dataclass
-from datetime import date, datetime
-from enum import Enum
-
 from dispatch_api.models import SchedulingRequest, SchedulingResult
+
+from .canonical import canonicalize, sha256_hex
 
 FINGERPRINT_SCHEMA_VERSION = "v1"
 """Explicit internal version for the canonicalization format itself -- included in every
@@ -45,9 +45,9 @@ def compute_input_fingerprint(
     """
     payload = {
         "fingerprint_schema_version": fingerprint_schema_version,
-        "request": _canonicalize(request),
+        "request": canonicalize(request),
     }
-    return _sha256_hex(payload)
+    return sha256_hex(payload)
 
 
 def compute_proposal_fingerprint(
@@ -70,32 +70,6 @@ def compute_proposal_fingerprint(
         "fingerprint_schema_version": fingerprint_schema_version,
         "input_fingerprint": input_fingerprint,
         "objective_set": objective_set,
-        "result": _canonicalize(result),
+        "result": canonicalize(result),
     }
-    return _sha256_hex(payload)
-
-
-def _canonicalize(value: object) -> object:
-    if isinstance(value, Enum):
-        return value.value
-    if isinstance(value, datetime):
-        return value.isoformat()
-    if isinstance(value, date):
-        return value.isoformat()
-    if isinstance(value, (list, tuple)):
-        return [_canonicalize(v) for v in value]
-    if isinstance(value, (set, frozenset)):
-        return sorted((_canonicalize(v) for v in value), key=str)
-    if isinstance(value, dict):
-        return {
-            str(_canonicalize(k)): _canonicalize(v)
-            for k, v in sorted(value.items(), key=lambda kv: str(_canonicalize(kv[0])))
-        }
-    if is_dataclass(value) and not isinstance(value, type):
-        return {f.name: _canonicalize(getattr(value, f.name)) for f in fields(value)}
-    return value
-
-
-def _sha256_hex(payload: object) -> str:
-    text = json.dumps(payload, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return sha256_hex(payload)

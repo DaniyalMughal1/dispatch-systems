@@ -1,0 +1,141 @@
+"""Stable HTTP error envelope + typed-exception mapping (docs/specs/scheduling-api.md section 4).
+
+Never leaks a stack trace, SQL statement, httpx/Google internal, credential, or raw
+str(exc)/repr(exc) of an untyped exception -- every mapped case below wraps only already-typed,
+safe data.
+"""
+
+from pydantic import BaseModel
+
+from dispatch_api.services.errors import (
+    ExplanationGenerationFailedError,
+    InvalidProposalForComparisonError,
+    InvalidScheduleCommandError,
+    ScheduleGenerationFailedError,
+    ScheduleValidationFailedError,
+)
+
+
+class ErrorDetailDTO(BaseModel):
+    code: str
+    message: str
+    correlation_id: str
+    details: dict[str, object] | None = None
+
+
+class ErrorResponseDTO(BaseModel):
+    error: ErrorDetailDTO
+
+
+class ApiError(Exception):
+    """Raised by controller/persistence code for an HTTP-layer-only failure (not one of the
+    six dispatch_api.services.errors types). Carries everything needed to build the response."""
+
+    def __init__(self, *, status_code: int, code: str, message: str, correlation_id: str) -> None:
+        self.status_code = status_code
+        self.code = code
+        self.message = message
+        self.correlation_id = correlation_id
+        super().__init__(message)
+
+
+def request_schema_invalid(*, correlation_id: str, message: str) -> ApiError:
+    return ApiError(
+        status_code=422,
+        code="REQUEST_SCHEMA_INVALID",
+        message=message,
+        correlation_id=correlation_id,
+    )
+
+
+def proposal_not_found(*, correlation_id: str, proposal_id: str) -> ApiError:
+    return ApiError(
+        status_code=404,
+        code="PROPOSAL_NOT_FOUND",
+        message=f"proposal {proposal_id} was not found",
+        correlation_id=correlation_id,
+    )
+
+
+def idempotency_key_conflict(*, correlation_id: str) -> ApiError:
+    return ApiError(
+        status_code=409,
+        code="IDEMPOTENCY_KEY_CONFLICT",
+        message="Idempotency-Key was reused with a materially different request",
+        correlation_id=correlation_id,
+    )
+
+
+def request_too_large(*, correlation_id: str) -> ApiError:
+    return ApiError(
+        status_code=413,
+        code="REQUEST_TOO_LARGE",
+        message="request body exceeds the 5MB limit",
+        correlation_id=correlation_id,
+    )
+
+
+def persistence_failed(*, correlation_id: str) -> ApiError:
+    return ApiError(
+        status_code=500,
+        code="PERSISTENCE_FAILED",
+        message="the operation succeeded but its durable record could not be committed",
+        correlation_id=correlation_id,
+    )
+
+
+def internal_error(*, correlation_id: str) -> ApiError:
+    return ApiError(
+        status_code=500,
+        code="INTERNAL_ERROR",
+        message="an unexpected error occurred",
+        correlation_id=correlation_id,
+    )
+
+
+_INPUT_VALIDATION_ERROR_CODE = "SCHEDULE_COMMAND_INVALID"
+
+
+def map_application_service_error(exc: Exception, *, correlation_id: str) -> ApiError:
+    """Maps one of dispatch_api.services.errors' typed exceptions to a stable ApiError. Every
+    `details` value here is already-typed domain data -- never a raw exception repr."""
+    if isinstance(exc, InvalidScheduleCommandError):
+        return ApiError(
+            status_code=422,
+            code=_INPUT_VALIDATION_ERROR_CODE,
+            message="the request failed input validation",
+            correlation_id=correlation_id,
+        )
+    if isinstance(exc, ScheduleGenerationFailedError):
+        return ApiError(
+            status_code=500,
+            code="SCHEDULE_GENERATION_FAILED",
+            message="schedule generation failed unexpectedly",
+            correlation_id=correlation_id,
+        )
+    if isinstance(exc, ScheduleValidationFailedError):
+        return ApiError(
+            status_code=500,
+            code="SCHEDULE_VALIDATION_FAILED",
+            message="the generated schedule failed independent validation",
+            correlation_id=correlation_id,
+        )
+    if isinstance(exc, ExplanationGenerationFailedError):
+        return ApiError(
+            status_code=500,
+            code="EXPLANATION_GENERATION_FAILED",
+            message="explanation generation failed unexpectedly",
+            correlation_id=correlation_id,
+        )
+    if isinstance(exc, InvalidProposalForComparisonError):
+        # Deliberately 500, not 409/422 -- reviewed (docs/specs/scheduling-api.md section 4):
+        # only a canonically reloaded, already-persisted proposal ever reaches compare_proposals()
+        # in this API, so validation.valid=False here can only mean corrupted persisted state, an
+        # internal integrity defect, never a caller mistake.
+        return ApiError(
+            status_code=500,
+            code="COMPARISON_INVALID_PROPOSAL_STATE",
+            message="a persisted proposal failed the comparison validity check",
+            correlation_id=correlation_id,
+        )
+    return internal_error(correlation_id=correlation_id)
