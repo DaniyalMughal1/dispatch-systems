@@ -18,7 +18,7 @@ Keep stage IDs stable because the supervisor validates roadmaps against this blo
 ```json supervisor-build-plan
 {
   "version": 1,
-  "current_stage": "frontend",
+  "current_stage": "manual-overrides",
   "stages": [
     {"id": "phase-0", "title": "Repository foundation", "status": "complete", "summary": "Repository, backend tooling, governing rules, product context, architecture record, and development workflow."},
     {"id": "phase-1", "title": "Supervisor workflow", "status": "complete", "summary": "Bounded orchestration, risk routing, human approval, validation, review, commit, state, and context/decision caches."},
@@ -37,7 +37,7 @@ Keep stage IDs stable because the supervisor validates roadmaps against this blo
     {"id": "api", "title": "Scheduling API", "status": "complete", "summary": "POST /v1/schedules/generate, /simulate, /compare and GET /healthz over the existing dispatch_api.services layer -- controllers are transport-only, call exactly one dispatch_api.services function each, and never orchestrate optimizer/independent_validator/explanations directly (enforced by a static tripwire test). Introduces the api stage's own minimum persistence (scheduling_requests, proposals, idempotency_records, audit_events -- PostgreSQL/SQLAlchemy 2.x/Alembic, no SQLModel) with database-constraint-authoritative idempotency and strict success-path transaction atomicity. /compare accepts persisted proposal IDs only, never client-submitted schedule/explanation payloads. No auth, caller identity remains NULL."},
     {"id": "database", "title": "Persistence and audit records", "status": "complete", "summary": "The api stage already delivered this stage's independently actionable core persistence (PostgreSQL/SQLAlchemy 2.x/Alembic, scheduling_requests/proposals/idempotency_records/audit_events, immutable proposal persistence, atomic transaction/audit semantics, PostgreSQL integration coverage). This stage performed the persistence correctness/completion work the database-stage gap analysis found missing: fixed the idempotency-expiry reclaim bug (recursive INSERT retry against a still-existing expired primary key -> RecursionError -> 500), replaced with a non-recursive, database-authoritative conditional-UPDATE reclaim; added the permanent Alembic upgrade/downgrade/upgrade regression test the original spec's file plan named but never got; added direct regression coverage for the already-promised scheduling_requests dedup guarantee. Closes based on repository reality, not because approval/execution/actor-identity/routing-snapshot persistence exists -- none of that was added, and none of it is claimed. Those remain owned by approval-workflow, execution/connector, access-control, and future provider work respectively."},
     {"id": "csv-import", "title": "CSV import connector", "status": "complete", "summary": "dispatch_api.connectors.csv.import_csv_bundle maps a fixed-schema CSV bundle (metadata/trips/vehicles/drivers/pairings, optional vehicle_type_compatibility) into the existing canonical SchedulingRequest via a two-pass structural-then-canonical design, returning typed row/import-level errors and typed ImportProvenance/RowProvenance -- durable persistence of that provenance is not part of this stage (no caller exists yet); see docs/PROJECT_DECISIONS.md's \"CSV import connector\" section."},
-    {"id": "frontend", "title": "Operator frontend", "status": "planned", "summary": "Let an operator import data, generate or simulate a schedule, compare results, and inspect explanations."},
+    {"id": "frontend", "title": "Operator frontend", "status": "complete", "summary": "apps/web (Next.js/App Router) is a single-workspace operator UI over dispatch_api.api: import CSV -> review validity -> generate/simulate -> inspect schedule/unscheduled explanations -> re-import modified data -> simulate -> compare. Adds POST /v1/imports/csv as a thin adapter over the already-approved CSV connector, plus a path-aware request-size fix (existing 5MB scheduling limit unchanged; a new, separate 32 MiB limit for the import endpoint only). Workspace state is fully ephemeral (no browser storage of scheduling data); no proposal history/retrieval UI exists. See docs/PROJECT_DECISIONS.md's \"Operator frontend\" section for the complete settled design."},
     {"id": "manual-overrides", "title": "Manual overrides", "status": "planned", "summary": "Allow typed, traceable operator changes followed by revalidation and re-simulation."},
     {"id": "approval-workflow", "title": "Operational approval", "status": "planned", "summary": "Bind explicit human approval to the exact proposal and input/data version before any consequential action."},
     {"id": "exports", "title": "Exports and approved write-back port", "status": "planned", "summary": "Export approved schedules and define the guarded connector port for later system write-back."},
@@ -53,13 +53,13 @@ Keep stage IDs stable because the supervisor validates roadmaps against this blo
 
 Phase 3D, the optimization-quality closeout, the explanations stage, the sample-datasets stage, the
 independent-validator stage, the travel-provider stage, the application-services stage, the
-simulation stage, the api stage, the database stage, and the csv-import stage are all complete.
-`frontend` is the active build-plan stage. The repository contains typed models,
-IV1-IV9, HC1-HC13, `TravelTimeProvider`, `evaluate_pairing_sequence`,
+simulation stage, the api stage, the database stage, the csv-import stage, and the frontend stage
+are all complete. `manual-overrides` is the active build-plan stage. The repository contains typed
+models, IV1-IV9, HC1-HC13, `TravelTimeProvider`, `evaluate_pairing_sequence`,
 `dispatch_api.optimizer.schedule`, `dispatch_api.explanations.explain_result`, the `sample_data`
 representative-dataset package, `dispatch_api.independent_validator`,
-`dispatch_api.production_travel`, `dispatch_api.services`, `dispatch_api.api`, and
-`dispatch_api.connectors.csv`.
+`dispatch_api.production_travel`, `dispatch_api.services`, `dispatch_api.api`,
+`dispatch_api.connectors.csv`, and `apps/web` (the operator frontend).
 
 - Slice 1 is complete: CP-SAT schedules trips onto fixed driver-vehicle pairings, maximizes trip
   count, is deterministic, and revalidates solved sequences.
@@ -402,8 +402,53 @@ representative-dataset package, `dispatch_api.independent_validator`,
   full backend suite is green (399 passed, 14 deselected, unchanged tier composition); the existing
   opt-in `benchmark` suite is unaffected (8/8 passed); `ruff format --check`/`ruff check`/`mypy` are
   all clean across 91 source files; no bug was found in any other, previously-closed stage.
+- Frontend closeout is accepted on this basis: `apps/web` (Next.js 16, App Router, TypeScript,
+  client-rendered) is a single-page (`/`) operator workspace built entirely on the existing,
+  unmodified `dispatch_api.api` contracts -- import CSV, review validity, generate or simulate,
+  inspect the schedule and unscheduled-trip explanations, re-import a modified CSV bundle, simulate
+  again, and compare any two held proposals. No route-per-step navigation and no proposal
+  history/retrieval UI -- workspace state is fully ephemeral React state, with no
+  localStorage/sessionStorage mirror of any operational or scheduling data; a browser refresh
+  returns to the empty starting state, by design, not by omission. The one backend addition is
+  `POST /v1/imports/csv` (`operation_id="importCsvV1"`), a thin adapter over the already-approved
+  `import_csv_bundle()` that reproduces no CSV validation itself: connector-decided outcomes
+  (valid or malformed data alike) always return `200` with a typed `CsvImportResponseDTO`; only a
+  genuinely malformed HTTP request (`422`), a request-size violation (`413`), or a real internal
+  defect (`500`) uses a non-200 status. `PayloadSizeLimitMiddleware` is now path-aware: every
+  existing `/v1/schedules/*` route keeps its original, byte-for-byte unchanged 5MB limit; only
+  `/v1/imports/csv` gets a new, separate ~32 MiB limit (6 connector-valid 5MB files plus multipart
+  overhead margin) -- global request-size protection was narrowed to one route, never removed.
+  TypeScript types are generated deterministically from the backend's real OpenAPI schema
+  (`openapi-typescript` against a committed static `apps/api/openapi.json` export, no live server
+  required); one hand-written thin `fetch` client is the sole HTTP boundary every UI component
+  uses. A measured, narrow scale mismatch is recorded, not silently resolved: a connector-valid
+  bundle at its own theoretical maximum (5,000 trips, 5,000 vehicles, and 5,000 drivers
+  simultaneously) produces a `SchedulingRequest` JSON body of ~5.08MB, marginally over the
+  *unwidened* `/generate`/`/simulate` 5MB limit -- every realistic tested scale (up to 500
+  trips/50 vehicles/50 drivers, ~0.28MB, roughly 18x under the limit) has no mismatch at all, and
+  that theoretical connector maximum is explicitly not a supported or claimed scheduling scale (see
+  the new unchecked scale-contract item below and `docs/PROJECT_DECISIONS.md`'s "Operator frontend"
+  section). Neither existing scheduling-API limit was widened to accommodate it. **Verification**:
+  35/35 frontend tests pass (Vitest/React Testing Library/jest-axe, across 10 files, including
+  static tripwires that the hand-written client is the only `fetch()` call site, that no
+  Google/provider code exists in the browser bundle, and that no `dangerouslySetInnerHTML` is used
+  anywhere); `tsc --noEmit`, `eslint`, and `next build` are all clean; the full backend suite is
+  green (410 passed, 14 deselected, up from 399); the existing opt-in `benchmark` suite is
+  unaffected (8/8 passed); `ruff format --check`/`ruff check`/`mypy` are all clean across 95 source
+  files. The Next.js dev-server rewrite proxy was verified live against a real running FastAPI
+  backend (real `/healthz` and a real multipart CSV import, both correctly forwarded); a real
+  browser `/generate` call against the live Google Routes provider was **not** performed (no
+  authorized API key available, unchanged from the travel-provider stage) -- this is not described
+  as live end-to-end verification; the `/generate`/`/simulate` round-trip is instead proven
+  hermetically with the existing fake travel-time provider. No scheduling/core business-rule bug
+  was found; `python-multipart` was added as a new backend dependency (required by FastAPI for any
+  file-upload endpoint) and ESLint was pinned to 9.39.5, not the newly released 10.x, because
+  `eslint-plugin-react` (pulled in transitively by `eslint-config-next`) declares a hard peer cap of
+  `eslint <9.8` and does not yet run under ESLint 10 in the verified environment -- a current
+  upstream ecosystem gap, not a Dispatch Systems defect.
 - No persistence beyond the database stage's own four tables, production connector, UI, approval
-  store, or agent/MCP surface exists. The csv-import connector adds no schema change of its own.
+  store, or agent/MCP surface exists. The csv-import connector and the frontend's one new endpoint
+  add no schema change of their own.
 
 ## Master checklist
 
@@ -547,8 +592,12 @@ without its own approved spec and the workflow approval gate.
   introduced, so that provenance is not discarded before reconciliation or downstream operational
   use. Owned by whichever future stage adds a real caller (HTTP endpoint, UI, or CLI) to
   `import_csv_bundle` — not built by the `csv-import` connector stage itself.
-- [ ] Add an HTTP/UI upload workflow for CSV import (e.g. a multipart endpoint) — deliberately not
-  built by the `csv-import` connector stage; the connector is a reusable library capability first.
+- [x] Add an HTTP/UI upload workflow for CSV import (`POST /v1/imports/csv`,
+  `operation_id="importCsvV1"`, `dispatch_api/api/routers/imports.py`) — a thin adapter over
+  `import_csv_bundle` reproducing no CSV validation itself, plus `apps/web`'s `ImportPanel` as the
+  operator-facing upload UI. Connector-decided outcomes (valid or malformed data alike) always
+  return `200`; only a malformed HTTP request, a request-size violation, or a real internal defect
+  uses a non-200 status.
 - [ ] Support XLSX or other non-CSV spreadsheet import formats, if a real operator need justifies
   it — not built in the CSV-only V1 connector.
 - [ ] Globally namespace imported entity identity beyond request/bundle scope, if a future
@@ -559,8 +608,28 @@ without its own approved spec and the workflow approval gate.
   schedule export or spreadsheet re-rendering feature ships. The CSV import connector never mutates
   inbound values for this reason — formula injection is an export/rendering-time risk, not an
   import-time one, and is explicitly deferred to whichever future stage builds export/rendering.
-- [ ] Build the operator UI on the same application services used by the API.
-- [ ] Let operators generate, inspect, simulate, compare, and revise schedules.
+- [ ] Before increasing the supported operator/import scale beyond the currently benchmarked and
+  pilot-validated range, reconcile CSV connector row/file limits, scheduling API request-body
+  limits, optimizer scale limits, and frontend messaging so a bundle accepted by the import
+  workflow cannot subsequently fail solely because the generated `SchedulingRequest` exceeds the
+  scheduling API payload ceiling. A measured, narrow mismatch exists today at the connector's own
+  theoretical maximum (5,000 trips/vehicles/drivers simultaneously, ~5.08MB JSON, marginally over
+  the unwidened 5MB `/generate`/`/simulate` limit); every realistic tested scale has no mismatch
+  (up to 500 trips/50 vehicles/50 drivers measured at ~0.28MB, roughly 18x under the limit). That
+  theoretical connector maximum must never be represented as a supported or pilot-validated
+  scheduling scale, and neither existing scheduling-API limit was widened to accommodate it.
+- [x] Build the operator UI on the same application services used by the API (`apps/web`, over
+  `dispatch_api.api`, which itself remains the only caller of `dispatch_api.services` — the UI
+  never bypasses the API to call services or the deterministic core directly).
+- [x] Let operators generate, inspect, simulate, compare, and revise schedules. "Revise" means
+  re-importing a modified CSV bundle only (`apps/web`'s simulation flow) — there is no in-app
+  field editing, trip CRUD, or general revision capability; see the still-unchecked manual-overrides
+  item immediately below for that broader capability.
+- [ ] Add proposal history/retrieval (e.g. a `GET` proposal-by-ID or listing endpoint) so an
+  operator can reopen a specific past proposal across sessions. `apps/web`'s V1 workspace is
+  intentionally session-local — a browser refresh returns to the empty starting state; existing
+  `proposals` rows remain durably persisted server-side, but no retrieval UI or endpoint exists yet.
+  Not built speculatively; owned by whichever future stage's real need justifies it.
 - [ ] Implement typed manual overrides followed by deterministic revalidation and re-simulation.
 - [ ] Require explicit human approval for the exact proposal and data version.
 - [ ] Invalidate approval when a proposal or relevant source data changes.
@@ -591,7 +660,11 @@ without its own approved spec and the workflow approval gate.
   `GoogleRoutesTravelTimeProvider`. Mocked-transport coverage (29 tests) and optimizer-regression
   coverage (5 tests) are complete; live-provider verification is still pending -- the absence of a
   locally configured API key during the travel-provider stage is not, and must never be represented
-  as, successful live validation.
+  as, successful live validation. This remains true through the frontend stage: `apps/web`'s
+  Next.js rewrite proxy was verified live against a real running FastAPI backend (real `/healthz`
+  and a real multipart CSV import), but a real browser `/generate` call against the live Google
+  Routes provider was not performed for the same reason (no authorized API key available) -- not
+  full live end-to-end verification, and must not be represented as such.
 
 ### Post-MVP external agent access
 
@@ -618,17 +691,20 @@ without its own approved spec and the workflow approval gate.
 
 ## Explicitly not in scope for the current stage
 
-The `api`, `database`, and `csv-import` stages are complete. Persistence exists for
+The `api`, `database`, `csv-import`, and `frontend` stages are complete. Persistence exists for
 `scheduling_requests`/`proposals`/`idempotency_records`/`audit_events`
 (`docs/specs/database-persistence-completion.md`); the first inbound connector,
 `dispatch_api.connectors.csv`, maps a fixed-schema CSV bundle into the existing canonical
 `SchedulingRequest` with typed row/import errors and typed (not yet durably persisted) provenance
-(`docs/specs/csv-import.md`). The newly active `frontend` stage's exact scope is not yet defined by
-an approved spec and is not authorized to begin without one. Until that spec exists, the following
-remain out of scope regardless of stage:
+(`docs/specs/csv-import.md`); `apps/web` is a single-page operator workspace over the existing
+`dispatch_api.api` contracts, with one new thin adapter endpoint (`POST /v1/imports/csv`) and no
+proposal history/retrieval UI (`docs/specs/frontend.md`). The newly active `manual-overrides`
+stage's exact scope is not yet defined by an approved spec and is not authorized to begin without
+one. Until that spec exists, the following remain out of scope regardless of stage:
 
-- Frontend, or any other inbound/outbound connector beyond the now-complete CSV connector (an
-  HTTP/UI upload workflow for CSV import is separately out of scope until its own stage/spec).
+- Manual overrides, in-app schedule editing, trip CRUD, or drag/drop, beyond the now-complete
+  re-import-based simulation workflow.
+- Proposal history/retrieval UI or a `GET` proposal endpoint.
 - Authentication or authorization beyond whatever minimal caller/actor representation the approved
   API spec may later require -- full authentication, scoped authorization, and credential lifecycle
   remain separately scoped to the `access-control` stage.
@@ -638,6 +714,8 @@ remain out of scope regardless of stage:
   optimizer objective.
 - Autonomous dispatch, cancellation, reassignment, notification, or live-system write-back.
 - Unapproved objective priorities or HC1-HC13 changes.
+- Approval workflow, export, or widening either the scheduling-API or CSV-import request-size
+  limits merely to accommodate the connector's theoretical (not pilot-validated) maximum scale.
 
 ## Development loop
 

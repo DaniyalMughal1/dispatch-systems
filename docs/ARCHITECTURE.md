@@ -61,14 +61,21 @@ existing, unmodified `SchedulingRequest` via a two-pass structural-then-canonica
 the existing `validate_scheduling_request()` unchanged. CSV source IDs are used directly as
 canonical `TripId`/`VehicleId`/`DriverId`, scoped to the imported bundle only; every result carries
 typed `ImportProvenance`/`RowProvenance`, not yet durably persisted anywhere (see
-`docs/PROJECT_DECISIONS.md`'s "CSV import connector" section). `docs/BUILD_PLAN.md`'s active stage
-is now `frontend`.
+`docs/PROJECT_DECISIONS.md`'s "CSV import connector" section). The frontend stage is also complete:
+`apps/web` is a single-page operator workspace (Next.js/App Router, client-rendered) over the
+existing, unmodified `dispatch_api.api` -- no route-per-step navigation, no proposal
+history/retrieval, fully ephemeral workspace state (no browser storage of scheduling data). The
+only backend addition is `POST /v1/imports/csv`, a thin adapter over the CSV connector with its own
+path-aware request-size limit (existing `/v1/schedules/*` routes unchanged at 5MB); see
+`docs/PROJECT_DECISIONS.md`'s "Operator frontend" section. `docs/BUILD_PLAN.md`'s active stage is
+now `manual-overrides`.
 
-A production connector, operator frontend, approval store, agent tool interface, or MCP server does
-not exist yet, and no authenticated caller identity exists (every audit record's `actor_id` is
-`NULL`). The approved architecture below defines
-how those later stages fit around the implemented core; it does not authorize implementing them
-out of checklist order.
+A production vendor connector, manual-override/editing capability, approval store, agent tool
+interface, or MCP server does not exist yet, and no authenticated caller identity exists (every
+audit record's `actor_id` is `NULL`). The operator frontend (`apps/web`) exists but is
+intentionally minimal: no route-per-step navigation, no proposal history/retrieval, no in-app
+editing. The approved architecture below defines how those later stages fit around the implemented
+core; it does not authorize implementing them out of checklist order.
 
 ## Implemented architecture
 

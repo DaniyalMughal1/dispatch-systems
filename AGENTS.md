@@ -86,10 +86,23 @@ IV1-IV9). All-or-nothing: no `SchedulingRequest` is returned when any row or can
 exists. CSV source IDs are used directly as canonical `TripId`/`VehicleId`/`DriverId`, scoped to
 the imported bundle only. Every result carries typed `ImportProvenance`/`RowProvenance` -- source
 filenames, row numbers, source entity IDs, content hashes, import identity/timestamp -- but that
-provenance is **not** durably persisted anywhere yet; no upload/HTTP caller exists this stage. See
-`docs/PROJECT_DECISIONS.md`'s "CSV import connector" section for the complete settled design.
-`docs/BUILD_PLAN.md`'s active build-plan stage is now `frontend`. Do not begin that stage or any
-later one without its own approved spec.
+provenance is **not** durably persisted anywhere yet. See `docs/PROJECT_DECISIONS.md`'s "CSV import
+connector" section for the complete settled design. The `frontend` stage is also complete:
+`apps/web` (Next.js/App Router, client-rendered) is a single-page (`/`) operator workspace over the
+existing, unmodified `dispatch_api.api` -- import CSV, review validity, generate or simulate,
+inspect the schedule and unscheduled-trip explanations, re-import a modified bundle, simulate
+again, and compare. No route-per-step navigation, no proposal history/retrieval UI; workspace state
+is fully ephemeral React state with no browser storage of scheduling data. The one backend addition
+is `POST /v1/imports/csv` (`operation_id="importCsvV1"`), a thin adapter over `import_csv_bundle`
+that reproduces no CSV validation itself -- connector-decided outcomes always return `200`.
+`PayloadSizeLimitMiddleware` is now path-aware: existing `/v1/schedules/*` routes keep their
+unchanged 5MB limit; `/v1/imports/csv` alone gets a new ~32 MiB limit. A measured, narrow scale
+mismatch is recorded, not silently resolved: the connector's own theoretical maximum (5,000
+trips/vehicles/drivers simultaneously) can produce a `SchedulingRequest` JSON body marginally over
+the unwidened 5MB `/generate`/`/simulate` limit; every realistic tested scale has no mismatch, and
+neither existing limit was widened. See `docs/PROJECT_DECISIONS.md`'s "Operator frontend" section
+for the complete settled design. `docs/BUILD_PLAN.md`'s active build-plan stage is now
+`manual-overrides`. Do not begin that stage or any later one without its own approved spec.
 
 Relevant scheduling code is under `apps/api/src/dispatch_api/` (`models.py`, `validation.py`,
 `travel.py`, `constraints.py`, `optimizer.py`, and `explanations.py`) with tests under

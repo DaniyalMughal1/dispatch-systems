@@ -594,6 +594,84 @@ planning. These decisions are binding unless a human explicitly changes this fil
       "section": "CSV import connector",
       "decision": "File/row/field limits are plain connector-owned constants, not environment or config-file infrastructure: 5 MB per file, 5,000 data rows per file, 2,000 characters per field. A limit violation fails the whole import with a typed CsvImportError/CsvRowError (FILE_TOO_LARGE, TOO_MANY_ROWS, FIELD_TOO_LONG), never a partial success. UTF-8 is required; a UTF-8 byte-order mark is accepted and stripped; any other encoding or a decode failure is INVALID_ENCODING.",
       "rationale": "Arbitrary-but-reasonable defaults for 'a few hundred trips,' the smallest useful V1 import scale -- kept as simple constants since no current requirement justifies configurable infrastructure, and they are easy to raise later if real operator data needs it."
+    },
+    {
+      "id": "frontend-stack",
+      "section": "Operator frontend",
+      "decision": "apps/web uses Next.js (App Router) and TypeScript, client-rendered, package-managed with pnpm; exact pinned versions installed: Next.js 16.3.3, React/React DOM 19.2.8, TypeScript 5.9.3, pnpm 11.24.0, Tailwind CSS 4.3.3, TanStack Query 5.102.8, @radix-ui/react-tabs 1.1.21, openapi-typescript 7.13.0, Vitest 4.1.11 with React Testing Library and jest-axe, ESLint 9.39.5. Next.js/App Router is the architectural choice recorded here, not a permanent commitment to major version 16 -- the specific release is an implementation-time detail, pinned in package.json/pnpm-lock.yaml and reported at closeout, not re-litigated on every dependency bump. ESLint is intentionally pinned at 9.39.5, not the newly released 10.x: eslint-plugin-react (pulled in transitively by eslint-config-next) declares a hard peer cap of eslint <9.8 and does not run under ESLint 10 in the verified environment (a real crash: 'contextOrFilename.getFilename is not a function'). This is a current upstream ecosystem gap, not a Dispatch Systems product defect, and is not framed as one.",
+      "rationale": "A concrete, versioned stack decision (not a vague 'use Next.js') is required so a later contributor knows exactly what was installed and why any deviation (e.g. an ESLint pin) exists -- conflating a genuine ecosystem incompatibility with a project defect would misdirect future debugging effort."
+    },
+    {
+      "id": "frontend-workflow-and-routing",
+      "section": "Operator frontend",
+      "decision": "The entire MVP workflow lives on one route, /. Progressive sections, not route-per-step navigation: import -> review validity -> generate -> inspect schedule/unscheduled explanations -> re-import modified CSV -> simulate -> compare. No /schedules/[proposalId] or other per-proposal route exists, and no proposal history/retrieval UI was built.",
+      "rationale": "No GET-by-proposal-ID endpoint exists on the backend, so a route-per-step design would only ever work immediately after a client-side navigation and would break (404 or render empty) on a direct visit or refresh -- a single in-page workspace with no such route avoids implying a capability that does not exist."
+    },
+    {
+      "id": "frontend-state-is-ephemeral",
+      "section": "Operator frontend",
+      "decision": "Workspace operational state (imported SchedulingRequest, held proposals, comparison results, explanations) lives only in in-memory React state (a Context-backed reducer). No localStorage/sessionStorage mirror of any operational or scheduling data exists anywhere in apps/web. A browser refresh returns to the empty starting workspace state; nothing is silently recovered, and no 'restoring your session' message is shown, because there is genuinely nothing to restore. Existing backend proposals rows remain durably persisted server-side and are unaffected by this decision -- the frontend simply has no retrieval/history UI to reach them yet.",
+      "rationale": "There is no authentication or history/retrieval semantics in this product yet, and browser-side persistence of transportation operational data is not justified for an MVP stage with neither a security model for that storage nor a demonstrated need for it. Do not imply refresh recovery exists where it does not."
+    },
+    {
+      "id": "frontend-csv-import-endpoint",
+      "section": "Operator frontend",
+      "decision": "POST /v1/imports/csv (operation_id=importCsvV1) is a thin HTTP adapter over the already-approved dispatch_api.connectors.csv.import_csv_bundle() -- it reproduces no CSV validation logic itself. Request: multipart/form-data, five required CSV parts plus one optional vehicle_type_compatibility part, each an independently optional UploadFile at the FastAPI parameter level (the connector, not the controller, decides what is missing). Response/status contract: every connector-decided outcome (valid or malformed data alike) returns 200 with a typed CsvImportResponseDTO mirroring CsvImportResult exactly; a genuinely malformed HTTP request returns 422 via FastAPI's existing RequestValidationError handling; a request-size violation returns 413; a genuine internal defect returns 500 -- malformed CSV data is never a 4xx/5xx. A new scheduling_request_dto() function (the reverse of the pre-existing SchedulingRequestDTO.to_domain()) serializes the connector's output SchedulingRequest into the exact same shape POST /v1/schedules/generate and /simulate already accept, so the frontend submits an imported request unchanged. No import history, GET endpoint, persisted import record, or background job was added.",
+      "rationale": "The CSV connector cannot be reached from a browser and must not be duplicated in TypeScript -- a thin adapter over the existing connector is the only viable smallest-correct bridge. Matching CsvImportResult's own never-raises-for-malformed-data contract at the HTTP layer (200 for connector-decided outcomes) keeps the endpoint's semantics identical to the connector's, rather than inventing a second notion of success/failure."
+    },
+    {
+      "id": "frontend-request-size-limits",
+      "section": "Operator frontend",
+      "decision": "PayloadSizeLimitMiddleware is now path-aware. Every existing /v1/schedules/* route (generate/simulate/compare) keeps its original, byte-for-byte unchanged 5MB request-body limit -- MAX_REQUEST_BODY_BYTES was not touched. POST /v1/imports/csv alone gets a new, separate MAX_IMPORT_REQUEST_BODY_BYTES = 32 MiB (33,554,432 bytes) limit, derived from 6 files x the CSV connector's own approved 5 MiB-per-file ceiling (docs/specs/csv-import.md) = 30 MiB connector-valid worst case, plus a ~2 MiB margin for multipart framing overhead. The connector's own per-file 5MB validation remains fully authoritative and unchanged for individual files within that aggregate request. Global request-size protection was narrowed to apply per-route, never removed from any route.",
+      "rationale": "The CSV connector independently permits up to 5MB per file across up to 6 files, so a connector-valid bundle can legitimately exceed the pre-existing 5MB whole-request limit and would otherwise be incorrectly rejected at the transport layer before ever reaching the connector. Widening the limit only for the one route whose connector-approved input shape can exceed 5MB, while leaving every other route's limit untouched, fixes the real mismatch without loosening protection anywhere it wasn't needed."
+    },
+    {
+      "id": "frontend-scale-mismatch-not-a-blocker",
+      "section": "Operator frontend",
+      "decision": "A connector-valid SchedulingRequest can, in principle, exceed the existing (unwidened) 5MB /generate//simulate request-body limit -- measured, not assumed. Serializing SchedulingRequestDTO as JSON: 30 trips/6 vehicles/6 drivers = 0.018MB; 150/20/20 = 0.087MB; 500/50/50 = 0.281MB (roughly 18x under the 5MB limit); the CSV connector's own theoretical maximum, 5,000 trips AND 5,000 vehicles AND 5,000 drivers simultaneously (each at its own independent 5,000-row-per-file ceiling), produces ~5.081MB of JSON -- marginally over 5MB. A single file alone at its 5,000-row cap with small companion files (5,000 trips/50 vehicles/50 drivers) produces only 2.601MB -- the mismatch requires all three entity types to be simultaneously maxed, not any one alone. Neither the /generate//simulate 5MB limit nor the CSV connector's per-file limits were changed to accommodate this. This is explicitly NOT a blocker for the frontend stage's closeout: realistic MVP/pilot-sized inputs (tested up to 500 trips/50 vehicles/50 drivers) remain safely below the limit with wide margin, and the mismatch appears only at scales (thousands of trips, vehicles, and drivers for one operating day) already far beyond the optimizer's currently benchmarked and pilot-validated envelope. The connector's theoretical maximum must never be represented as a supported or pilot-validated scheduling scale.",
+      "rationale": "Changing a closed API boundary (the already-approved scheduling API's request-size contract) merely to accommodate a theoretical connector maximum would imply a supported operational scale the product does not actually have and has never benchmarked. The correct response to a measured mismatch at an unrealistic edge case is to record it precisely and defer reconciliation to whichever future stage actually needs to support that scale -- not to silently widen an already-closed contract, and not to pretend the mismatch does not exist."
+    },
+    {
+      "id": "frontend-openapi-type-generation",
+      "section": "Operator frontend",
+      "decision": "TypeScript types for the frontend are generated from the backend's real, live FastAPI OpenAPI schema, never hand-duplicated. apps/api/scripts/export_openapi.py deterministically dumps app.openapi() to a committed apps/api/openapi.json (no running server or network call required). apps/web's `pnpm gen:api-types` script shells out to the openapi-typescript CLI against that static file, writing a committed src/lib/api/types.ts. No runtime client/hooks are generated (rejecting orval/openapi-generator-cli) -- only types; one small hand-written fetch client is layered on top so the existing {error:{code,message,correlation_id,details}} envelope gets full, explicit, typed handling a generic codegen tool would model awkwardly.",
+      "rationale": "Generating types from the real schema eliminates an entire class of hand-maintained-DTO drift bugs without adopting a heavyweight codegen platform; committing the output lets a fresh checkout typecheck without needing the Python backend running or importable."
+    },
+    {
+      "id": "frontend-http-boundary",
+      "section": "Operator frontend",
+      "decision": "lib/api/client.ts's apiRequest() is the only fetch() call site anywhere in apps/web -- enforced by a static test that greps every other source file for a direct fetch( call. Small per-domain wrapper modules (imports.ts, schedules.ts, health.ts) expose exactly importCsvBundle, generateSchedule, simulateSchedule, compareSchedules, checkHealth -- no UI component calls fetch or these wrappers' underlying HTTP details directly beyond calling the exposed functions. Every browser request hits same-origin /api/..., proxied by next.config.ts's rewrites() to a server-only BACKEND_URL (never a NEXT_PUBLIC_* variable) -- no CORS middleware was added to FastAPI, and the backend's real URL, Google Routes credentials, and any database credentials never reach the browser. Typed ApiError (code/message/correlationId/details) is thrown for any non-2xx envelope response and is never collapsed into a generic string; a distinct NetworkUnavailableError covers a genuine network failure or a non-enveloped response, the one place a non-typed fallback message is shown.",
+      "rationale": "Centralizing the HTTP boundary in one module makes the typed-error/same-origin-proxy/no-secrets-in-the-browser guarantees mechanically checkable rather than merely conventions to remember -- a static test fails immediately if a future component bypasses the client."
+    },
+    {
+      "id": "frontend-simulation-semantics",
+      "section": "Operator frontend",
+      "decision": "Simulation candidates are created only by re-importing a modified CSV bundle through the same ImportPanel used for the initial import -- the new import replaces currentSchedulingRequest in workspace state (never merges/patches it), and Simulate submits that replaced request to /v1/schedules/simulate. No in-app field editing, trip CRUD, inline table editing, or drag/drop was added -- there is no general editing API or UI capability anywhere in the backend today, and inventing one for this stage would be premature scope. A simulated proposal is visibly marked 'Simulation -- not executed' (ProposalBadge), distinct from a solid 'Generated' badge for a generated proposal -- never colored red/green to imply good/bad. No Approve/Live/Dispatched/Executed language exists anywhere in the UI, because those workflows do not exist yet.",
+      "rationale": "Re-import is the only currently honest way to produce a changed SchedulingRequest -- every alternative (narrow editable fields, a client-side patch mechanism) would require the frontend to construct a request shape the backend has not already validated through the exact same path as a fresh import."
+    },
+    {
+      "id": "frontend-schedule-and-explanation-views",
+      "section": "Operator frontend",
+      "decision": "The schedule view is one operational table grouped by driver/vehicle pairing, ordered by scheduled pickup time within each group, showing trip/source ID, pickup/dropoff time, and appointment lateness (rendered only when an APPOINTMENT_LATENESS fact exists for that trip) plus an expandable disclosure of the raw ScheduledFactCode values -- no timeline/gantt view, no drag/drop dispatch board. The unscheduled view shows every UnscheduledTripReason's exact backend code, mapped through a small, static, frontend-owned code->label lookup table (lib/labels/unscheduledReasons.ts) that performs zero inference: it never combines codes, ranks severity, or suggests a fix, and no LLM is used anywhere in the frontend.",
+      "rationale": "The simplest view that is operationally useful ('what is this driver doing today') satisfies the stage's requirement without building dispatch-board complexity BUILD_PLAN does not yet call for; a fixed label lookup keeps the frontend from ever inventing an explanation the backend did not already produce as structured data."
+    },
+    {
+      "id": "frontend-comparison-semantics",
+      "section": "Operator frontend",
+      "decision": "ComparisonView renders ProposalComparisonResponseDTO verbatim: compatibility flags/reasons, metric baseline/candidate/delta values, assignment changes, and exception changes are always shown, never re-derived. Metric deltas are always rendered regardless of comparability. When preference.preference is not_comparable, an explicit 'Not directly comparable' banner is shown with the backend's typed reasons, and no 'better'/'worse' language appears anywhere (verified by a static content assertion in tests). When comparable, the backend's exact preference (candidate_preferred/baseline_preferred/objective_tie) and decided_by (SO1/SO2/null) are shown as-is -- no frontend tie-breaker is ever invented.",
+      "rationale": "Matches the already-approved simulation-comparison stage's own design intent (docs/PROJECT_DECISIONS.md's 'Proposal comparison' section) at the UI layer -- a comparison result is either the backend's fact or nothing; the frontend adds no opinion of its own."
+    },
+    {
+      "id": "frontend-accessibility",
+      "section": "Operator frontend",
+      "decision": "Required, not post-MVP polish: every interactive control (file inputs, buttons, Radix-backed tabs) is keyboard-operable; every file-drop slot exposes a real, labeled <input type=\"file\"> reachable by keyboard/screen reader, never drag-and-drop-only; schedule/unscheduled/comparison views use real <table>/<th scope=\"col\"> markup, never <div> grids; every status distinction (generated vs. simulated, comparable vs. not, error severity) pairs a text label with any color used, never color alone; visible focus rings are preserved globally. Desktop-first (dispatchers are workstation users), with tables scrolling horizontally in their own container on a tablet-width viewport rather than breaking page layout -- no mobile-specific workflow was built. 4 jest-axe checks (empty workspace, import-error table, schedule view, comparison view) pass with zero critical violations.",
+      "rationale": "Accessibility requirements stated as mandatory in the approved spec are enforced the same way any other approved requirement is -- with an automated, repeatable check (jest-axe), not left to manual review or deferred as future polish."
+    },
+    {
+      "id": "frontend-minimal-backend-change",
+      "section": "Operator frontend",
+      "decision": "The frontend stage added only the backend capability required to expose the already-approved CSV connector to a browser: POST /v1/imports/csv, its DTO/mapping (csv_import.py, the additive scheduling_request_dto() function), OpenAPI support, and the path-aware request-size change to PayloadSizeLimitMiddleware. It did not add a GET proposal endpoint, mutable schedules, authentication, an approval workflow, exports, or any vendor connector -- every one of those remains owned by its own future stage.",
+      "rationale": "Mirrors the same minimal-footprint discipline already established at the csv-import stage (docs/PROJECT_DECISIONS.md's csv-import-stage-closes-on-connector-boundary-only decision) -- a UI-enabling stage adds exactly the one bridge its own UI needs, not speculative capability for stages that have not been scoped yet."
     }
   ]
 }
@@ -1292,4 +1370,155 @@ explicitly unchecked requirement in `docs/BUILD_PLAN.md`'s MVP pilot gate.
   `benchmark`/`live_provider`/`live_db`).
 - Existing opt-in `benchmark` suite: unaffected, 8/8 passed.
 - `ruff format --check`/`ruff check`/`mypy`: all clean across 91 source files.
+- No bug was found in any other, previously-closed stage.
+
+## Operator frontend
+
+- The `frontend` stage closes on a working, tested operator workspace built entirely on the
+  already-approved `dispatch_api.api` contracts, plus exactly one minimal backend addition. It does
+  **not** claim proposal history/retrieval, in-app editing, authentication, or approval exist —
+  none were added, and none are claimed to be.
+
+### Stack
+
+- Next.js (App Router), TypeScript, pnpm — client-rendered, no SSR/server-component complexity
+  added merely because Next.js supports it. Pinned, installed versions: Next.js `16.3.3`,
+  React/React DOM `19.2.8`, TypeScript `5.9.3`, pnpm `11.24.0`, Tailwind CSS `4.3.3`, TanStack Query
+  `5.102.8`, `@radix-ui/react-tabs` `1.1.21`, `openapi-typescript` `7.13.0`, Vitest `4.1.11` with
+  React Testing Library and `jest-axe`, ESLint `9.39.5`.
+- **Next.js/App Router is the architectural choice — not a permanent commitment to major version
+  16.** The specific release is an implementation-time detail, pinned in `package.json`/
+  `pnpm-lock.yaml`.
+- **ESLint 9.39.5, not 10.x, is intentional**: `eslint-plugin-react` (pulled in transitively by
+  `eslint-config-next`) declares a hard peer cap of `eslint <9.8` and crashes under ESLint 10 in the
+  verified environment (`contextOrFilename.getFilename is not a function`). This is a current
+  upstream ecosystem gap, never framed as a Dispatch Systems product defect.
+
+### Operator workflow
+
+- One route, `/`. Progressive sections, not route-per-step navigation: import → review validity →
+  generate → inspect schedule/unscheduled explanations → re-import modified CSV → simulate →
+  compare. No `/schedules/[proposalId]` or other per-proposal route; no proposal history/retrieval
+  UI.
+
+### State semantics
+
+- Workspace operational state is in-memory React state only. No `SchedulingRequest`/proposal/
+  explanation payload is ever written to `localStorage`/`sessionStorage`. A browser refresh returns
+  to the empty starting workspace — nothing is silently recovered, and refresh recovery is never
+  implied. Server-persisted `proposals` rows are unaffected and remain durable; the frontend simply
+  has no retrieval/history UI to reach them yet.
+
+### CSV frontend/API integration
+
+- `POST /v1/imports/csv` (`operation_id="importCsvV1"`) — a thin adapter over `import_csv_bundle()`
+  reproducing no CSV validation logic itself. `multipart/form-data`, five required CSV parts plus
+  one optional compatibility part. Connector-decided malformed-data outcomes return a typed `200`
+  `CsvImportResponseDTO`; a malformed HTTP request returns `422`; an import aggregate size violation
+  returns `413`; a genuine internal defect returns `500`.
+
+### Request-limit architecture
+
+- Existing `/v1/schedules/*` routes retain their pre-existing, byte-for-byte unchanged 5MB body
+  cap. `/v1/imports/csv` has its own, separate ~32 MiB aggregate multipart cap (6 × the connector's
+  approved 5 MiB-per-file ceiling + a multipart-overhead margin). The connector's own per-file
+  validation remains fully authoritative for individual files. Limits are path-aware, never
+  globally removed.
+- **Measured scheduling-request sizes**: 30/6/6 trips-vehicles-drivers → 0.018MB; 150/20/20 →
+  0.087MB; 500/50/50 → 0.281MB (~18x under the 5MB limit); the connector's own theoretical maximum
+  (5,000 trips **and** 5,000 vehicles **and** 5,000 drivers simultaneously) → ~5.081MB, marginally
+  over the unwidened 5MB limit; a single file alone at its 5,000-row cap with small companion files
+  → 2.601MB (no mismatch). **Neither existing limit was widened to accommodate this.** The
+  connector's theoretical maximum must never be represented as a supported or pilot-validated
+  scheduling scale — see the new unchecked scale-contract-reconciliation item in
+  `docs/BUILD_PLAN.md`.
+
+### OpenAPI/type strategy
+
+- `apps/api/scripts/export_openapi.py` deterministically exports the live FastAPI OpenAPI schema to
+  a committed `apps/api/openapi.json` — no running server required. `pnpm gen:api-types` generates a
+  committed `src/lib/api/types.ts` via the `openapi-typescript` CLI. No DTO interface is
+  hand-duplicated anywhere in `apps/web`. One hand-written thin `fetch` client
+  (`lib/api/client.ts`) is the normal browser HTTP boundary — no runtime client/hooks codegen.
+
+### Frontend HTTP boundary
+
+- `lib/api/client.ts`'s `apiRequest()` is the only `fetch()` call site in `apps/web` (a static test
+  enforces this). Domain wrappers expose exactly `importCsvBundle`, `generateSchedule`,
+  `simulateSchedule`, `compareSchedules`, `checkHealth`. Typed `ApiError`
+  (`code`/`message`/`correlationId`/`details`) is preserved verbatim; browser calls hit same-origin
+  `/api/...`, proxied by `next.config.ts`'s `rewrites()` to a server-only `BACKEND_URL` — no CORS
+  middleware, no backend URL/Google Routes/database credentials ever reach the browser (a static
+  test confirms no Google/provider reference exists anywhere in `apps/web/src`).
+
+### Simulation semantics
+
+- Simulation candidates come only from re-importing a modified CSV bundle through the same
+  `ImportPanel`; no in-app field editing, trip CRUD, inline table editing, or drag/drop. A simulated
+  proposal is visibly marked "Simulation — not executed," distinct from a "Generated" badge — never
+  colored red/green. No "Approve"/"Live"/"Dispatched"/"Executed" language exists anywhere, since
+  those workflows do not exist.
+
+### Schedule and explanation semantics
+
+- Schedule view: one operational table grouped by driver/vehicle pairing, ordered by pickup time,
+  showing trip identity, pickup/dropoff time, and appointment lateness where the backend provides an
+  `APPOINTMENT_LATENESS` fact. Unscheduled view: every backend reason code mapped through a small,
+  static, frontend-owned label lookup that performs zero inference — no code-combining, no severity
+  ranking, no fix suggestions, no LLM anywhere in the frontend.
+
+### Comparison semantics
+
+- Renders backend compatibility, metrics, preference, assignment changes, and exception changes
+  verbatim. `NOT_COMPARABLE` is always clearly labelled, with factual deltas still shown; the
+  frontend never invents "better" for incompatible proposals and never adds a tie-breaker beyond the
+  backend's own SO1/SO2 result.
+
+### Accessibility/UX
+
+- Desktop-first; tablet remains usable via horizontally-scrolling table containers; no mobile-first
+  redesign. Real `<table>`/`<th scope="col">` markup; every file input is a real, labeled, keyboard-
+  reachable `<input type="file">`; Radix tabs provide correct keyboard/ARIA behavior; every status
+  distinction pairs text with color, never color alone; visible focus rings preserved globally. 4
+  `jest-axe` checks pass with zero critical violations.
+
+### Minimal backend change
+
+- The frontend stage added only what its own UI needed to expose the already-approved CSV
+  connector: `POST /v1/imports/csv`, its DTO/mapping, OpenAPI support, and the path-aware
+  request-size change. No `GET` proposal endpoint, mutable schedule, authentication, approval
+  workflow, export, or vendor connector was added — each remains owned by its own future stage.
+
+### Implementation findings (factual notes, not blockers)
+
+- `python-multipart` was required by FastAPI for multipart file uploads — a new backend dependency,
+  not previously needed since no prior endpoint accepted a file.
+- ESLint 10 is incompatible with the verified `eslint-config-next`/`eslint-plugin-react` dependency
+  chain (see "Stack" above) — a current upstream gap, not a product defect.
+- A connector-valid `SchedulingRequest` can, at the connector's own theoretical maximum only,
+  exceed the existing 5MB `/generate`/`/simulate` limit; every realistic tested operator scale does
+  not (see "Request-limit architecture" above). Neither existing API limit was silently widened.
+- No scheduling/core business-rule bug was discovered in any previously-closed stage.
+
+### Live integration verification
+
+- The Next.js dev-server rewrite proxy was verified live against a real running FastAPI backend:
+  real `/healthz` and a real multipart CSV import were both correctly forwarded, and the returned
+  `scheduling_request` matched the expected `SchedulingRequestDTO` representation exactly.
+- A real browser `/generate` call against the live Google Routes provider was **not** performed —
+  no authorized `DISPATCH_GOOGLE_ROUTES_API_KEY` was available, unchanged from the travel-provider
+  stage. This is **not** represented as full live end-to-end provider verification. The
+  `/generate`/`/simulate` round-trip is instead proven hermetically, with the existing fake
+  travel-time provider (`test_valid_scheduling_request_is_accepted_by_generate`).
+
+### Measured evidence
+
+- Frontend spec commits `0636608` (original proposal) and `8dcf752` (Q1-Q10 decisions approved);
+  backend-enabling implementation commit `ab91f4c`; frontend implementation commit `0f71aef`.
+- Frontend: 35/35 tests passed across 10 files (Vitest/React Testing Library/`jest-axe`); `tsc
+  --noEmit` clean; ESLint clean (0 errors/warnings); `next build` clean; generated OpenAPI types
+  compile; 4 `jest-axe` checks pass with zero violations.
+- Backend: full suite 410 passed, 14 deselected (up from 399); CSV/API frontend-enabling regression
+  coverage (18 new tests) passes; existing opt-in `benchmark` suite unaffected (8/8 passed); `ruff
+  format --check`/`ruff check`/`mypy`: all clean across 95 source files.
 - No bug was found in any other, previously-closed stage.

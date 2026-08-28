@@ -51,9 +51,19 @@ must be read when relevant. Never copy their contents here or create a competing
   `TripId`/`VehicleId`/`DriverId`, scoped to the imported bundle only, never claimed globally
   unique; every result carries typed `ImportProvenance`/`RowProvenance` (source filenames, row
   numbers, source entity IDs, content hashes, import identity/timestamp) -- **not** durably
-  persisted anywhere yet, since no upload/HTTP caller exists this stage. No approval, execution, or
+  persisted anywhere yet -- and the `frontend` stage is also now complete: `apps/web` (Next.js/App
+  Router, client-rendered) is a single-page (`/`) operator workspace over the existing, unmodified
+  `dispatch_api.api` -- import CSV, review validity, generate/simulate, inspect schedule/
+  unscheduled explanations, re-import modified data, simulate, compare -- no route-per-step
+  navigation, no proposal history/retrieval UI, fully ephemeral workspace state (no browser storage
+  of scheduling data). Adds `POST /v1/imports/csv` (thin adapter over `import_csv_bundle`,
+  connector-decided outcomes always `200`) and a path-aware `PayloadSizeLimitMiddleware` (existing
+  `/v1/schedules/*` unchanged at 5MB; `/v1/imports/csv` alone at ~32 MiB). A measured, narrow
+  mismatch is recorded, not resolved: the connector's own theoretical maximum can produce a
+  `SchedulingRequest` JSON marginally over the unwidened 5MB `/generate`/`/simulate` limit; every
+  realistic tested scale has no mismatch, and neither limit was widened. No approval, execution, or
   actor-identity persistence exists; those remain owned by later stages. Active stage is now
-  `frontend`; no work on it or any later stage is authorized without a new approved spec.
+  `manual-overrides`; no work on it or any later stage is authorized without a new approved spec.
 - Existing scheduling foundation: typed models, IV1-IV9 validation, travel abstraction,
   HC1-HC13, `evaluate_pairing_sequence`, the deterministic CP-SAT optimizer, and the explanations
   layer.

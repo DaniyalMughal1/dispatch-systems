@@ -182,8 +182,12 @@ and added permanent Alembic migration/scheduling-request-dedup regression covera
 stage is also complete: `dispatch_api.connectors.csv.import_csv_bundle` is the first inbound
 connector, a pure adapter mapping a fixed-schema CSV bundle into the existing `SchedulingRequest`
 via a two-pass structural-then-canonical design, returning typed `ImportProvenance`/`RowProvenance`
-that is not yet durably persisted). The active marker is now `frontend`, but that stage — or any
-agent-ready service, connector, or later stage — is not authorized without its own approved spec.
+that is not yet durably persisted; the frontend stage is also complete: `apps/web` is a single-page
+operator workspace over the existing `dispatch_api.api`, with one new thin adapter endpoint
+(`POST /v1/imports/csv`, its own path-aware request-size limit, existing scheduling routes
+unchanged at 5MB) and fully ephemeral workspace state -- no proposal history/retrieval UI). The
+active marker is now `manual-overrides`, but that stage — or any agent-ready service, connector, or
+later stage — is not authorized without its own approved spec.
 
 Planning reads `docs/PROJECT_DECISIONS.md` alongside the active `docs/BUILD_PLAN.md` stage and
 resolves those settled choices before asking a planning model. New choices are classified as
