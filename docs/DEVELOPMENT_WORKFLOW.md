@@ -172,9 +172,11 @@ invariants, never importing `optimizer.py` or OR-Tools;
 `TravelTimeProvider` against Google Routes API with additive batching, mocked-transport/
 optimizer-regression tested only, **not yet live-verified**; `dispatch_api.services.generate_schedule`/
 `simulate_schedule` are now the required product-facing orchestration boundary, with independent
-validation wired in unconditionally at that boundary). The active marker is now `simulation`, but
-that stage — or any agent-ready service, connector, API, or later stage — is not authorized without
-its own approved spec.
+validation wired in unconditionally at that boundary; `dispatch_api.services.compare_proposals` adds
+pure, deterministic, side-effect-free proposal comparison, withholding SO1/SO2 objective preference
+unless the two proposals are fully comparable). The active marker is now `api`, but that stage — or
+any agent-ready service, connector, or later stage — is not authorized without its own approved
+spec.
 
 Planning reads `docs/PROJECT_DECISIONS.md` alongside the active `docs/BUILD_PLAN.md` stage and
 resolves those settled choices before asking a planning model. New choices are classified as

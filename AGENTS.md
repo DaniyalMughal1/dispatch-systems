@@ -58,8 +58,15 @@ orchestration boundary -- input validation -> `optimizer.schedule()` ->
 boundary; no successful result exists after a validation failure) -> `explanations.explain_result()`
 -> a typed result. Future product-facing callers (HTTP/API, CLI, vendor connectors, agent/tool
 adapters) must use this layer, never call `optimizer.schedule()` directly.
-`docs/BUILD_PLAN.md`'s active build-plan stage is now `simulation`. Do not begin that stage or any
-later one without its own approved spec.
+`dispatch_api.services.compare_proposals(baseline, candidate) -> ProposalComparison` is now complete
+-- pure, deterministic, side-effect-free deterministic proposal comparison, independent of
+`simulate_schedule`/`generate_schedule`. It returns factual metric deltas and typed assignment/
+exception change facts even for proposals built from different underlying request content; SO1/SO2
+objective preference is withheld as `NOT_COMPARABLE` unless `input_fingerprint`, `objective_set`,
+`operating_day`, and fingerprint-schema semantics all match. No SO3, no LLM/natural-language
+summary, no combined `simulate_and_compare` service.
+`docs/BUILD_PLAN.md`'s active build-plan stage is now `api`. Do not begin that stage or any later
+one without its own approved spec.
 
 Relevant scheduling code is under `apps/api/src/dispatch_api/` (`models.py`, `validation.py`,
 `travel.py`, `constraints.py`, `optimizer.py`, and `explanations.py`) with tests under

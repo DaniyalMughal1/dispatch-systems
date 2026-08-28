@@ -36,8 +36,12 @@ input validation -> `optimizer.schedule()` -> `independent_validator.validate_sc
 (independent validation is now wired in unconditionally at this boundary -- no successful result
 can exist after a validation failure) -> `explanations.explain_result()` -> a typed result, moving
 no business logic out of the deterministic core. This is now the required product-facing
-orchestration boundary (see `docs/PROJECT_DECISIONS.md`'s "Application services" section).
-`docs/BUILD_PLAN.md`'s active stage is now `simulation`.
+orchestration boundary (see `docs/PROJECT_DECISIONS.md`'s "Application services" section). The
+simulation stage is also complete: `dispatch_api.services.compare_proposals(baseline, candidate) ->
+ProposalComparison` adds pure, deterministic, side-effect-free proposal comparison, independent of
+`generate_schedule`/`simulate_schedule`, withholding SO1/SO2 objective preference as
+`NOT_COMPARABLE` unless the two proposals are fully comparable (see `docs/PROJECT_DECISIONS.md`'s
+"Proposal comparison" section). `docs/BUILD_PLAN.md`'s active stage is now `api`.
 
 No HTTP scheduling API, database, production connector, operator frontend, approval store, audit
 store, agent tool interface, or MCP server exists yet. The approved architecture below defines

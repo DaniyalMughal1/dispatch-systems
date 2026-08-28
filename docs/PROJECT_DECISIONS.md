@@ -366,6 +366,60 @@ planning. These decisions are binding unless a human explicitly changes this fil
       "section": "Application services",
       "decision": "OBJECTIVE_SET_IDENTIFIER = \"dispatch-scheduling-so1-so2-v1\" truthfully identifies the current, only accepted objective set (SO1 maximum scheduled trips, SO2 minimum appointment lateness -- no SO3) and participates in proposal-fingerprint identity.",
       "rationale": "A stable, specific identifier (rather than a loose label like \"SO1+SO2\") is required because it is part of what the proposal fingerprint binds; changing the accepted objective semantics later requires a new identifier, never silently reusing this one."
+    },
+    {
+      "id": "comparison-pure-independent-boundary",
+      "section": "Proposal comparison",
+      "decision": "compare_proposals(baseline: GenerateScheduleResult | SimulationResult, candidate: GenerateScheduleResult | SimulationResult) -> ProposalComparison is pure, deterministic, and side-effect-free. It never re-runs optimizer.schedule(), never mutates either input, and never recomputes or regenerates a fingerprint. It is independent of simulate_schedule/generate_schedule -- no combined simulate_and_compare service was added; callers compose generate_schedule/simulate_schedule with compare_proposals themselves.",
+      "rationale": "A comparison operation must never become a second place scheduling decisions are made or proposals are silently altered; keeping it a pure function over already-produced results preserves the deterministic core's single-source-of-truth boundary."
+    },
+    {
+      "id": "comparison-validation-trust-boundary",
+      "section": "Proposal comparison",
+      "decision": "compare_proposals never re-runs independent_validator.validate_schedule. It defensively raises InvalidProposalForComparisonError only when either input's retained validation.valid is False -- structurally unreachable through normal typed usage, since GenerateScheduleResult/SimulationResult are only constructible after passing that gate at the application-service boundary.",
+      "rationale": "Re-running independent validation here would duplicate real validation logic for no benefit; the type boundary established by the application-services stage already proves the result passed it."
+    },
+    {
+      "id": "comparison-facts-vs-preference-separation",
+      "section": "Proposal comparison",
+      "decision": "Factual metric deltas and typed assignment/exception change facts are always computed and returned, even for proposals built from different underlying SchedulingRequest content. Only objective (SO1/SO2) preference is withheld when the two proposals are not comparable.",
+      "rationale": "Comparing genuinely different inputs (e.g. a what-if proposal against the current real one) is a legitimate, intended use case; blocking factual output entirely on any mismatch would defeat much of the capability's purpose."
+    },
+    {
+      "id": "comparison-comparability-gate",
+      "section": "Proposal comparison",
+      "decision": "ProposalCompatibility.comparable_for_objective_preference requires all four: same_input_fingerprint, same_objective_set, same_operating_day, and same_fingerprint_schema_version. Any mismatch yields ProposalPreference.NOT_COMPARABLE with typed ComparisonCompatibilityCode reasons -- a different-input comparison is never described as an SO1/SO2 win.",
+      "rationale": "A silent apples-to-oranges preference judgment would be actively misleading to a dispatcher or future agent caller; withholding preference (while still returning factual deltas) is the honest behavior."
+    },
+    {
+      "id": "comparison-so1-so2-lexicographic-order",
+      "section": "Proposal comparison",
+      "decision": "When comparable, SO1 (scheduled_count, higher preferred) is decided first; SO2 (total_appointment_lateness_seconds, lower preferred) is consulted only when SO1 is exactly tied; OBJECTIVE_TIE otherwise. No other metric (vehicle count, driver count, elapsed time, exception count) ever breaks the tie, and no SO3 is introduced.",
+      "rationale": "Must exactly match the only currently accepted objective set (see phase-3d-slice-2-objective and app-services-objective-set-identifier); an unapproved tie-breaker or a new SO3 would silently change accepted scheduling semantics from a comparison layer that is supposed to be strictly downstream of them."
+    },
+    {
+      "id": "comparison-metric-set",
+      "section": "Proposal comparison",
+      "decision": "Supported factual metrics: scheduled_count, unscheduled_count, total_trip_count, coverage_percent, total_appointment_lateness_seconds, max_appointment_lateness_seconds, late_trip_count, vehicles_used_count, drivers_used_count, total_assignment_elapsed_seconds. total_assignment_elapsed_seconds is sum(scheduled_dropoff_time - scheduled_pickup_time) across assignments and may include dwell/service time; it must never be described as travel time, driving time, loaded kilometres/time, or deadhead. No distance, deadhead, fleet-utilization, overtime, cost, or emissions metric was added -- none of that data is truthfully computable from data retained on GenerateScheduleResult/SimulationResult.",
+      "rationale": "Every metric must be honestly derivable from already-retained result data alone; a mislabeled or fabricated metric would mislead a future dispatcher, UI, or agent reader relying on it as fact."
+    },
+    {
+      "id": "comparison-change-models",
+      "section": "Proposal comparison",
+      "decision": "Assignment changes use typed, deterministic AssignmentChangeCode facts (UNCHANGED, VEHICLE_CHANGED, DRIVER_CHANGED, PICKUP_TIME_CHANGED, DROPOFF_TIME_CHANGED, SCHEDULED_TO_UNSCHEDULED, UNSCHEDULED_TO_SCHEDULED, STILL_UNSCHEDULED); multiple codes may co-occur on one trip, always returned in fixed declaration order. Exception changes (scoped only to trips unscheduled in both proposals) use ExceptionReasonChangeCode (UNCHANGED_REASON, REASON_ADDED, REASON_REMOVED, REASON_SET_CHANGED) derived from UnscheduledReasonCode sets, never from human-readable prose. Neither model infers or claims causality. Both change lists are sorted by trip_id for deterministic ordering.",
+      "rationale": "Matches dispatch_api.explanations' own established no-causality, typed-fact convention; deterministic ordering is required so identical inputs always produce an identical, testable ProposalComparison."
+    },
+    {
+      "id": "comparison-identity-fields-copied-not-recomputed",
+      "section": "Proposal comparison",
+      "decision": "ProposalComparison carries COMPARISON_SCHEMA_VERSION = \"v1\" plus baseline/candidate input_fingerprint, proposal_fingerprint, objective_set, and correlation_id -- every one copied verbatim from each input's own metadata, never recomputed or regenerated. compare_proposals mints no new correlation ID for the comparison call itself.",
+      "rationale": "Matches the application-services stage's fingerprint semantics (content-identity only, established once at proposal-generation time, never mutated after the fact); a pure comparison call has no independent request identity worth inventing."
+    },
+    {
+      "id": "comparison-no-llm-summary-yet",
+      "section": "Proposal comparison",
+      "decision": "compare_proposals returns only typed facts -- no natural-language or LLM-generated comparison summary is produced this stage. Turning these facts into a sentence a human or agent reads is explicitly deferred to a future presentation/UI/agent layer.",
+      "rationale": "Matches the project's no-LLM-scheduling-decision principle (agent-ready-no-llm-decisions) and dispatch_api.explanations' existing 'downstream only' precedent."
     }
   ]
 }
@@ -631,3 +685,86 @@ explicitly unchecked requirement in `docs/BUILD_PLAN.md`'s MVP pilot gate.
   local environment glitch occurred during verification (a `ModuleNotFoundError` on one `pytest -q`
   invocation, resolved immediately on retry) -- consistent with this repository's already-documented
   macOS/uv `.pth` hidden-flag environment quirk, not a product defect, and not elevated to one here.
+
+## Proposal comparison
+
+- `dispatch_api.services.compare_proposals(baseline, candidate) -> ProposalComparison` is pure,
+  deterministic, and side-effect-free -- it never calls `optimizer.schedule()`, never mutates either
+  input, and never recomputes or regenerates a fingerprint. It accepts either
+  `GenerateScheduleResult` or `SimulationResult` for either argument
+  (`ProposalLike = GenerateScheduleResult | SimulationResult`) and is independent of
+  `simulate_schedule`/`generate_schedule` -- no combined `simulate_and_compare` service was added;
+  callers compose the two themselves.
+- It never re-runs independent validation. It defensively raises
+  `InvalidProposalForComparisonError` only when either input's retained `validation.valid` is
+  `False` -- structurally unreachable through normal typed usage, since `GenerateScheduleResult`/
+  `SimulationResult` are only constructible after passing that gate at the application-service
+  boundary.
+- Factual metric deltas and typed assignment/exception change facts are always computed and
+  returned, even for proposals built from different underlying `SchedulingRequest` content. Only
+  objective (SO1/SO2) preference is withheld when the two proposals are not comparable.
+
+### Compatibility and objective preference
+
+- `ProposalCompatibility.comparable_for_objective_preference` requires all four:
+  `same_input_fingerprint`, `same_objective_set`, `same_operating_day`, and
+  `same_fingerprint_schema_version`. Any mismatch yields `ProposalPreference.NOT_COMPARABLE` with
+  typed `ComparisonCompatibilityCode` reasons -- a different-input comparison is never described as
+  an SO1/SO2 win.
+- When comparable, SO1 (`scheduled_count`, higher preferred) is decided first; SO2
+  (`total_appointment_lateness_seconds`, lower preferred) is consulted only when SO1 is exactly
+  tied; `OBJECTIVE_TIE` otherwise. No other metric (vehicle count, driver count, elapsed time,
+  exception count) ever breaks the tie, and no SO3 is introduced -- this must exactly match the only
+  currently accepted objective set (`phase-3d-slice-2-objective`,
+  `app-services-objective-set-identifier`).
+
+### Metric semantics
+
+- Supported factual metrics: `scheduled_count`, `unscheduled_count`, `total_trip_count`,
+  `coverage_percent`, `total_appointment_lateness_seconds`, `max_appointment_lateness_seconds`,
+  `late_trip_count`, `vehicles_used_count`, `drivers_used_count`,
+  `total_assignment_elapsed_seconds`.
+- `total_assignment_elapsed_seconds` is `sum(scheduled_dropoff_time - scheduled_pickup_time)` across
+  assignments and **may include dwell/service time**; it must never be described as travel time,
+  driving time, loaded kilometres/time, or deadhead.
+- No distance, deadhead, fleet-utilization, overtime, cost, or emissions metric was added -- none of
+  that data is truthfully computable from data retained on `GenerateScheduleResult`/
+  `SimulationResult`.
+
+### Change models
+
+- Assignment changes use typed, deterministic `AssignmentChangeCode` facts (`UNCHANGED`,
+  `VEHICLE_CHANGED`, `DRIVER_CHANGED`, `PICKUP_TIME_CHANGED`, `DROPOFF_TIME_CHANGED`,
+  `SCHEDULED_TO_UNSCHEDULED`, `UNSCHEDULED_TO_SCHEDULED`, `STILL_UNSCHEDULED`); multiple codes may
+  co-occur on one trip, always returned in fixed declaration order.
+- Exception changes (scoped only to trips unscheduled in both proposals) use
+  `ExceptionReasonChangeCode` (`UNCHANGED_REASON`, `REASON_ADDED`, `REASON_REMOVED`,
+  `REASON_SET_CHANGED`) derived from `UnscheduledReasonCode` sets, never from human-readable prose.
+- Neither model infers or claims causality -- a code states what differs, never why. Both change
+  lists are sorted by `trip_id` for deterministic ordering.
+
+### Versioning and identity
+
+- `COMPARISON_SCHEMA_VERSION = "v1"` is recorded on every `ProposalComparison`.
+- Baseline/candidate `input_fingerprint` and `proposal_fingerprint` are copied verbatim, never
+  recomputed. Baseline/candidate `objective_set` and `correlation_id` are also copied, not
+  recomputed or newly minted -- `compare_proposals` mints no new correlation ID for the comparison
+  call itself.
+- No combined `simulate_and_compare` service exists; callers compose `simulate_schedule()` +
+  `compare_proposals()` themselves.
+
+### No LLM/natural-language summary yet
+
+- `compare_proposals` returns only typed facts. Turning these facts into a sentence a human or agent
+  reads is explicitly deferred to a future presentation/UI/agent layer.
+
+### Measured evidence
+
+- 27 comparison tests passed.
+- Full backend suite: 313 passed, 9 deselected.
+- `ruff format --check`/`ruff check`/`mypy`: all clean.
+- No production comparison bug was discovered. One test-authoring mistake (an incorrect
+  `vehicles_used_count_delta` assertion in a scenario where both proposals used exactly one
+  distinct vehicle each) was caught and corrected during verification -- not a `compare_proposals`
+  defect. One recurrence of the already-documented macOS/uv `.pth` hidden-flag environment quirk was
+  resolved the documented way (`chflags nohidden`), not a product defect.

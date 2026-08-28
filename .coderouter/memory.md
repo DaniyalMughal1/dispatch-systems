@@ -20,8 +20,15 @@ must be read when relevant. Never copy their contents here or create a competing
   completed one) -- and `dispatch_api.services.generate_schedule`/`simulate_schedule` are now the
   required product-facing orchestration boundary (input validation -> optimizer ->
   `validate_schedule_or_raise` -> explanations -> typed result; independent validation is wired in
-  at this boundary, no successful result exists after a validation failure). Active stage is now
-  `simulation`; no work on it or any later stage is authorized without a new approved spec.
+  at this boundary, no successful result exists after a validation failure) --
+  `dispatch_api.services.compare_proposals(baseline, candidate) -> ProposalComparison` is also now
+  complete: pure, deterministic, side-effect-free proposal comparison, independent of
+  `generate_schedule`/`simulate_schedule`, returning factual metric deltas and typed assignment/
+  exception change facts even for non-equivalent proposals while withholding SO1/SO2 objective
+  preference (`NOT_COMPARABLE`) unless input fingerprint, objective set, operating day, and
+  fingerprint-schema semantics all match -- no SO3, no LLM/natural-language summary, no combined
+  `simulate_and_compare` service. Active stage is now `api`; no work on it or any later stage is
+  authorized without a new approved spec.
 - Existing scheduling foundation: typed models, IV1-IV9 validation, travel abstraction,
   HC1-HC13, `evaluate_pairing_sequence`, the deterministic CP-SAT optimizer, and the explanations
   layer.

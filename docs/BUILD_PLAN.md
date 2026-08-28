@@ -18,7 +18,7 @@ Keep stage IDs stable because the supervisor validates roadmaps against this blo
 ```json supervisor-build-plan
 {
   "version": 1,
-  "current_stage": "simulation",
+  "current_stage": "api",
   "stages": [
     {"id": "phase-0", "title": "Repository foundation", "status": "complete", "summary": "Repository, backend tooling, governing rules, product context, architecture record, and development workflow."},
     {"id": "phase-1", "title": "Supervisor workflow", "status": "complete", "summary": "Bounded orchestration, risk routing, human approval, validation, review, commit, state, and context/decision caches."},
@@ -33,7 +33,7 @@ Keep stage IDs stable because the supervisor validates roadmaps against this blo
     {"id": "independent-validator", "title": "Independent schedule validator", "status": "complete", "summary": "dispatch_api.independent_validator.validate_schedule/validate_schedule_or_raise independently verify HC1-HC13 compliance and result-integrity invariants against a produced SchedulingResult -- never imports optimizer.py or OR-Tools. Not wired into optimizer.schedule() or any operational workflow yet; that integration is deferred to the application-services stage."},
     {"id": "travel-provider", "title": "Production travel provider", "status": "complete", "summary": "dispatch_api.production_travel.GoogleRoutesTravelTimeProvider implements the existing, unmodified TravelTimeProvider Protocol against Google Routes API Compute Route Matrix with in-process caching, bounded timeout/retry, and additive batch-prefetch. Fully covered by mocked-transport tests (29) and optimizer regression tests (5); NOT yet live-verified against the real Google Routes API -- no DISPATCH_GOOGLE_ROUTES_API_KEY was configured, so the opt-in live smoke test was skipped, not passed. Not pilot-ready until that live verification runs."},
     {"id": "application-services", "title": "Typed application services", "status": "complete", "summary": "dispatch_api.services.generate_schedule/simulate_schedule orchestrate input validation -> optimizer.schedule() -> independent_validator.validate_schedule_or_raise() -> explanations.explain_result() -> typed result, with no successful result possible after a failed validation gate. ScheduleCommand shared by both; GenerateScheduleResult/SimulationResult stay distinct types. TravelTimeProvider is injected, never constructed here. Proposal/input SHA-256 fingerprints added (content-identity only, not a security mechanism). This is now the required product-facing orchestration boundary -- future callers must not reproduce this sequencing independently."},
-    {"id": "simulation", "title": "Simulation and comparison", "status": "planned", "summary": "Add proposal comparison operations using deterministic metrics and facts. Side-effect-free dry-run already exists (dispatch_api.services.simulate_schedule, from the application-services stage) -- this stage's remaining scope is comparison only, not re-building dry-run."},
+    {"id": "simulation", "title": "Simulation and comparison", "status": "complete", "summary": "dispatch_api.services.compare_proposals(baseline, candidate) -> ProposalComparison adds deterministic proposal comparison alongside the already-complete side-effect-free dry-run (simulate_schedule). Pure, side-effect-free, independent of simulate_schedule/generate_schedule; never re-runs optimization or validation; never mutates or recomputes fingerprints. Factual metric deltas and typed assignment/exception change facts are always returned; objective (SO1/SO2) preference is withheld as NOT_COMPARABLE unless input_fingerprint, objective_set, operating_day, and fingerprint-schema semantics all match. No SO3, no LLM/natural-language summary, no combined simulate_and_compare service."},
     {"id": "api", "title": "Scheduling API", "status": "planned", "summary": "Expose the approved services through versioned typed HTTP contracts; controllers contain no business logic."},
     {"id": "database", "title": "Persistence and audit records", "status": "planned", "summary": "Persist scheduling inputs, outputs, proposals, caller identity, versions, approvals, and execution outcomes."},
     {"id": "csv-import", "title": "CSV import connector", "status": "planned", "summary": "Map trips, drivers, and vehicles into canonical models with source IDs and explicit validation feedback."},
@@ -52,8 +52,9 @@ Keep stage IDs stable because the supervisor validates roadmaps against this blo
 ## Current status
 
 Phase 3D, the optimization-quality closeout, the explanations stage, the sample-datasets stage, the
-independent-validator stage, the travel-provider stage, and the application-services stage are all
-complete. `simulation` is the active build-plan stage. The repository contains typed models,
+independent-validator stage, the travel-provider stage, the application-services stage, and the
+simulation stage are all complete. `api` is the active build-plan stage. The repository contains
+typed models,
 IV1-IV9, HC1-HC13, `TravelTimeProvider`, `evaluate_pairing_sequence`,
 `dispatch_api.optimizer.schedule`, `dispatch_api.explanations.explain_result`, the `sample_data`
 representative-dataset package, `dispatch_api.independent_validator`,
@@ -217,8 +218,45 @@ representative-dataset package, `dispatch_api.independent_validator`,
   simulation repeatability, and integration against `tiny`/`normal`/`wheelchair_heavy`/`impossible`);
   the full backend suite is green (284 passed, 9 deselected); no pre-existing production bugs were
   discovered during this stage.
-- No API, persistence, production connector, UI, simulation service, audit store, approval store, or
-  agent/MCP surface exists.
+- Simulation closeout is accepted on this basis:
+  `dispatch_api.services.compare_proposals(baseline, candidate) -> ProposalComparison` adds
+  deterministic proposal comparison, the remaining scope of this stage after the already-complete
+  side-effect-free dry-run (`simulate_schedule`, from the application-services stage). It is pure,
+  deterministic, and side-effect-free -- never calls the optimizer, never re-runs independent
+  validation (it defensively rejects only a retained `validation.valid is False`, structurally
+  unreachable through normal typed usage), never mutates either input, and never recomputes or
+  regenerates a fingerprint. It accepts `GenerateScheduleResult | SimulationResult` for either
+  argument and is independent of `simulate_schedule`/`generate_schedule` -- no combined
+  `simulate_and_compare` convenience service was added; callers compose the two themselves. Factual
+  metric deltas (`scheduled_count`, `unscheduled_count`, `total_trip_count`, `coverage_percent`,
+  `total_appointment_lateness_seconds`, `max_appointment_lateness_seconds`, `late_trip_count`,
+  `vehicles_used_count`, `drivers_used_count`, `total_assignment_elapsed_seconds`) and typed,
+  deterministic assignment/exception change facts are always computed and returned, even for
+  proposals built from different underlying request content -- only objective (SO1/SO2) preference
+  is withheld. Preference is computed only when `ProposalCompatibility.
+  comparable_for_objective_preference` is true (same `input_fingerprint`, `objective_set`,
+  `operating_day`, and fingerprint-schema semantics, all four); any mismatch returns
+  `ProposalPreference.NOT_COMPARABLE` with typed `ComparisonCompatibilityCode` reasons -- a
+  different-input comparison is never described as an SO1/SO2 win. When comparable, SO1
+  (`scheduled_count`, higher preferred) decides first; SO2 (`total_appointment_lateness_seconds`,
+  lower preferred) is consulted only on an exact SO1 tie; no other metric ever breaks the tie, and
+  no SO3 is introduced. `total_assignment_elapsed_seconds` is honestly labelled as possibly
+  including dwell/service time and must never be described as travel time, driving time, loaded
+  kilometres/time, or deadhead -- no distance, deadhead, fleet-utilization, overtime, cost, or
+  emissions metric was added, since none is truthfully computable from retained result data.
+  `COMPARISON_SCHEMA_VERSION = "v1"` is recorded on every `ProposalComparison`, alongside
+  baseline/candidate `input_fingerprint`, `proposal_fingerprint`, `objective_set`, and
+  `correlation_id`, all copied verbatim -- `compare_proposals` mints no new correlation ID for the
+  comparison call itself. No natural-language or LLM-generated comparison summary was added; turning
+  these facts into a sentence a human or agent reads remains future presentation/agent-layer work.
+  27 new comparison tests pass; the full backend suite is green (313 passed, 9 deselected); `ruff
+  format --check`/`ruff check`/`mypy` are all clean. No production comparison bug was found; one
+  test-authoring mistake (an incorrect `vehicles_used_count_delta` assertion in a same-vehicle-count
+  scenario) was caught and corrected during verification, and one recurrence of the
+  already-documented macOS/uv `.pth` hidden-flag environment quirk was resolved the documented way
+  (`chflags nohidden`) -- neither is a product defect.
+- No API, persistence, production connector, UI, audit store, approval store, or agent/MCP surface
+  exists.
 
 ## Master checklist
 
@@ -271,8 +309,12 @@ without its own approved spec and the workflow approval gate.
   `GenerateScheduleResult`, `SimulationResult`, and the `ApplicationServiceError` hierarchy). No
   general public contract-version field exists (only the fingerprint format is explicitly
   versioned, `FINGERPRINT_SCHEMA_VERSION`) — see `docs/specs/application-services.md` decision D7.
-- [ ] Define typed commands/results for compare proposals and request approval — not built this
-  stage; deferred to the `simulation` and `approval-workflow` stages respectively.
+- [x] Define typed commands/results for compare proposals (`dispatch_api.services.comparison_types`
+  — `ProposalLike`, `ProposalComparison`, `ProposalCompatibility`, `ProposalMetrics`/
+  `ProposalMetricsDelta`, `ObjectivePreferenceResult`, `AssignmentChange`, `ExceptionChange`, and
+  their typed codes; see `docs/specs/simulation-comparison.md`).
+- [ ] Define typed commands/results for request approval — not built this stage; deferred to the
+  `approval-workflow` stage.
 - [x] Add small application services around those use cases (`dispatch_api.services`). Services
   orchestrate only — HC1-HC13, SO1/SO2, routing-vendor detail, and explanation generation all stay
   exactly where they already lived; no business logic moved into this layer.
@@ -283,8 +325,10 @@ without its own approved spec and the workflow approval gate.
   "assumptions"/"warnings" fields were not added as separate concepts this stage — the returned
   `explanation` carries the deterministic facts a caller needs, and no untruthful placeholder field
   was added merely to match this bullet's original wording literally.
-- [ ] Add proposal comparison using deterministic metrics and facts — not built this stage; deferred
-  to the `simulation` stage (its remaining scope after this stage's dry-run already landed).
+- [x] Add proposal comparison using deterministic metrics and facts
+  (`dispatch_api.services.compare_proposals`, `docs/specs/simulation-comparison.md`). Pure,
+  side-effect-free, independent of `simulate_schedule`/`generate_schedule`; objective preference is
+  withheld (`NOT_COMPARABLE`) unless the two proposals are fully comparable.
 - [x] Prove in tests that simulation makes no product or external-system writes
   (`test_simulation_has_no_side_effects_and_is_repeatable`; structurally true regardless, since no
   persistence/write code exists anywhere in `dispatch_api.services`).
