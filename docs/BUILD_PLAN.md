@@ -18,7 +18,7 @@ Keep stage IDs stable because the supervisor validates roadmaps against this blo
 ```json supervisor-build-plan
 {
   "version": 1,
-  "current_stage": "application-services",
+  "current_stage": "simulation",
   "stages": [
     {"id": "phase-0", "title": "Repository foundation", "status": "complete", "summary": "Repository, backend tooling, governing rules, product context, architecture record, and development workflow."},
     {"id": "phase-1", "title": "Supervisor workflow", "status": "complete", "summary": "Bounded orchestration, risk routing, human approval, validation, review, commit, state, and context/decision caches."},
@@ -32,8 +32,8 @@ Keep stage IDs stable because the supervisor validates roadmaps against this blo
     {"id": "sample-datasets", "title": "Representative sample datasets", "status": "complete", "summary": "Five clearly labelled representative synthetic datasets (tiny, normal, wheelchair-heavy, impossible, stress) with internally reviewed and measured expected results against the real optimizer. Not operator-reviewed -- no external transportation operator or dispatcher has evaluated these datasets; that comparison remains a future pilot-readiness requirement."},
     {"id": "independent-validator", "title": "Independent schedule validator", "status": "complete", "summary": "dispatch_api.independent_validator.validate_schedule/validate_schedule_or_raise independently verify HC1-HC13 compliance and result-integrity invariants against a produced SchedulingResult -- never imports optimizer.py or OR-Tools. Not wired into optimizer.schedule() or any operational workflow yet; that integration is deferred to the application-services stage."},
     {"id": "travel-provider", "title": "Production travel provider", "status": "complete", "summary": "dispatch_api.production_travel.GoogleRoutesTravelTimeProvider implements the existing, unmodified TravelTimeProvider Protocol against Google Routes API Compute Route Matrix with in-process caching, bounded timeout/retry, and additive batch-prefetch. Fully covered by mocked-transport tests (29) and optimizer regression tests (5); NOT yet live-verified against the real Google Routes API -- no DISPATCH_GOOGLE_ROUTES_API_KEY was configured, so the opt-in live smoke test was skipped, not passed. Not pilot-ready until that live verification runs."},
-    {"id": "application-services", "title": "Typed application services", "status": "planned", "summary": "Expose validated scheduling use cases through typed services shared by UI, API, and future tool adapters."},
-    {"id": "simulation", "title": "Simulation and comparison", "status": "planned", "summary": "Add side-effect-free dry-run and comparison operations with typed impact and validation results."},
+    {"id": "application-services", "title": "Typed application services", "status": "complete", "summary": "dispatch_api.services.generate_schedule/simulate_schedule orchestrate input validation -> optimizer.schedule() -> independent_validator.validate_schedule_or_raise() -> explanations.explain_result() -> typed result, with no successful result possible after a failed validation gate. ScheduleCommand shared by both; GenerateScheduleResult/SimulationResult stay distinct types. TravelTimeProvider is injected, never constructed here. Proposal/input SHA-256 fingerprints added (content-identity only, not a security mechanism). This is now the required product-facing orchestration boundary -- future callers must not reproduce this sequencing independently."},
+    {"id": "simulation", "title": "Simulation and comparison", "status": "planned", "summary": "Add proposal comparison operations using deterministic metrics and facts. Side-effect-free dry-run already exists (dispatch_api.services.simulate_schedule, from the application-services stage) -- this stage's remaining scope is comparison only, not re-building dry-run."},
     {"id": "api", "title": "Scheduling API", "status": "planned", "summary": "Expose the approved services through versioned typed HTTP contracts; controllers contain no business logic."},
     {"id": "database", "title": "Persistence and audit records", "status": "planned", "summary": "Persist scheduling inputs, outputs, proposals, caller identity, versions, approvals, and execution outcomes."},
     {"id": "csv-import", "title": "CSV import connector", "status": "planned", "summary": "Map trips, drivers, and vehicles into canonical models with source IDs and explicit validation feedback."},
@@ -52,11 +52,12 @@ Keep stage IDs stable because the supervisor validates roadmaps against this blo
 ## Current status
 
 Phase 3D, the optimization-quality closeout, the explanations stage, the sample-datasets stage, the
-independent-validator stage, and the travel-provider stage are all complete. `application-services`
-is the active build-plan stage. The repository contains typed models, IV1-IV9, HC1-HC13,
-`TravelTimeProvider`, `evaluate_pairing_sequence`, `dispatch_api.optimizer.schedule`,
-`dispatch_api.explanations.explain_result`, the `sample_data` representative-dataset package,
-`dispatch_api.independent_validator`, and `dispatch_api.production_travel`.
+independent-validator stage, the travel-provider stage, and the application-services stage are all
+complete. `simulation` is the active build-plan stage. The repository contains typed models,
+IV1-IV9, HC1-HC13, `TravelTimeProvider`, `evaluate_pairing_sequence`,
+`dispatch_api.optimizer.schedule`, `dispatch_api.explanations.explain_result`, the `sample_data`
+representative-dataset package, `dispatch_api.independent_validator`,
+`dispatch_api.production_travel`, and `dispatch_api.services`.
 
 - Slice 1 is complete: CP-SAT schedules trips onto fixed driver-vehicle pairings, maximizes trip
   count, is deterministic, and revalidates solved sequences.
@@ -176,8 +177,48 @@ is the active build-plan stage. The repository contains typed models, IV1-IV9, H
   validator/explanation bugs were found during this stage; one real bug was found and fixed in this
   stage's own new code (`TravelEstimateCache` initially used the real system clock instead of an
   injectable one, breaking testable TTL expiry -- fixed by threading `now_fn` through it).
-- No API, persistence, production connector, UI, application-service layer, simulation service,
-  audit store, approval store, or agent/MCP surface exists.
+- Application-services closeout is accepted on this basis:
+  `dispatch_api.services.generate_schedule`/`simulate_schedule` are now **the** supported
+  product-facing entry point for consequential scheduling workflows -- both orchestrate, in strict
+  order, IV1-IV9 input validation (`validate_scheduling_request`) -> `optimizer.schedule()` ->
+  `independent_validator.validate_schedule_or_raise()` -> `explanations.explain_result()` -> a typed
+  result, moving no business logic out of the deterministic core (HC1-HC13, SO1/SO2, routing-vendor
+  detail, and explanation generation all stay exactly where they already lived). **Independent
+  validation is now wired into the workflow at the application-service boundary**: the gate is
+  unconditional (`validate_schedule_or_raise` is always called, always before explanations, always
+  before a result can be constructed) -- no `GenerateScheduleResult`/`SimulationResult` can exist
+  for a schedule that failed independent validation. This satisfies the carried-forward requirement
+  from the independent-validator stage precisely at the boundary that now exists; it does not yet
+  mean an invalid schedule "cannot proceed to approval, persistence, export" in the literal sense,
+  since none of those exist yet -- that remains correctly scoped to future stages once they exist,
+  and this stage's own new unchecked item below tracks it. One shared `ScheduleCommand` serves both
+  capabilities (their input data is identical); `GenerateScheduleResult` and `SimulationResult`
+  remain distinct public types sharing a private base, so a simulation can never be mistaken for an
+  operationally generated proposal by construction -- both currently execute the identical pipeline,
+  since no persistence/execution layer exists yet for them to diverge on. `TravelTimeProvider` is
+  injected via an explicit function parameter; no concrete provider (including
+  `GoogleRoutesTravelTimeProvider`) is ever constructed inside `dispatch_api.services` -- provider
+  composition is deferred to a future bootstrap/API layer. Two SHA-256 content-identity fingerprints
+  were added (`compute_input_fingerprint`, `compute_proposal_fingerprint`), each carrying an
+  explicit `FINGERPRINT_SCHEMA_VERSION` ("v1") in their preimage, with the proposal fingerprint also
+  binding a stable `OBJECTIVE_SET_IDENTIFIER` ("dispatch-scheduling-so1-so2-v1"); both are
+  explicitly documented as content-identity digests only -- **not** a signature, tamper evidence,
+  authentication, or a claim of complete external "data version" (no routing snapshot, provider
+  cache, or vendor provenance binding exists yet; see the new unchecked item below and
+  `docs/PROJECT_DECISIONS.md`'s "Application services" section). No idempotency keys were added --
+  neither function writes anything, so both are already idempotent by construction; real
+  idempotency is deferred to the future persistence/API stage. No general public contract-version
+  field was added to the command/result types; only the fingerprint format itself is explicitly
+  versioned. Direct `optimizer.schedule()` calls remain allowed in optimizer unit tests, benchmarks,
+  and other internal deterministic-core testing -- never in a future product-facing caller, which
+  must use `dispatch_api.services` instead (see the new unchecked item below for when the first such
+  caller is built). 26 new tests pass (validation-gate ordering, forced-failure propagation with the
+  correct typed error and `correlation_id`, fingerprint stability/sensitivity/schema-participation,
+  simulation repeatability, and integration against `tiny`/`normal`/`wheelchair_heavy`/`impossible`);
+  the full backend suite is green (284 passed, 9 deselected); no pre-existing production bugs were
+  discovered during this stage.
+- No API, persistence, production connector, UI, simulation service, audit store, approval store, or
+  agent/MCP surface exists.
 
 ## Master checklist
 
@@ -225,19 +266,41 @@ without its own approved spec and the workflow approval gate.
 
 ### Shared product capabilities (agent-ready foundation, not an agent layer)
 
-- [ ] Define versioned typed commands, results, and errors for validate input, generate schedule,
-  validate result, explain exception, simulate change, compare proposals, and request approval.
-- [ ] Add small application services around those use cases only when the first API/UI caller is
-  implemented. Services orchestrate; the deterministic core still decides.
-- [ ] Add correlation/request IDs and caller context without coupling the core to HTTP or MCP.
-- [ ] Add side-effect-free simulation/dry-run returning proposed changes, affected records,
-  assumptions, warnings, and validation results.
-- [ ] Add proposal comparison using deterministic metrics and facts.
-- [ ] Prove in tests that simulation makes no product or external-system writes.
-- [ ] Wire independent validation into every consequential schedule-generation workflow so an
-  invalid schedule cannot proceed to approval, persistence, export, or operational use
-  (`dispatch_api.independent_validator.validate_schedule_or_raise`, not yet wired into any caller —
-  see the independent-validator closeout above).
+- [x] Define typed commands, results, and errors for validate input, generate schedule, validate
+  result, and explain exception, simulate change (`dispatch_api.services` — `ScheduleCommand`,
+  `GenerateScheduleResult`, `SimulationResult`, and the `ApplicationServiceError` hierarchy). No
+  general public contract-version field exists (only the fingerprint format is explicitly
+  versioned, `FINGERPRINT_SCHEMA_VERSION`) — see `docs/specs/application-services.md` decision D7.
+- [ ] Define typed commands/results for compare proposals and request approval — not built this
+  stage; deferred to the `simulation` and `approval-workflow` stages respectively.
+- [x] Add small application services around those use cases (`dispatch_api.services`). Services
+  orchestrate only — HC1-HC13, SO1/SO2, routing-vendor detail, and explanation generation all stay
+  exactly where they already lived; no business logic moved into this layer.
+- [x] Add correlation/request IDs and caller context without coupling the core to HTTP or MCP
+  (`CorrelationId`, UUID4 by default, caller-overridable, propagated onto every success and error).
+- [x] Add side-effect-free simulation/dry-run returning proposed changes (`schedule`) and
+  validation results (`validation`) (`dispatch_api.services.simulate_schedule`). Explicit
+  "assumptions"/"warnings" fields were not added as separate concepts this stage — the returned
+  `explanation` carries the deterministic facts a caller needs, and no untruthful placeholder field
+  was added merely to match this bullet's original wording literally.
+- [ ] Add proposal comparison using deterministic metrics and facts — not built this stage; deferred
+  to the `simulation` stage (its remaining scope after this stage's dry-run already landed).
+- [x] Prove in tests that simulation makes no product or external-system writes
+  (`test_simulation_has_no_side_effects_and_is_repeatable`; structurally true regardless, since no
+  persistence/write code exists anywhere in `dispatch_api.services`).
+- [x] Wire independent validation into every consequential schedule-generation workflow **at the
+  application-service boundary** so an invalid schedule cannot proceed past this layer
+  (`dispatch_api.services.generate_schedule`/`simulate_schedule` call
+  `independent_validator.validate_schedule_or_raise` unconditionally, before explanations, before
+  any result can be constructed). Approval/persistence/export do not exist yet, so "cannot proceed
+  to approval, persistence, export" is not yet a literal claim about those systems — it is a claim
+  about this boundary, which is now the only one that exists and is fully gated.
+- [ ] When the first real product-facing caller is implemented (HTTP/API, CLI, vendor connector, or
+  agent/tool adapter), require it to call `dispatch_api.services` rather than
+  `dispatch_api.optimizer.schedule()` directly, and add architecture/integration coverage at that
+  point that prevents an accidental bypass — not brittle source-grep enforcement added prematurely
+  now, before a real caller exists to test against (`docs/specs/application-services.md` section 12,
+  decision D10).
 
 ### API, persistence, and auditability
 
@@ -260,6 +323,13 @@ without its own approved spec and the workflow approval gate.
 - [ ] Implement typed manual overrides followed by deterministic revalidation and re-simulation.
 - [ ] Require explicit human approval for the exact proposal and data version.
 - [ ] Invalidate approval when a proposal or relevant source data changes.
+- [ ] Bind every persisted/approved operational proposal to its exact `proposal_fingerprint` and the
+  relevant persisted input/external-data/routing-snapshot versions so approval cannot be reused
+  after the proposal or underlying operational data changes. `proposal_fingerprint`
+  (`dispatch_api.services.fingerprint.compute_proposal_fingerprint`) exists now; complete
+  external-data/routing-version binding does not — no persisted routing snapshot, provider cache
+  state, or vendor response provenance is captured anywhere yet. Current fingerprints must not be
+  described as complete operational reproducibility or audit proof until this binding exists.
 - [ ] Export approved schedules and exception reports in an operator-usable format.
 - [ ] Define, but do not yet connect, a guarded outbound connector port that accepts only approved
   commands and returns typed execution/reconciliation results.

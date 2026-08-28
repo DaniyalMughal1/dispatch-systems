@@ -3,23 +3,25 @@
 `AGENTS.md` is the compact context index. The cited source documents remain authoritative and
 must be read when relevant. Never copy their contents here or create a competing policy layer.
 
-- Phase 3D, optimization-quality, explanations, sample-datasets, independent-validator, and
-  travel-provider are all complete and closed: SO1 and SO2 are the accepted objective set for the
-  current MVP (no SO3), benchmarked, both invariant-failure paths are runtime-tested,
-  `dispatch_api.explanations.explain_result` produces typed facts strictly downstream of
-  `schedule()` (no rendering/API/persistence/agent layer), five explicitly SYNTHETIC representative
-  datasets exist under `sample-data/`/`apps/api/sample_data/` with internally reviewed, measured
-  expected outcomes -- not operator-reviewed; no external operator/dispatcher has evaluated them yet
-  -- `dispatch_api.independent_validator` independently verifies HC1-HC13 compliance and
-  result-integrity invariants against a produced `SchedulingResult`, never importing `optimizer.py`
-  or OR-Tools, not yet wired into `schedule()` or any operational workflow -- and
-  `dispatch_api.production_travel.GoogleRoutesTravelTimeProvider` implements the existing,
-  unmodified `TravelTimeProvider` against Google Routes API with additive batching (measured 66
-  matrix requests for `normal`, 132 for `stress`), covered by mocked-transport and
-  optimizer-regression tests only -- **not yet live-verified** against the real API (no key was
+- Phase 3D, optimization-quality, explanations, sample-datasets, independent-validator,
+  travel-provider, and application-services are all complete and closed: SO1 and SO2 are the
+  accepted objective set for the current MVP (no SO3), benchmarked, both invariant-failure paths
+  are runtime-tested, `dispatch_api.explanations.explain_result` produces typed facts strictly
+  downstream of `schedule()` (no rendering/API/persistence/agent layer), five explicitly SYNTHETIC
+  representative datasets exist under `sample-data/`/`apps/api/sample_data/` with internally
+  reviewed, measured expected outcomes -- not operator-reviewed; no external operator/dispatcher has
+  evaluated them yet -- `dispatch_api.independent_validator` independently verifies HC1-HC13
+  compliance and result-integrity invariants against a produced `SchedulingResult`, never importing
+  `optimizer.py` or OR-Tools -- `dispatch_api.production_travel.GoogleRoutesTravelTimeProvider`
+  implements the existing, unmodified `TravelTimeProvider` against Google Routes API with additive
+  batching (measured 66 matrix requests for `normal`, 132 for `stress`), covered by mocked-transport
+  and optimizer-regression tests only -- **not yet live-verified** against the real API (no key was
   configured locally; that verification is a new, unchecked MVP-pilot-gate requirement, not a
-  completed one). Active stage is now `application-services`; no work on it or any later stage is
-  authorized without a new approved spec.
+  completed one) -- and `dispatch_api.services.generate_schedule`/`simulate_schedule` are now the
+  required product-facing orchestration boundary (input validation -> optimizer ->
+  `validate_schedule_or_raise` -> explanations -> typed result; independent validation is wired in
+  at this boundary, no successful result exists after a validation failure). Active stage is now
+  `simulation`; no work on it or any later stage is authorized without a new approved spec.
 - Existing scheduling foundation: typed models, IV1-IV9 validation, travel abstraction,
   HC1-HC13, `evaluate_pairing_sequence`, the deterministic CP-SAT optimizer, and the explanations
   layer.

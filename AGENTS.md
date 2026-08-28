@@ -34,11 +34,11 @@ adapters over shared typed application services; none may contain or bypass sche
 
 ## Current scope
 
-Phase 3D, optimization-quality, explanations, sample-datasets, independent-validator, and
-travel-provider are all complete and closed. SO1 (maximum scheduled trips) and SO2
-(appointment-lateness minimization after fixing the SO1 optimum) are the accepted objective set for
-the current MVP; no SO3 is approved. Representative deterministic benchmarks and both
-invariant-failure test paths are in place; `MAX_SOLVE_SECONDS` remains 30.0.
+Phase 3D, optimization-quality, explanations, sample-datasets, independent-validator,
+travel-provider, and application-services are all complete and closed. SO1 (maximum scheduled
+trips) and SO2 (appointment-lateness minimization after fixing the SO1 optimum) are the accepted
+objective set for the current MVP; no SO3 is approved. Representative deterministic benchmarks and
+both invariant-failure test paths are in place; `MAX_SOLVE_SECONDS` remains 30.0.
 `dispatch_api.explanations.explain_result` produces typed, deterministic
 `ScheduledFactCode`/`UnscheduledReasonCode` facts strictly downstream of `schedule()` -- no
 rendering, API, persistence, or agent layer exists yet. Five clearly labelled, explicitly SYNTHETIC
@@ -47,14 +47,19 @@ and measured expected results -- not operator-reviewed; no external transportati
 dispatcher has evaluated them, and that comparison remains a future pilot-readiness requirement.
 `dispatch_api.independent_validator.validate_schedule`/`validate_schedule_or_raise` independently
 verify HC1-HC13 compliance and result-integrity invariants against a produced `SchedulingResult` --
-never imports `optimizer.py` or OR-Tools, and not yet wired into `schedule()` or any operational
-workflow (deferred to the application-services stage).
+never imports `optimizer.py` or OR-Tools.
 `dispatch_api.production_travel.GoogleRoutesTravelTimeProvider` implements the existing,
 unmodified `TravelTimeProvider` against Google Routes API with additive batching -- fully covered
 by mocked-transport and optimizer-regression tests, but **not yet live-verified** against the real
 API (no key was configured; live verification is a new, unchecked MVP-pilot-gate requirement).
-`docs/BUILD_PLAN.md`'s active build-plan stage is now `application-services`. Do not begin that
-stage or any later one without its own approved spec.
+`dispatch_api.services.generate_schedule`/`simulate_schedule` are now the required product-facing
+orchestration boundary -- input validation -> `optimizer.schedule()` ->
+`independent_validator.validate_schedule_or_raise()` (independent validation is wired in at this
+boundary; no successful result exists after a validation failure) -> `explanations.explain_result()`
+-> a typed result. Future product-facing callers (HTTP/API, CLI, vendor connectors, agent/tool
+adapters) must use this layer, never call `optimizer.schedule()` directly.
+`docs/BUILD_PLAN.md`'s active build-plan stage is now `simulation`. Do not begin that stage or any
+later one without its own approved spec.
 
 Relevant scheduling code is under `apps/api/src/dispatch_api/` (`models.py`, `validation.py`,
 `travel.py`, `constraints.py`, `optimizer.py`, and `explanations.py`) with tests under

@@ -282,6 +282,90 @@ planning. These decisions are binding unless a human explicitly changes this fil
       "section": "Travel provider",
       "decision": "GoogleRoutesTravelTimeProvider is implemented and tested against mocked HTTP behavior only (29 production-travel tests, 5 optimizer batching-regression tests, full backend suite 258 passed/9 deselected, opt-in benchmark suite 8/8 passed). It has NOT been live-verified against the real Google Routes API -- no DISPATCH_GOOGLE_ROUTES_API_KEY was configured during this stage, so the opt-in live_provider-marked smoke test skipped rather than passed. It must not be described as live-verified, production-proven, or pilot-ready.",
       "rationale": "The absence of a locally configured API key is not evidence of successful live validation; claiming otherwise would misrepresent what was actually tested. Live verification is recorded as a new, explicitly unchecked MVP-pilot-gate requirement."
+    },
+    {
+      "id": "app-services-is-the-orchestration-boundary",
+      "section": "Application services",
+      "decision": "dispatch_api.services is the product-facing orchestration boundary for consequential scheduling workflows. Future HTTP/API, CLI, vendor-connector, and agent/tool-adapter callers must use it rather than reproducing input-validation -> optimizer -> independent-validator -> explanations sequencing independently.",
+      "rationale": "One orchestration path prevents human and future agent/tool paths from drifting or duplicating sequencing logic, matching the project's existing agent-ready-shared-services decision."
+    },
+    {
+      "id": "app-services-shared-command-distinct-results",
+      "section": "Application services",
+      "decision": "ScheduleCommand is shared by generate_schedule and simulate_schedule (their input data is identical). GenerateScheduleResult and SimulationResult remain distinct public types sharing only a private base -- never merged into one type with a boolean flag.",
+      "rationale": "A future approval/execution workflow must never be able to accidentally treat a simulation result as an operationally generated proposal; the type distinction enforces that by construction, not convention."
+    },
+    {
+      "id": "app-services-generate-and-simulate-mechanically-equivalent",
+      "section": "Application services",
+      "decision": "generate_schedule and simulate_schedule currently execute the identical pipeline, because no persistence/execution layer exists yet for them to diverge on. No fake write layers, fake transaction objects, or no-op dry_run flags were added to manufacture a difference that doesn't exist yet.",
+      "rationale": "The type-level distinction (see app-services-shared-command-distinct-results) is what lets future execution/approval flows evolve safely; inventing runtime behavior differences now would be complexity with nothing real to justify it."
+    },
+    {
+      "id": "app-services-validation-gate-order",
+      "section": "Application services",
+      "decision": "Both generate_schedule and simulate_schedule follow one fixed order: resolve correlation ID, IV1-IV9 input validation (before the optimizer runs), optimizer.schedule(), independent_validator.validate_schedule_or_raise() (unconditional -- no successful result can exist after a validation failure), explanations.explain_result() (only reached after validation succeeds), then metadata/fingerprint assembly.",
+      "rationale": "Explanations must never run on a schedule that failed independent validation; making this a structural property of the pipeline (not a caller convention) satisfies the carried-forward independent-validation-gate requirement at the application-service boundary."
+    },
+    {
+      "id": "app-services-explanations-downstream-only",
+      "section": "Application services",
+      "decision": "dispatch_api.services never generates, modifies, or supplements an explanation fact itself -- it only calls the existing, unmodified explain_result() and passes its output through unchanged.",
+      "rationale": "Matches explanations.py's own established rule that it is strictly downstream of schedule() and never a source of scheduling truth."
+    },
+    {
+      "id": "app-services-provider-injected-not-constructed",
+      "section": "Application services",
+      "decision": "TravelTimeProvider is passed into generate_schedule/simulate_schedule as an explicit function argument. No concrete provider, including GoogleRoutesTravelTimeProvider, is ever constructed inside dispatch_api.services.",
+      "rationale": "Provider/config composition belongs to a future bootstrap/API/dependency-injection boundary, not business/service logic; keeps this layer vendor-agnostic exactly like optimizer.py/constraints.py already are."
+    },
+    {
+      "id": "app-services-direct-optimizer-call-policy",
+      "section": "Application services",
+      "decision": "Direct optimizer.schedule() calls remain allowed in optimizer unit tests, benchmarks, and other explicitly internal deterministic-core testing. Future product-facing callers (HTTP/API routes, CLI product workflows, UI backend operations, vendor-connector-triggered workflows, agent/MCP/tool adapters) must call dispatch_api.services instead. No source-grep/static enforcement test was added this stage, since no real product-facing caller exists yet to test against.",
+      "rationale": "A bypass-prevention test with no real target would test a hypothetical, not actual code; enforcement is added when the first real caller is built, per docs/specs/application-services.md decision D10."
+    },
+    {
+      "id": "app-services-no-idempotency-yet",
+      "section": "Application services",
+      "decision": "No idempotency keys were added this stage. Neither generate_schedule nor simulate_schedule writes anything, so both are already idempotent by construction (identical input produces identical output).",
+      "rationale": "Idempotency keys guard against duplicate application of a write on retry; deferred to the future persistence/API stage where an actual write operation will need one."
+    },
+    {
+      "id": "app-services-no-general-contract-version",
+      "section": "Application services",
+      "decision": "No general contract_version field was added to ScheduleCommand/GenerateScheduleResult/SimulationResult. Only the fingerprint canonicalization format itself carries an explicit internal version (FINGERPRINT_SCHEMA_VERSION), independent of any public contract-version concern.",
+      "rationale": "Nothing consumes a general contract-version field yet; the service types can evolve under normal versioned API work later. Fingerprints needed their own explicit version now because they may be persisted or used for approval binding, a narrower and more concrete need."
+    },
+    {
+      "id": "app-services-correlation-id-rules",
+      "section": "Application services",
+      "decision": "CorrelationId defaults to a random UUID4, generated at the very start of the service call. A caller-supplied value is accepted if non-blank; a blank/whitespace-only value is rejected before any other pipeline step. Every application-level error and every successful result carries it. It never affects deterministic scheduling and never affects input/proposal fingerprints -- neither fingerprint function accepts it as an input.",
+      "rationale": "Correlation IDs identify one invocation, not one input's content; conflating the two would make it impossible to tell a repeated identical request from a single call, and would make caching/dedup keys unstable across otherwise-identical calls."
+    },
+    {
+      "id": "app-services-input-fingerprint-semantics",
+      "section": "Application services",
+      "decision": "compute_input_fingerprint is a SHA-256 digest over an explicit canonical serialization of SchedulingRequest content only -- stable across processes and dict/set iteration order, independent of correlation_id and generated_at. It is NOT a complete external \"data version\": it does not bind a persisted routing snapshot, provider cache contents, vendor response provenance, or external database versioning, because none of that infrastructure exists yet.",
+      "rationale": "Python's hash()/repr()/pickle are not stable across processes; an explicit canonical serialization is required for a fingerprint meant to be compared across separate runs. The limitation is stated honestly rather than letting the fingerprint imply more completeness than it has."
+    },
+    {
+      "id": "app-services-proposal-fingerprint-semantics",
+      "section": "Application services",
+      "decision": "compute_proposal_fingerprint binds, at minimum: the fingerprint schema version, input_fingerprint, the accepted objective-set identifier, and canonical SchedulingResult content. It excludes correlation_id, generated_at, and any transient logging metadata. It is a content-identity mechanism only -- not a digital signature, tamper evidence, authentication, or authorization, and is not cryptographically signed this stage.",
+      "rationale": "The same request producing the same schedule under the same objective semantics must always yield the same proposal fingerprint, and any changed assignment/timing/exception must change it -- exactly what a future approval-binding mechanism needs, without overclaiming security properties it doesn't have."
+    },
+    {
+      "id": "app-services-fingerprint-schema-version",
+      "section": "Application services",
+      "decision": "FINGERPRINT_SCHEMA_VERSION = \"v1\" is included in both fingerprints' preimages.",
+      "rationale": "If canonicalization ever changes, an old and a new fingerprint must never silently claim the same semantics -- an explicit version guarantees that regardless of any other contract-versioning decision."
+    },
+    {
+      "id": "app-services-objective-set-identifier",
+      "section": "Application services",
+      "decision": "OBJECTIVE_SET_IDENTIFIER = \"dispatch-scheduling-so1-so2-v1\" truthfully identifies the current, only accepted objective set (SO1 maximum scheduled trips, SO2 minimum appointment lateness -- no SO3) and participates in proposal-fingerprint identity.",
+      "rationale": "A stable, specific identifier (rather than a loose label like \"SO1+SO2\") is required because it is part of what the proposal fingerprint binds; changing the accepted objective semantics later requires a new identifier, never silently reusing this one."
     }
   ]
 }
@@ -467,3 +551,83 @@ explicitly unchecked requirement in `docs/BUILD_PLAN.md`'s MVP pilot gate.
 - Opt-in `benchmark` suite: 8/8 passed.
 - Opt-in `live_provider` test: 1 skipped (no API key configured -- not a pass).
 - `ruff format --check`/`ruff check`/`mypy`: all clean.
+
+## Application services
+
+- `dispatch_api.services` is the product-facing orchestration boundary for consequential
+  scheduling workflows. Future HTTP/API, CLI, vendor-connector, and agent/tool-adapter callers must
+  use it rather than reproducing input-validation -> optimizer -> independent-validator ->
+  explanations sequencing independently.
+- One shared `ScheduleCommand` serves both `generate_schedule` and `simulate_schedule` (identical
+  input data); `GenerateScheduleResult` and `SimulationResult` remain distinct public types sharing
+  only a private base -- never merged into one type with a boolean flag, so a future
+  approval/execution workflow can never mistake a simulation for a real proposal by construction.
+- `generate_schedule` and `simulate_schedule` currently execute the identical pipeline, since no
+  persistence/execution layer exists yet for them to diverge on. No fake write layers, fake
+  transaction objects, or no-op `dry_run` flags were added to manufacture a difference that doesn't
+  exist yet.
+- Fixed pipeline order: resolve correlation ID -> IV1-IV9 input validation (before the optimizer
+  runs) -> `optimizer.schedule()` -> `independent_validator.validate_schedule_or_raise()`
+  (unconditional; no successful result can exist after a validation failure) ->
+  `explanations.explain_result()` (only reached after validation succeeds) -> metadata/fingerprint
+  assembly.
+- Explanations are strictly downstream: `dispatch_api.services` never generates, modifies, or
+  supplements an explanation fact itself -- only calls the existing, unmodified `explain_result()`.
+- `TravelTimeProvider` is injected via an explicit function argument; no concrete provider,
+  including `GoogleRoutesTravelTimeProvider`, is ever constructed inside `dispatch_api.services`.
+  Provider/config composition belongs to a future bootstrap/API/dependency-injection boundary.
+- Direct `optimizer.schedule()` calls remain allowed in optimizer unit tests, benchmarks, and other
+  internal deterministic-core testing -- never in a future product-facing caller, which must use
+  `dispatch_api.services` instead. No source-grep/static enforcement test was added this stage,
+  since no real product-facing caller exists yet to test against; that enforcement is added when
+  the first one is built.
+- No idempotency keys this stage -- neither function writes anything, so both are already
+  idempotent by construction. Deferred to the future persistence/API stage.
+- No general `contract_version` field on any command/result type. Only the fingerprint
+  canonicalization format itself carries an explicit internal version
+  (`FINGERPRINT_SCHEMA_VERSION`), independent of that decision.
+
+### Correlation ID
+
+- UUID4 by default, generated at the very start of the service call; caller-overridable; a
+  blank/whitespace-only supplied value is rejected before any other pipeline step. Every
+  application-level error and every successful result carries it. Never affects deterministic
+  scheduling and never affects input/proposal fingerprints -- neither fingerprint function accepts
+  it as an input.
+
+### Input fingerprint
+
+- `compute_input_fingerprint`: SHA-256 over an explicit canonical serialization of
+  `SchedulingRequest` content only -- stable across processes and dict/set iteration order,
+  independent of `correlation_id`/`generated_at`. **Not** a complete external "data version": no
+  persisted routing snapshot, provider cache contents, vendor response provenance, or external
+  database versioning is bound, because none of that infrastructure exists yet.
+
+### Proposal fingerprint
+
+- `compute_proposal_fingerprint`: binds the fingerprint schema version, `input_fingerprint`, the
+  accepted objective-set identifier, and canonical `SchedulingResult` content. Excludes
+  `correlation_id`, `generated_at`, and transient logging metadata. Content-identity only -- not a
+  digital signature, tamper evidence, authentication, or authorization; not cryptographically
+  signed this stage.
+
+### Fingerprint schema and objective identifier
+
+- `FINGERPRINT_SCHEMA_VERSION = "v1"`, included in both fingerprints' preimages so a future
+  canonicalization change can never silently claim old semantics.
+- `OBJECTIVE_SET_IDENTIFIER = "dispatch-scheduling-so1-so2-v1"` -- a stable, specific identifier
+  (not the looser "SO1+SO2" originally proposed) since it participates in proposal-fingerprint
+  identity; changing the accepted objective semantics later requires a new identifier.
+
+### Measured evidence
+
+- 26 application-service tests passed.
+- Full backend suite: 284 passed, 9 deselected.
+- `tiny`/`normal`/`wheelchair_heavy`/`impossible` all pass through `generate_schedule`.
+- Validator-ordering/gate tests, explanation-ordering tests, and fingerprint/schema/objective
+  identity tests all pass.
+- `ruff format --check`/`ruff check`/`mypy`: all clean.
+- No pre-existing production bugs were discovered during this stage. One transient, non-reproducible
+  local environment glitch occurred during verification (a `ModuleNotFoundError` on one `pytest -q`
+  invocation, resolved immediately on retry) -- consistent with this repository's already-documented
+  macOS/uv `.pth` hidden-flag environment quirk, not a product defect, and not elevated to one here.

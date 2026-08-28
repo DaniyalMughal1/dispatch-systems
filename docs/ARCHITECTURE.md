@@ -23,16 +23,21 @@ section). The independent-validator stage is also complete:
 verify HC1-HC13 compliance and typed result invariants against a produced `SchedulingResult` --
 never importing `optimizer.py` or OR-Tools, and never calling `evaluate_pairing_sequence` (the
 validator reconstructs routes and orchestration on its own; see
-`docs/PROJECT_DECISIONS.md`'s "Independent validator" section). Not yet wired into `schedule()` or
-any operational workflow. The travel-provider stage is also complete:
-`dispatch_api.production_travel.GoogleRoutesTravelTimeProvider` implements the existing,
+`docs/PROJECT_DECISIONS.md`'s "Independent validator" section). The travel-provider stage is also
+complete: `dispatch_api.production_travel.GoogleRoutesTravelTimeProvider` implements the existing,
 unmodified `TravelTimeProvider` against Google Routes API's `Compute Route Matrix` endpoint, with
 an additive `BatchTravelTimeProvider`/`prefetch()` capability and a narrow, isinstance-gated touch
 to `optimizer.py`'s `_precompute_travel_arcs` (see `docs/PROJECT_DECISIONS.md`'s "Travel provider"
 section for the measured batching counts and full design). Covered by mocked-transport and
 optimizer-regression tests only -- **not yet live-verified** against the real Google Routes API; no
-`DISPATCH_GOOGLE_ROUTES_API_KEY` was configured during this stage. `docs/BUILD_PLAN.md`'s active
-stage is now `application-services`.
+`DISPATCH_GOOGLE_ROUTES_API_KEY` was configured during this stage. The application-services stage
+is also complete: `dispatch_api.services.generate_schedule`/`simulate_schedule` orchestrate IV1-IV9
+input validation -> `optimizer.schedule()` -> `independent_validator.validate_schedule_or_raise()`
+(independent validation is now wired in unconditionally at this boundary -- no successful result
+can exist after a validation failure) -> `explanations.explain_result()` -> a typed result, moving
+no business logic out of the deterministic core. This is now the required product-facing
+orchestration boundary (see `docs/PROJECT_DECISIONS.md`'s "Application services" section).
+`docs/BUILD_PLAN.md`'s active stage is now `simulation`.
 
 No HTTP scheduling API, database, production connector, operator frontend, approval store, audit
 store, agent tool interface, or MCP server exists yet. The approved architecture below defines
