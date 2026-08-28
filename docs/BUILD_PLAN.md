@@ -18,7 +18,7 @@ Keep stage IDs stable because the supervisor validates roadmaps against this blo
 ```json supervisor-build-plan
 {
   "version": 1,
-  "current_stage": "sample-datasets",
+  "current_stage": "independent-validator",
   "stages": [
     {"id": "phase-0", "title": "Repository foundation", "status": "complete", "summary": "Repository, backend tooling, governing rules, product context, architecture record, and development workflow."},
     {"id": "phase-1", "title": "Supervisor workflow", "status": "complete", "summary": "Bounded orchestration, risk routing, human approval, validation, review, commit, state, and context/decision caches."},
@@ -29,7 +29,7 @@ Keep stage IDs stable because the supervisor validates roadmaps against this blo
     {"id": "phase-3d", "title": "Deterministic scheduler", "status": "complete", "summary": "Deterministic CP-SAT scheduler with SO1 (maximum scheduled trips) and SO2 (appointment-lateness minimization) accepted as the objective set for the current MVP. No SO3. HC1-HC13, fixed pairings, and post-solve verification unchanged."},
     {"id": "optimization-quality", "title": "Optimization quality and Phase 3 closeout", "status": "complete", "summary": "Representative deterministic synthetic benchmarks (5/2, 20/4, 60/10 trips/pairings) all reach OPTIMAL within documented ceilings; both OptimizerInternalError invariant-failure paths have runtime test coverage. MAX_SOLVE_SECONDS remains 30.0. No SO3 approved."},
     {"id": "explanations", "title": "Deterministic explanations", "status": "complete", "summary": "Typed ScheduledFactCode/UnscheduledReasonCode facts for every assignment and unscheduled trip via dispatch_api.explanations.explain_result(), strictly downstream of schedule(). No rendering, API, persistence, or agent layer added."},
-    {"id": "sample-datasets", "title": "Representative sample datasets", "status": "planned", "summary": "Create clearly labelled operator-representative datasets and expected outcomes."},
+    {"id": "sample-datasets", "title": "Representative sample datasets", "status": "complete", "summary": "Five clearly labelled representative synthetic datasets (tiny, normal, wheelchair-heavy, impossible, stress) with internally reviewed and measured expected results against the real optimizer. Not operator-reviewed -- no external transportation operator or dispatcher has evaluated these datasets; that comparison remains a future pilot-readiness requirement."},
     {"id": "independent-validator", "title": "Independent schedule validator", "status": "planned", "summary": "Validate solver output independently against every hard constraint and typed invariant."},
     {"id": "travel-provider", "title": "Production travel provider", "status": "planned", "summary": "Implement the approved real travel-time provider behind the existing abstraction."},
     {"id": "application-services", "title": "Typed application services", "status": "planned", "summary": "Expose validated scheduling use cases through typed services shared by UI, API, and future tool adapters."},
@@ -51,10 +51,11 @@ Keep stage IDs stable because the supervisor validates roadmaps against this blo
 
 ## Current status
 
-Phase 3D, the optimization-quality closeout, and the explanations stage are all complete.
-`sample-datasets` is the active build-plan stage. The repository contains typed models, IV1-IV9,
-HC1-HC13, `TravelTimeProvider`, `evaluate_pairing_sequence`, `dispatch_api.optimizer.schedule`, and
-`dispatch_api.explanations.explain_result`.
+Phase 3D, the optimization-quality closeout, the explanations stage, and the sample-datasets stage
+are all complete. `independent-validator` is the active build-plan stage. The repository contains
+typed models, IV1-IV9, HC1-HC13, `TravelTimeProvider`, `evaluate_pairing_sequence`,
+`dispatch_api.optimizer.schedule`, `dispatch_api.explanations.explain_result`, and the `sample_data`
+representative-dataset package.
 
 - Slice 1 is complete: CP-SAT schedules trips onto fixed driver-vehicle pairings, maximizes trip
   count, is deterministic, and revalidates solved sequences.
@@ -84,6 +85,29 @@ HC1-HC13, `TravelTimeProvider`, `evaluate_pairing_sequence`, `dispatch_api.optim
   `DriverVehiclePairing.end_location=None` made a pairing completely unschedulable -- was fixed
   separately (`optimizer.py`'s circuit-closure arc), and the explanations test suite now includes
   coverage for that case.
+- Sample-datasets closeout is accepted on this basis: five clearly labelled, explicitly SYNTHETIC
+  representative datasets exist under `sample-data/` (repository-level identity boundary) and
+  `apps/api/sample_data/` (typed Python builders returning a `SampleDataset` bundle of request +
+  deterministic travel-time provider + `DatasetExpectation`) -- `tiny` (5 trips/2 pairings, all
+  scheduled by construction), `normal` (30 trips/6 pairings, measured outcome: all 30 scheduled,
+  zero exceptions), `wheelchair_heavy` (20 trips/4 pairings, measured outcome: 16 scheduled/4
+  unscheduled, matching the provable pigeonhole minimum), `impossible` (7 trips/4 pairings,
+  measured outcome: 1 scheduled/6 unscheduled, all nine `UnscheduledReasonCode` values confirmed
+  present), and `stress` (opt-in via the existing `benchmark` marker; committed default reduced
+  from the originally-attempted 100 trips/20 pairings to 60 trips/12 pairings after 100/20 failed
+  to reach `OPTIMAL` within the existing 30-second per-phase `MAX_SOLVE_SECONDS` guard --
+  `MAX_SOLVE_SECONDS` was not raised and no 150/30 expansion was attempted). `sample_data` code
+  does not import from `apps/api/tests/`, enforced by a static test. **These expected outcomes are
+  internally reviewed and measured against the real optimizer -- they are explicitly not
+  operator-reviewed.** No external transportation operator or dispatcher has evaluated these
+  datasets; the project owner's approval is not equivalent to operator validation. Comparing
+  representative dataset assumptions against anonymized real operator data, actual operator
+  workflows, or direct dispatcher/operator review remains a separate, unchecked requirement in the
+  MVP pilot gate below. Two implementation-time discoveries are recorded as factual notes, not
+  blockers, in `docs/PROJECT_DECISIONS.md`: `wheelchair_heavy`'s adversarial structure shows steep,
+  near-exponential solve-time growth past ~16 total trips, and HC12's drift tolerance can interact
+  with unrealistically short synthetic travel distances to mask contention (found and fixed inside
+  the dataset, not in HC1-HC13). No changes were made to HC1-HC13, SO1, SO2, or solver settings.
 - No API, persistence, production connector, UI, application-service layer, simulation service,
   audit store, approval store, or agent/MCP surface exists.
 
@@ -119,7 +143,8 @@ without its own approved spec and the workflow approval gate.
 - [x] Keep natural-language rendering downstream from facts; no LLM-generated reason becomes a
   source of scheduling truth. No rendering layer exists yet -- deliberately deferred to a future
   stage (see the explanations spec's section 6), not built or stubbed now.
-- [ ] Add clearly labelled representative datasets with operator-reviewed expected results.
+- [x] Add clearly labelled representative synthetic datasets with internally reviewed and measured
+  expected results.
 - [ ] Build an independent validator that does not trust solver variables or objective code.
 - [ ] Fail the workflow clearly if independent validation finds any hard-constraint violation.
 - [ ] Add the approved production travel provider behind `TravelTimeProvider`, including timeout,
@@ -164,6 +189,10 @@ without its own approved spec and the workflow approval gate.
 
 ### MVP pilot gate
 
+- [ ] Compare representative/synthetic sample datasets and their scheduling assumptions against
+  anonymized real operator data, actual operator workflows, or direct dispatcher/operator review.
+  Internally reviewed synthetic datasets (see the sample-datasets closeout above) are not a
+  substitute for this validation.
 - [ ] Run the complete human workflow on representative and pilot data.
 - [ ] Confirm zero independently validated hard-constraint violations.
 - [ ] Confirm every assignment and exception is understandable to a dispatcher.

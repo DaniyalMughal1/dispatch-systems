@@ -13,7 +13,12 @@ current MVP; no SO3 is approved, and `MAX_SOLVE_SECONDS` remains 30.0. Solved se
 rechecked by the real constraint evaluator before the result is trusted. The explanations stage is
 also complete: `dispatch_api.explanations.explain_result` produces typed
 `ScheduledFactCode`/`UnscheduledReasonCode` facts for every assignment and unscheduled trip,
-strictly downstream of `schedule()`. `docs/BUILD_PLAN.md`'s active stage is now `sample-datasets`.
+strictly downstream of `schedule()`. The sample-datasets stage is also complete: five clearly
+labelled, explicitly SYNTHETIC representative datasets exist under `sample-data/` (repository-level
+identity) and `apps/api/sample_data/` (typed builders), with internally reviewed and measured
+expected outcomes against the real optimizer -- not operator-reviewed; no external transportation
+operator or dispatcher has evaluated them yet (see `docs/PROJECT_DECISIONS.md`'s "Sample datasets"
+section). `docs/BUILD_PLAN.md`'s active stage is now `independent-validator`.
 
 No HTTP scheduling API, database, production connector, operator frontend, approval store, audit
 store, agent tool interface, or MCP server exists yet. The approved architecture below defines

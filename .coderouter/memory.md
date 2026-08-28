@@ -3,11 +3,15 @@
 `AGENTS.md` is the compact context index. The cited source documents remain authoritative and
 must be read when relevant. Never copy their contents here or create a competing policy layer.
 
-- Phase 3D, optimization-quality, and explanations are all complete and closed: SO1 and SO2 are the
-  accepted objective set for the current MVP (no SO3), benchmarked, both invariant-failure paths
-  are runtime-tested, and `dispatch_api.explanations.explain_result` produces typed facts strictly
-  downstream of `schedule()` (no rendering/API/persistence/agent layer). Active stage is now
-  `sample-datasets`; no work on it or any later stage is authorized without a new approved spec.
+- Phase 3D, optimization-quality, explanations, and sample-datasets are all complete and closed:
+  SO1 and SO2 are the accepted objective set for the current MVP (no SO3), benchmarked, both
+  invariant-failure paths are runtime-tested, `dispatch_api.explanations.explain_result` produces
+  typed facts strictly downstream of `schedule()` (no rendering/API/persistence/agent layer), and
+  five explicitly SYNTHETIC representative datasets exist under `sample-data/`/
+  `apps/api/sample_data/` with internally reviewed, measured expected outcomes -- not
+  operator-reviewed; no external operator/dispatcher has evaluated them yet. Active stage is now
+  `independent-validator`; no work on it or any later stage is authorized without a new approved
+  spec.
 - Existing scheduling foundation: typed models, IV1-IV9 validation, travel abstraction,
   HC1-HC13, `evaluate_pairing_sequence`, the deterministic CP-SAT optimizer, and the explanations
   layer.
