@@ -420,6 +420,78 @@ planning. These decisions are binding unless a human explicitly changes this fil
       "section": "Proposal comparison",
       "decision": "compare_proposals returns only typed facts -- no natural-language or LLM-generated comparison summary is produced this stage. Turning these facts into a sentence a human or agent reads is explicitly deferred to a future presentation/UI/agent layer.",
       "rationale": "Matches the project's no-LLM-scheduling-decision principle (agent-ready-no-llm-decisions) and dispatch_api.explanations' existing 'downstream only' precedent."
+    },
+    {
+      "id": "api-http-versioning",
+      "section": "Scheduling API",
+      "decision": "/v1/... path versioning is the HTTP contract version only, independent of FINGERPRINT_SCHEMA_VERSION, COMPARISON_SCHEMA_VERSION, OBJECTIVE_SET_IDENTIFIER, and the Alembic migration revision. All may coincide by accident, never by coupling.",
+      "rationale": "An HTTP breaking change, a canonicalization change, a comparison-shape change, and a new accepted objective set are four unrelated events; conflating their version identifiers would make an unrelated change look like a breaking one, or vice versa."
+    },
+    {
+      "id": "api-approved-endpoints",
+      "section": "Scheduling API",
+      "decision": "Exactly four endpoints this stage: POST /v1/schedules/generate, POST /v1/schedules/simulate, POST /v1/schedules/compare, GET /healthz. No GET-by-id proposal read-back endpoint and no readiness/deep-dependency probe were added.",
+      "rationale": "Matches docs/BUILD_PLAN.md's api-stage checklist exactly; a read-back endpoint and deep health probing were judged premature without a demonstrated need."
+    },
+    {
+      "id": "api-controllers-transport-only",
+      "section": "Scheduling API",
+      "decision": "dispatch_api.api controllers are transport-only: each route handler calls exactly one dispatch_api.services function (or, for /healthz, nothing) and never imports dispatch_api.optimizer or calls independent_validator.validate_schedule*/explanations.explain_result directly -- enforced by a static AST-based tripwire test. HTTP DTOs, domain models (dispatch_api.models), application-service types (dispatch_api.services.types), and persistence ORM models (dispatch_api.api.persistence.models) are four separate layers, never fused into one.",
+      "rationale": "This is the first real product-facing caller dispatch_api.services was built for; the tripwire is the concrete enforcement docs/specs/application-services.md section 12 (decision D10) deferred to 'the first API/CLI stage.' Plain typed-data imports (ValidationResult, SchedulingExplanation, etc.) from independent_validator/explanations remain allowed -- dispatch_api.services.types itself imports the same types for its own field annotations, so reconstructing/serializing that same already-approved contract is not a boundary violation; only invoking the core's orchestration functions from a controller is."
+    },
+    {
+      "id": "api-immutable-proposals",
+      "section": "Scheduling API",
+      "decision": "A successful generate/simulate call creates one new, immutable, permanently-retained proposals row and returns 201. No mutable 'schedule' aggregate or version-increment concept exists yet -- proposal_version is a constant 1 this stage, present on every row so a future revision system does not require a schema migration to introduce it.",
+      "rationale": "That concept -- typed, traceable operator changes to an existing schedule followed by revalidation/re-simulation -- is docs/BUILD_PLAN.md's own later manual-overrides stage, not this one; inventing it now would be premature."
+    },
+    {
+      "id": "api-compare-trust-boundary",
+      "section": "Scheduling API",
+      "decision": "POST /v1/schedules/compare accepts only server-issued proposal IDs (baseline_proposal_id, candidate_proposal_id). The server loads both canonical persisted proposals, reconstructs trusted GenerateScheduleResult/SimulationResult objects from that storage, and calls dispatch_api.services.compare_proposals() -- a client-submitted SchedulingResult/SchedulingExplanation payload is never accepted or trusted as proposal fact. Unknown proposal IDs return 404 PROPOSAL_NOT_FOUND. Comparison results are computed on demand and are not persisted; only an audit_events row records that the comparison happened.",
+      "rationale": "Accepting inline client-supplied schedule/explanation data would let a caller fabricate a 'genuine-looking' comparison (e.g. forged appointment-lateness figures); reconstructing from the server's own canonical storage preserves compare_proposals' deterministic trust boundary. No comparisons table was added since nothing yet reads a past comparison back by id."
+    },
+    {
+      "id": "api-persistence-schema",
+      "section": "Scheduling API",
+      "decision": "Four tables only: scheduling_requests, proposals, idempotency_records, audit_events. No users/companies/fleet/trips CRUD tables. Persisted payloads use canonical JSON-compatible serialization (never pickle). Identical input fingerprints may share one immutable scheduling_requests row (dedup keyed by input_fingerprint; never overwritten in place). PostgreSQL is the production database; SQLAlchemy 2.x plus Alembic is the persistence/migration stack; SQLModel is not used, keeping ORM models independent of HTTP DTOs.",
+      "rationale": "Minimum canonical scope for what this stage's checklist actually requires; a full CRUD schema for entities no current caller needs would be exactly the premature abstraction CLAUDE.md forbids. SQLModel was declined specifically to keep storage and HTTP-contract concerns separable, matching the project's existing layering discipline."
+    },
+    {
+      "id": "api-canonical-serialization-shared",
+      "section": "Scheduling API",
+      "decision": "Canonicalization logic (previously private inside fingerprint.py) now lives in a new internal module, dispatch_api.services.canonical (canonicalize/canonical_json/sha256_hex) -- not exported from dispatch_api.services.__init__. fingerprint.py and dispatch_api.api.persistence both use it, so there is exactly one canonical serialization definition. A regression test proves compute_input_fingerprint/compute_proposal_fingerprint produce byte-identical output, on fixed sample inputs, before and after the refactor.",
+      "rationale": "Persisted payloads must always match exactly what was fingerprinted, with no drift between 'what we hashed' and 'what we stored' -- reusing the one existing definition guarantees that. Kept internal rather than a public services export since no genuine external caller needs it yet."
+    },
+    {
+      "id": "api-idempotency-race-safety",
+      "section": "Scheduling API",
+      "decision": "Idempotency-Key is a separate, optional HTTP header (distinct from Correlation-ID) for /generate and /simulate only. Same key + same canonical request (compute_input_fingerprint) replays the original successful response with no recomputation; same key + a different request returns 409 IDEMPOTENCY_KEY_CONFLICT. The (idempotency_key, endpoint) primary key plus a conditional UPDATE ... WHERE settled = false are the sole concurrency authority -- never an in-memory check -- so two concurrent requests with the same key can never both create independent proposals. Retention is 24 hours with lazy expiry; no cron/background worker/cleanup daemon was added.",
+      "rationale": "A process-local guard would not hold across multiple workers/processes; the database's own constraint and row-level locking are the only authority that does. 24h/lazy-expiry is an explicit MVP operational choice, not a permanent retention policy -- revisiting it later needs only a different constant, not an architecture change."
+    },
+    {
+      "id": "api-correlation-id-mechanism",
+      "section": "Scheduling API",
+      "decision": "Correlation-ID is the one canonical HTTP header (both request and response use the same name -- no separate X-prefixed response-only variant). If supplied and non-blank, it is passed into ScheduleCommand.correlation_id for generate/simulate; if absent, the HTTP layer never mints its own UUID4 for these two endpoints -- the service layer's own existing default applies. compare_proposals has no correlation_id parameter (unchanged); a request-level Correlation-ID is still resolved for its audit event and response header, but is never passed into compare_proposals() itself. Idempotency-Key and Correlation-ID remain fully independent concepts.",
+      "rationale": "Duplicating ID-generation logic across the HTTP layer and the already-approved service layer (app-services-correlation-id-rules) would create two competing sources of truth for the same value; passing None through preserves the service layer's existing default as the single source of truth."
+    },
+    {
+      "id": "api-audit-and-transaction-atomicity",
+      "section": "Scheduling API",
+      "decision": "One durable audit_events row per HTTP operation outcome is sufficient this stage. caller_type is always \"http_api\"; actor_id is always NULL (no authenticated identity is fabricated -- the column exists, nullable, for a future access-control stage to populate). Successful proposal persistence + audit row + idempotency settlement commit atomically in one transaction; if any required write fails, the whole transaction rolls back and the response is 500 PERSISTENCE_FAILED -- a client is never told \"proposal created\" when the canonical record did not durably commit. Failure-observation auditing (recording that a definitive client/service error already happened) is best-effort: if that audit write itself fails, the caller still receives the original, already-determined error unchanged, never a misleading 500 substituted for a valid 422.",
+      "rationale": "These are two different rules and must not be conflated: a successful write must never be reported without its audit trail durably existing (matches docs/ARCHITECTURE.md's auditability requirement literally), while an already-failed operation's own audit record is a nice-to-have observability fact, not something worth corrupting the caller's real response over."
+    },
+    {
+      "id": "api-error-envelope-and-security",
+      "section": "Scheduling API",
+      "decision": "One stable, typed error envelope ({\"error\": {code, message, correlation_id, details}}) with a fixed table of machine-readable codes. No stack trace, SQL statement, httpx/Google Routes internal, credential, or raw str(exc)/repr(exc) of an untyped exception is ever exposed -- continuing docs/specs/application-services.md section 11's existing guarantee at the HTTP layer. A 5MB request-body cap is enforced by ASGI-level middleware before any route handler, service call, or database work runs. Every request DTO rejects unknown fields (Pydantic extra=\"forbid\"). No authentication, user, or API-key scheme was invented this stage.",
+      "rationale": "A caller must never learn more about internal failure detail than the six typed dispatch_api.services errors already expose; fabricating auth/users before the access-control stage's own approved spec would be exactly the premature, unapproved capability CLAUDE.md forbids."
+    },
+    {
+      "id": "api-travel-provider-composition",
+      "section": "Scheduling API",
+      "decision": "GoogleRoutesTravelTimeProvider is constructed exactly once, at a single application-startup composition root (dispatch_api.api.dependencies), and injected into every request handler via FastAPI's Depends -- never constructed inside a route handler's own business code. Every test in apps/api/tests/api/ injects FakeTravelTimeProvider through FastAPI's dependency-override mechanism; the default suite makes no real network call.",
+      "rationale": "Matches the already-approved app-services-provider-injected-not-constructed decision: dispatch_api.services itself still only accepts an injected TravelTimeProvider, and the API layer is exactly the 'future bootstrap/dependency-injection boundary' that decision anticipated."
     }
   ]
 }
@@ -768,3 +840,151 @@ explicitly unchecked requirement in `docs/BUILD_PLAN.md`'s MVP pilot gate.
   distinct vehicle each) was caught and corrected during verification -- not a `compare_proposals`
   defect. One recurrence of the already-documented macOS/uv `.pth` hidden-flag environment quirk was
   resolved the documented way (`chflags nohidden`), not a product defect.
+
+## Scheduling API
+
+### HTTP boundary
+
+- `/v1/...` path versioning is the HTTP contract version only -- independent of
+  `FINGERPRINT_SCHEMA_VERSION`, `COMPARISON_SCHEMA_VERSION`, `OBJECTIVE_SET_IDENTIFIER`, and the
+  Alembic migration revision. These may coincide by accident, never by coupling.
+- Four approved endpoints this stage: `POST /v1/schedules/generate`, `/simulate`, `/compare`, `GET
+  /healthz`. No GET-by-id read-back endpoint and no readiness/deep-dependency probe.
+- `dispatch_api.api` controllers are transport-only: each route handler calls exactly one
+  `dispatch_api.services` function (or, for `/healthz`, nothing) and never invokes
+  `dispatch_api.optimizer` or `independent_validator.validate_schedule*`/
+  `explanations.explain_result` directly -- enforced by a static AST-based tripwire test. Plain
+  typed-data imports from those two modules remain allowed (matches `dispatch_api.services.types`'s
+  own existing pattern) -- only invoking their orchestration functions from a controller is
+  forbidden.
+- HTTP DTOs, domain models, application-service types, and persistence ORM models are four separate
+  layers, never fused into one.
+
+### Generate/simulate
+
+- A successful `generate`/`simulate` call creates one new, immutable, permanently-retained
+  `proposals` row and returns `201`. No mutable "schedule" aggregate exists yet -- `proposal_version`
+  is a constant `1` this stage, present on every row so a future revision system (the later
+  `manual-overrides` stage) does not require a schema migration to introduce the concept.
+
+### Comparison
+
+- `/compare` accepts only server-issued `proposal_id`s. The server reconstructs both trusted
+  comparison inputs from its own canonical storage; a client-submitted `SchedulingResult`/
+  `SchedulingExplanation` payload is never accepted as proposal fact. Unknown proposal IDs return
+  `404 PROPOSAL_NOT_FOUND`.
+- Comparison results are computed on demand and are not persisted -- only an `audit_events` row
+  records that the comparison happened. No `comparisons` table was added.
+
+### Persistence
+
+- Four tables only: `scheduling_requests`, `proposals`, `idempotency_records`, `audit_events`. No
+  users/companies/fleet/trips CRUD tables.
+- Persisted payloads use canonical JSON-compatible serialization -- never pickle.
+- Identical input fingerprints may share one immutable `scheduling_requests` row (dedup keyed by
+  `input_fingerprint`; a row is never overwritten in place).
+- PostgreSQL is the production database. SQLAlchemy 2.x + Alembic is the persistence/migration
+  stack. SQLModel is not used, keeping ORM models independent of HTTP DTOs.
+
+### Canonical serialization
+
+- Canonicalization now lives in a new internal module, `dispatch_api.services.canonical`
+  (`canonicalize`/`canonical_json`/`sha256_hex`) -- not exported from
+  `dispatch_api.services.__init__`. `fingerprint.py` and `dispatch_api.api.persistence` both use it,
+  so there is exactly one canonical serialization definition.
+- A regression test proves `compute_input_fingerprint`/`compute_proposal_fingerprint` produce
+  byte-identical output, on fixed sample inputs, before and after the refactor.
+
+### Idempotency
+
+- `Idempotency-Key` HTTP header, optional, for `/generate`/`/simulate` only -- fully distinct from
+  `Correlation-ID`.
+- Same key + same canonical request (`compute_input_fingerprint`) replays the original successful
+  response with no recomputation; same key + a different request returns `409
+  IDEMPOTENCY_KEY_CONFLICT`.
+- The `(idempotency_key, endpoint)` primary key plus a conditional `UPDATE ... WHERE settled = false`
+  are the sole concurrency authority -- never an in-memory check -- so two concurrent requests with
+  the same key can never both create independent proposals.
+- 24-hour retention, lazy expiry, no cleanup daemon -- an explicit MVP operational choice, not a
+  permanent retention policy.
+
+### Correlation
+
+- `Correlation-ID` is the one canonical HTTP header (same name in both the request and the
+  response -- no separate `X-`-prefixed response-only variant).
+- Passed into `ScheduleCommand.correlation_id` for `generate`/`simulate`; if absent, the HTTP layer
+  never mints its own UUID4 for these two endpoints -- the service layer's own existing default
+  applies.
+- `compare_proposals` still has no `correlation_id` parameter; a request-level `Correlation-ID` is
+  resolved for `/compare`'s own audit event and response header only, never passed into
+  `compare_proposals()` itself.
+- Never used as, or conflated with, an idempotency key.
+
+### Audit
+
+- One durable `audit_events` row per HTTP operation outcome is sufficient this stage. `caller_type`
+  is always `"http_api"`; `actor_id` is always `NULL` -- no authenticated identity is fabricated; the
+  column exists, nullable, for a future `access-control` stage to populate.
+- Successful proposal persistence + audit row + idempotency settlement commit atomically in one
+  transaction. If any required write fails, the whole transaction rolls back and the response is
+  `500 PERSISTENCE_FAILED` -- never `201` when the canonical record did not durably commit.
+- Failure-observation auditing (recording that a definitive client/service error already happened)
+  is best-effort: if that audit write itself fails, the caller still receives the original,
+  already-determined error unchanged -- never a misleading `500` substituted for a valid `422`.
+
+### Errors and security
+
+- One stable, typed error envelope (`{"error": {code, message, correlation_id, details}}`) with a
+  fixed table of machine-readable codes.
+- No stack trace, SQL statement, `httpx`/Google Routes internal, credential, or raw
+  `str(exc)`/`repr(exc)` of an untyped exception is ever exposed.
+- A 5MB request-body cap is enforced by ASGI-level middleware before any route handler, service
+  call, or database work runs. Every request DTO rejects unknown fields.
+- No authentication, user, or API-key scheme was invented this stage.
+
+### Travel provider
+
+- `GoogleRoutesTravelTimeProvider` is constructed exactly once, at a single application-startup
+  composition root, and injected into every request handler -- never constructed inside a route
+  handler's own business code.
+- Every API test injects `FakeTravelTimeProvider`; the default suite makes no real network call.
+
+### Implementation discoveries (factual notes, not blockers)
+
+- `starlette.middleware.base.BaseHTTPMiddleware` re-raises exceptions from the wrapped app in a way
+  that bypasses `ExceptionMiddleware`'s own registered handlers -- the 5MB payload guard was
+  rewritten as plain ASGI middleware instead.
+- SQLite's dialect drops tzinfo through `DateTime(timezone=True)` on read -- a small
+  `_as_aware_utc` normalizer in the repository layer restores it consistently and is a no-op on
+  PostgreSQL, which round-trips it correctly.
+- Real PostgreSQL testing caught an invalid test assumption SQLite's default-off foreign-key
+  enforcement had hidden (an idempotency-settlement test referenced a `proposal_id` with no matching
+  `proposals` row) -- fixed in both the SQLite and PostgreSQL test versions to match the real code
+  path.
+- The controller-boundary tripwire was refined mid-implementation to prohibit calling the core's
+  orchestration entry points while still allowing legitimate shared type imports.
+- No bugs were found in any previously-closed stage.
+
+### Explicitly not yet true (stated precisely, not glossed over)
+
+- No authenticated caller identity exists -- `actor_id` must eventually stop being `NULL` before
+  real multi-user operational use, which requires the `access-control` stage.
+- The PostgreSQL production database used here is verified reachable and correct in a temporary
+  local instance only -- an actual deployed/configured production PostgreSQL remains a separate
+  deployment concern, not established by this stage's tests.
+- Approval-binding to an exact proposal/input/external-data version remains exactly as specified in
+  `docs/BUILD_PLAN.md` and unbuilt.
+- Every future product-facing caller (CSV import, frontend, agent/MCP adapters) must continue to
+  call `dispatch_api.services` rather than bypass it, per `app-services-direct-optimizer-call-policy`
+  and `docs/ARCHITECTURE.md`'s non-negotiable boundaries -- unchanged by this stage.
+
+### Measured evidence
+
+- Default backend suite: 355 passed, 14 deselected (`benchmark`/`live_provider`/`live_db`).
+- Existing opt-in `benchmark` suite: unaffected, 8/8 passed.
+- Opt-in `live_db`-marked PostgreSQL integration suite: 5/5 passed against a real local PostgreSQL
+  instance (spun up temporarily for verification, then torn down); skips cleanly, never blocks
+  default CI, when no `DISPATCH_TEST_POSTGRES_URL` is configured.
+- Alembic `upgrade -> downgrade -> upgrade` verified on both SQLite and PostgreSQL.
+- OpenAPI `operationId` stability and the controller-boundary tripwire are both directly tested.
+- `ruff format --check`/`ruff check`/`mypy`: all clean.

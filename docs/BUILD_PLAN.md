@@ -18,7 +18,7 @@ Keep stage IDs stable because the supervisor validates roadmaps against this blo
 ```json supervisor-build-plan
 {
   "version": 1,
-  "current_stage": "api",
+  "current_stage": "database",
   "stages": [
     {"id": "phase-0", "title": "Repository foundation", "status": "complete", "summary": "Repository, backend tooling, governing rules, product context, architecture record, and development workflow."},
     {"id": "phase-1", "title": "Supervisor workflow", "status": "complete", "summary": "Bounded orchestration, risk routing, human approval, validation, review, commit, state, and context/decision caches."},
@@ -34,8 +34,8 @@ Keep stage IDs stable because the supervisor validates roadmaps against this blo
     {"id": "travel-provider", "title": "Production travel provider", "status": "complete", "summary": "dispatch_api.production_travel.GoogleRoutesTravelTimeProvider implements the existing, unmodified TravelTimeProvider Protocol against Google Routes API Compute Route Matrix with in-process caching, bounded timeout/retry, and additive batch-prefetch. Fully covered by mocked-transport tests (29) and optimizer regression tests (5); NOT yet live-verified against the real Google Routes API -- no DISPATCH_GOOGLE_ROUTES_API_KEY was configured, so the opt-in live smoke test was skipped, not passed. Not pilot-ready until that live verification runs."},
     {"id": "application-services", "title": "Typed application services", "status": "complete", "summary": "dispatch_api.services.generate_schedule/simulate_schedule orchestrate input validation -> optimizer.schedule() -> independent_validator.validate_schedule_or_raise() -> explanations.explain_result() -> typed result, with no successful result possible after a failed validation gate. ScheduleCommand shared by both; GenerateScheduleResult/SimulationResult stay distinct types. TravelTimeProvider is injected, never constructed here. Proposal/input SHA-256 fingerprints added (content-identity only, not a security mechanism). This is now the required product-facing orchestration boundary -- future callers must not reproduce this sequencing independently."},
     {"id": "simulation", "title": "Simulation and comparison", "status": "complete", "summary": "dispatch_api.services.compare_proposals(baseline, candidate) -> ProposalComparison adds deterministic proposal comparison alongside the already-complete side-effect-free dry-run (simulate_schedule). Pure, side-effect-free, independent of simulate_schedule/generate_schedule; never re-runs optimization or validation; never mutates or recomputes fingerprints. Factual metric deltas and typed assignment/exception change facts are always returned; objective (SO1/SO2) preference is withheld as NOT_COMPARABLE unless input_fingerprint, objective_set, operating_day, and fingerprint-schema semantics all match. No SO3, no LLM/natural-language summary, no combined simulate_and_compare service."},
-    {"id": "api", "title": "Scheduling API", "status": "planned", "summary": "Expose the approved services through versioned typed HTTP contracts; controllers contain no business logic."},
-    {"id": "database", "title": "Persistence and audit records", "status": "planned", "summary": "Persist scheduling inputs, outputs, proposals, caller identity, versions, approvals, and execution outcomes."},
+    {"id": "api", "title": "Scheduling API", "status": "complete", "summary": "POST /v1/schedules/generate, /simulate, /compare and GET /healthz over the existing dispatch_api.services layer -- controllers are transport-only, call exactly one dispatch_api.services function each, and never orchestrate optimizer/independent_validator/explanations directly (enforced by a static tripwire test). Introduces the api stage's own minimum persistence (scheduling_requests, proposals, idempotency_records, audit_events -- PostgreSQL/SQLAlchemy 2.x/Alembic, no SQLModel) with database-constraint-authoritative idempotency and strict success-path transaction atomicity. /compare accepts persisted proposal IDs only, never client-submitted schedule/explanation payloads. No auth, caller identity remains NULL."},
+    {"id": "database", "title": "Persistence and audit records", "status": "planned", "summary": "The api stage already introduced this stage's core persistence primitives (scheduling_requests, proposals, idempotency_records, audit_events) to support the HTTP boundary. Remaining scope for this stage: whatever caller-identity, approval, and execution-outcome persistence the access-control and approval-workflow stages need once those capabilities exist -- not yet approved or built."},
     {"id": "csv-import", "title": "CSV import connector", "status": "planned", "summary": "Map trips, drivers, and vehicles into canonical models with source IDs and explicit validation feedback."},
     {"id": "frontend", "title": "Operator frontend", "status": "planned", "summary": "Let an operator import data, generate or simulate a schedule, compare results, and inspect explanations."},
     {"id": "manual-overrides", "title": "Manual overrides", "status": "planned", "summary": "Allow typed, traceable operator changes followed by revalidation and re-simulation."},
@@ -52,13 +52,13 @@ Keep stage IDs stable because the supervisor validates roadmaps against this blo
 ## Current status
 
 Phase 3D, the optimization-quality closeout, the explanations stage, the sample-datasets stage, the
-independent-validator stage, the travel-provider stage, the application-services stage, and the
-simulation stage are all complete. `api` is the active build-plan stage. The repository contains
-typed models,
+independent-validator stage, the travel-provider stage, the application-services stage, the
+simulation stage, and the api stage are all complete. `database` is the active build-plan stage. The
+repository contains typed models,
 IV1-IV9, HC1-HC13, `TravelTimeProvider`, `evaluate_pairing_sequence`,
 `dispatch_api.optimizer.schedule`, `dispatch_api.explanations.explain_result`, the `sample_data`
 representative-dataset package, `dispatch_api.independent_validator`,
-`dispatch_api.production_travel`, and `dispatch_api.services`.
+`dispatch_api.production_travel`, `dispatch_api.services`, and `dispatch_api.api`.
 
 - Slice 1 is complete: CP-SAT schedules trips onto fixed driver-vehicle pairings, maximizes trip
   count, is deterministic, and revalidates solved sequences.
@@ -255,8 +255,77 @@ representative-dataset package, `dispatch_api.independent_validator`,
   scenario) was caught and corrected during verification, and one recurrence of the
   already-documented macOS/uv `.pth` hidden-flag environment quirk was resolved the documented way
   (`chflags nohidden`) -- neither is a product defect.
-- No API, persistence, production connector, UI, audit store, approval store, or agent/MCP surface
-  exists.
+- API closeout is accepted on this basis: `dispatch_api.api` (`docs/specs/scheduling-api.md`) exposes
+  four endpoints -- `POST /v1/schedules/generate`, `/simulate`, `/compare`, `GET /healthz` -- over the
+  already-approved `dispatch_api.services` layer. Every route handler calls exactly one
+  `dispatch_api.services.*` function (or, for `/healthz`, nothing); no handler imports
+  `dispatch_api.optimizer` or calls `independent_validator.validate_schedule*`/
+  `explanations.explain_result` directly, enforced by a static architecture-tripwire test -- this is
+  the concrete enforcement the application-services stage's own spec (section 12, decision D10)
+  deferred to "the first API/CLI stage." `/v1` path versioning is the HTTP contract version only,
+  independent of `FINGERPRINT_SCHEMA_VERSION`/`COMPARISON_SCHEMA_VERSION`/`OBJECTIVE_SET_IDENTIFIER`/
+  the Alembic migration revision. HTTP DTOs (Pydantic v2, `extra="forbid"`), domain models,
+  application-service types, and persistence ORM models are four separate layers, never fused.
+  Successful `generate`/`simulate` calls create an immutable, permanently-retained `proposals` row
+  (`kind="generated"`/`"simulated"`) and return `201`; no mutable "schedule" aggregate exists yet, so
+  `proposal_version` is a constant `1` this stage. `/compare` accepts only persisted `proposal_id`s
+  and reconstructs both comparison inputs from the server's own canonical storage -- a
+  client-submitted `SchedulingResult`/`SchedulingExplanation` payload is never trusted as proposal
+  fact; comparison results are computed on demand and are not persisted (only an `audit_events` row
+  records that the comparison happened). Minimum persistence, four tables only
+  (`scheduling_requests`, `proposals`, `idempotency_records`, `audit_events`; PostgreSQL production,
+  SQLAlchemy 2.x + Alembic, no SQLModel, no users/companies/fleet/trips CRUD tables); every payload is
+  canonical JSON via a new internal `dispatch_api.services.canonical` module shared with
+  `fingerprint.py` (not pickle) -- a regression test proves existing fingerprint values are
+  byte-identical after that extraction. Idempotency (`Idempotency-Key` header, optional, fully
+  distinct from `Correlation-ID`) is database-constraint-authoritative, never an in-memory guard: a
+  conditional `UPDATE ... WHERE settled = false` decides the settlement race, verified both by a
+  deterministic two-session interleaving test and against a real local PostgreSQL instance (spun up
+  temporarily for verification, then torn down). 24-hour idempotency retention with lazy expiry is an
+  explicit MVP operational choice, not a permanent policy. Audit: one durable `audit_events` row per
+  HTTP outcome; `caller_type="http_api"`; `actor_id` is truthfully `NULL` (no authenticated caller
+  identity exists yet -- see the MVP pilot gate / access-control stage for when that changes).
+  Successful proposal persistence + audit + idempotency settlement commit atomically in one
+  transaction; a persistence failure after a successful computation returns `500 PERSISTENCE_FAILED`,
+  never `201`. Failure-observation auditing (recording that a definitive client/service error
+  happened) is best-effort -- a failed audit write never turns an already-determined `422` into a
+  misleading `500`. One stable, typed error envelope; no stack trace, SQL text, vendor payload,
+  credential, or raw exception repr is ever exposed; a 5MB request-body cap is enforced before any
+  scheduling/DB work begins. No authentication, user, or API-key scheme was invented.
+  `GoogleRoutesTravelTimeProvider` composition stays at a single application-startup composition
+  root, never inside a route handler; every API test injects a fake provider, so the default suite
+  makes no real Google call. **Verification**: default backend suite 355 passed, 14 deselected
+  (`benchmark`/`live_provider`/the new opt-in `live_db` marker); the existing opt-in `benchmark` suite
+  is unaffected (8/8 passed); the opt-in `live_db`-marked PostgreSQL integration suite passed 5/5
+  against a real local PostgreSQL instance (skips cleanly, never blocks default CI, when no
+  `DISPATCH_TEST_POSTGRES_URL` is configured); Alembic `upgrade -> downgrade -> upgrade` verified on
+  both SQLite and PostgreSQL; OpenAPI `operationId` stability and the controller-boundary tripwire are
+  both directly tested; `ruff format --check`/`ruff check`/`mypy` all clean. **Implementation
+  discoveries, recorded as factual notes**: (1) `starlette.middleware.base.BaseHTTPMiddleware`
+  re-raises exceptions from the wrapped app in a way that bypasses `ExceptionMiddleware`'s own
+  registered handlers -- the 5MB payload guard was rewritten as plain ASGI middleware instead; (2)
+  SQLite's dialect drops tzinfo through `DateTime(timezone=True)` on read -- a small
+  `_as_aware_utc` normalizer in the repository layer restores it consistently and is a no-op on
+  PostgreSQL, which round-trips it correctly; (3) real PostgreSQL testing caught an invalid test
+  assumption SQLite's default-off foreign-key enforcement had hidden (an idempotency-settlement test
+  referenced a `proposal_id` with no matching `proposals` row) -- fixed in both the SQLite and
+  PostgreSQL test versions to match the real code path; (4) the controller-boundary tripwire was
+  refined mid-implementation to prohibit calling the core's orchestration entry points while still
+  allowing legitimate shared type imports (`ValidationResult`, `SchedulingExplanation`, etc. --
+  `dispatch_api.services.types` itself imports the same types for its own field annotations); (5) no
+  bugs were found in any previously-closed stage. **Explicitly not yet true, stated precisely, not
+  glossed over**: no authenticated caller identity exists -- `actor_id` must eventually stop being
+  `NULL` before real multi-user operational use, which requires the `access-control` stage; the
+  PostgreSQL production database used here is verified reachable and correct in a temporary local
+  instance only -- an actual deployed/configured production PostgreSQL remains a separate deployment
+  concern, not established by this stage's tests; approval-binding to an exact proposal/input/
+  external-data version remains exactly as specified and unbuilt (see the still-unchecked master
+  checklist item under "Existing-system connectors and human operator workflow"); every future
+  product-facing caller (CSV import, frontend, agent/MCP adapters) must continue to call
+  `dispatch_api.services` rather than bypass it, per the durable `app-services-direct-optimizer-call-
+  policy` decision and `docs/ARCHITECTURE.md`'s non-negotiable boundaries -- unchanged by this stage.
+- No persistence beyond the api stage's own four tables, production connector, UI, approval store, or
+  agent/MCP surface exists.
 
 ## Master checklist
 
@@ -339,23 +408,43 @@ without its own approved spec and the workflow approval gate.
   any result can be constructed). Approval/persistence/export do not exist yet, so "cannot proceed
   to approval, persistence, export" is not yet a literal claim about those systems — it is a claim
   about this boundary, which is now the only one that exists and is fully gated.
-- [ ] When the first real product-facing caller is implemented (HTTP/API, CLI, vendor connector, or
-  agent/tool adapter), require it to call `dispatch_api.services` rather than
-  `dispatch_api.optimizer.schedule()` directly, and add architecture/integration coverage at that
-  point that prevents an accidental bypass — not brittle source-grep enforcement added prematurely
-  now, before a real caller exists to test against (`docs/specs/application-services.md` section 12,
-  decision D10).
+- [x] The first real product-facing caller, `dispatch_api.api` (the `api` stage), calls
+  `dispatch_api.services` rather than `dispatch_api.optimizer.schedule()` directly, with
+  architecture/integration coverage that prevents an accidental bypass
+  (`apps/api/tests/api/test_controller_boundary_tripwire.py`, a static AST-based check —
+  `docs/specs/application-services.md` section 12, decision D10). Future callers (CSV import,
+  frontend, agent/MCP adapters) must continue to satisfy this same policy when they are built.
 
 ### API, persistence, and auditability
 
-- [ ] Expose the shared services through a versioned typed scheduling API.
-- [ ] Keep controllers thin and reject unknown/invalid fields at the boundary.
-- [ ] Persist canonical inputs, schedule results, explanation facts, simulations, and proposal
-  versions with clear retention/migration rules.
-- [ ] Record structured audit events for caller type, actor, source IDs, schema/capability version,
-  input version, result, approval, execution outcome, and timestamps.
-- [ ] Make retries idempotent and distinguish request, simulation, approval, and execution IDs.
-- [ ] Test contract versioning, invalid input, concurrency/staleness, retry, and audit-failure paths.
+- [x] Expose the shared services through a versioned typed scheduling API (`POST
+  /v1/schedules/generate`/`simulate`/`compare`, `GET /healthz`; `dispatch_api.api`,
+  `docs/specs/scheduling-api.md`).
+- [x] Keep controllers thin and reject unknown/invalid fields at the boundary (Pydantic
+  `extra="forbid"` request DTOs; every route handler calls exactly one `dispatch_api.services.*`
+  function, enforced by a static architecture-tripwire test).
+- [x] Persist canonical inputs, schedule results, explanation facts, simulations, and proposal
+  versions with clear retention/migration rules (`scheduling_requests`/`proposals` tables; both
+  `generate` and `simulate` outcomes persist as immutable, permanently-retained proposal rows
+  distinguished by a `kind` column; canonical JSON via the new `dispatch_api.services.canonical`
+  module; schema state defined exclusively by Alembic migrations, never runtime `create_all()`).
+- [x] Record structured audit events for caller type, source IDs, schema/capability version, input
+  version, and outcome for every generate/simulate/compare request (`audit_events` table, one row
+  per HTTP outcome). `actor_id` is truthfully `NULL` — no authenticated caller identity exists yet —
+  and no `approval`/`execution outcome` fact is recorded, since neither capability exists yet.
+- [ ] Record approval and execution-outcome audit facts, and distinguish approval/execution IDs from
+  request/operation IDs — not applicable yet; both require the `approval-workflow` stage's actual
+  approval/execution capability to exist first.
+- [x] Make generate/simulate retries idempotent (`Idempotency-Key` header; the database's own unique
+  constraint and a conditional settlement update are the sole concurrency authority, verified on
+  SQLite and a real local PostgreSQL instance) and keep request identity (`Correlation-ID`) fully
+  distinct from operation identity (`Idempotency-Key`).
+- [x] Test contract versioning, invalid input, concurrency, retry, and audit-failure paths
+  (`apps/api/tests/api/`: OpenAPI operation-ID stability; structural and IV1-IV9 rejection; the
+  idempotency settlement race; unsettled-retry after a simulated persistence failure; best-effort
+  audit-write-failure preserving the caller's original response). "Staleness" specifically means a
+  proposal/approval going stale after a later change — not yet a meaningful test target, since no
+  approval-workflow exists for anything to go stale against.
 
 ### Existing-system connectors and human operator workflow
 
@@ -421,11 +510,12 @@ without its own approved spec and the workflow approval gate.
 
 ## Explicitly not in scope for the current stage
 
-The active `api` stage may include only what the "API, persistence, and auditability" checklist
-section already assigns to it: a versioned typed scheduling HTTP API, thin controllers that reject
-unsupported/untrusted input at the boundary, the persistence and auditability the API stage itself
-requires, idempotency/retry handling the API stage itself requires, and contract/versioning/
-error-path tests. Everything else remains out of scope for this stage:
+The `api` stage is complete and already introduced this repository's core persistence primitives
+(`scheduling_requests`, `proposals`, `idempotency_records`, `audit_events`). The newly active
+`database` stage's exact remaining scope — whatever caller-identity, approval, and
+execution-outcome persistence the `access-control` and `approval-workflow` stages will need once
+those capabilities exist — is not yet defined by an approved spec and is not authorized to begin
+without one. Until that spec exists, the following remain out of scope regardless of stage:
 
 - Frontend, CSV import, or any other inbound/outbound connector.
 - Authentication or authorization beyond whatever minimal caller/actor representation the approved

@@ -161,11 +161,11 @@ Roadmap schema v2 requires a `stage` on every task. The supervisor validates it 
 `docs/BUILD_PLAN.md` before any model call: completed stages cannot be re-proposed, and planned
 later stages hard-stop unless the roadmap records a named, dated, reasoned human
 `plan_change_approval` for the exact stage. `phase-3d`, `optimization-quality`, `explanations`,
-`sample-datasets`, `independent-validator`, `travel-provider`, and `application-services` are
-complete and closed (SO1/SO2 accepted as the objective set for the current MVP, no SO3;
-`dispatch_api.explanations.explain_result` produces typed facts strictly downstream of `schedule()`,
-no rendering/API/persistence/agent layer; five explicitly SYNTHETIC representative datasets exist
-with internally reviewed, measured expected outcomes -- not operator-reviewed;
+`sample-datasets`, `independent-validator`, `travel-provider`, `application-services`, `simulation`,
+and `api` are complete and closed (SO1/SO2 accepted as the objective set for the current MVP, no
+SO3; `dispatch_api.explanations.explain_result` produces typed facts strictly downstream of
+`schedule()`, no rendering/persistence/agent layer; five explicitly SYNTHETIC representative
+datasets exist with internally reviewed, measured expected outcomes -- not operator-reviewed;
 `dispatch_api.independent_validator` independently verifies HC1-HC13 and result-integrity
 invariants, never importing `optimizer.py` or OR-Tools;
 `dispatch_api.production_travel.GoogleRoutesTravelTimeProvider` implements the existing
@@ -174,9 +174,11 @@ optimizer-regression tested only, **not yet live-verified**; `dispatch_api.servi
 `simulate_schedule` are now the required product-facing orchestration boundary, with independent
 validation wired in unconditionally at that boundary; `dispatch_api.services.compare_proposals` adds
 pure, deterministic, side-effect-free proposal comparison, withholding SO1/SO2 objective preference
-unless the two proposals are fully comparable). The active marker is now `api`, but that stage — or
-any agent-ready service, connector, or later stage — is not authorized without its own approved
-spec.
+unless the two proposals are fully comparable; `dispatch_api.api` exposes four thin, transport-only
+endpoints over that same services layer, backed by minimum PostgreSQL/SQLAlchemy/Alembic
+persistence with database-constraint-authoritative idempotency -- no authenticated caller identity
+exists yet). The active marker is now `database`, but that stage — or any agent-ready service,
+connector, or later stage — is not authorized without its own approved spec.
 
 Planning reads `docs/PROJECT_DECISIONS.md` alongside the active `docs/BUILD_PLAN.md` stage and
 resolves those settled choices before asking a planning model. New choices are classified as

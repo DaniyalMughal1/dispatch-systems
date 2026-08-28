@@ -27,8 +27,16 @@ must be read when relevant. Never copy their contents here or create a competing
   exception change facts even for non-equivalent proposals while withholding SO1/SO2 objective
   preference (`NOT_COMPARABLE`) unless input fingerprint, objective set, operating day, and
   fingerprint-schema semantics all match -- no SO3, no LLM/natural-language summary, no combined
-  `simulate_and_compare` service. Active stage is now `api`; no work on it or any later stage is
-  authorized without a new approved spec.
+  `simulate_and_compare` service -- and `dispatch_api.api` is also now complete: `POST
+  /v1/schedules/generate`/`simulate`/`compare` and `GET /healthz`, thin transport-only controllers
+  over `dispatch_api.services` (a static tripwire test blocks any controller from importing
+  `optimizer.py` or calling `independent_validator.validate_schedule*`/`explanations.explain_result`
+  directly), backed by minimum PostgreSQL/SQLAlchemy 2.x/Alembic persistence (`scheduling_requests`,
+  `proposals`, `idempotency_records`, `audit_events`) with database-constraint-authoritative
+  idempotency and strict success-path transaction atomicity -- `/compare` accepts only persisted
+  proposal IDs, never client-submitted schedule/explanation payloads; no authenticated caller
+  identity exists yet (`actor_id` is always `NULL`). Active stage is now `database`; no work on it
+  or any later stage is authorized without a new approved spec.
 - Existing scheduling foundation: typed models, IV1-IV9 validation, travel abstraction,
   HC1-HC13, `evaluate_pairing_sequence`, the deterministic CP-SAT optimizer, and the explanations
   layer.

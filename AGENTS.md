@@ -65,8 +65,15 @@ exception change facts even for proposals built from different underlying reques
 objective preference is withheld as `NOT_COMPARABLE` unless `input_fingerprint`, `objective_set`,
 `operating_day`, and fingerprint-schema semantics all match. No SO3, no LLM/natural-language
 summary, no combined `simulate_and_compare` service.
-`docs/BUILD_PLAN.md`'s active build-plan stage is now `api`. Do not begin that stage or any later
-one without its own approved spec.
+`dispatch_api.api` (`POST /v1/schedules/generate`/`simulate`/`compare`, `GET /healthz`) is now
+complete -- thin, transport-only controllers over `dispatch_api.services`, enforced by a static
+tripwire test that no controller imports `dispatch_api.optimizer` or calls
+`independent_validator.validate_schedule*`/`explanations.explain_result` directly. Minimum
+persistence (`scheduling_requests`, `proposals`, `idempotency_records`, `audit_events` --
+PostgreSQL/SQLAlchemy 2.x/Alembic) backs it, with database-constraint-authoritative idempotency and
+strict success-path transaction atomicity; no authenticated caller identity exists yet.
+`docs/BUILD_PLAN.md`'s active build-plan stage is now `database`. Do not begin that stage or any
+later one without its own approved spec.
 
 Relevant scheduling code is under `apps/api/src/dispatch_api/` (`models.py`, `validation.py`,
 `travel.py`, `constraints.py`, `optimizer.py`, and `explanations.py`) with tests under

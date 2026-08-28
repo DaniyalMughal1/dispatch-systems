@@ -41,10 +41,19 @@ simulation stage is also complete: `dispatch_api.services.compare_proposals(base
 ProposalComparison` adds pure, deterministic, side-effect-free proposal comparison, independent of
 `generate_schedule`/`simulate_schedule`, withholding SO1/SO2 objective preference as
 `NOT_COMPARABLE` unless the two proposals are fully comparable (see `docs/PROJECT_DECISIONS.md`'s
-"Proposal comparison" section). `docs/BUILD_PLAN.md`'s active stage is now `api`.
+"Proposal comparison" section). The api stage is also complete: `dispatch_api.api` exposes `POST
+/v1/schedules/generate`/`simulate`/`compare` and `GET /healthz` over the existing
+`dispatch_api.services` layer -- controllers are transport-only, call exactly one
+`dispatch_api.services` function each, and never orchestrate the optimizer, independent validator,
+or explanations layer directly (a static tripwire test enforces this). Minimum persistence
+(`scheduling_requests`, `proposals`, `idempotency_records`, `audit_events`; PostgreSQL/SQLAlchemy
+2.x/Alembic) backs it, with database-constraint-authoritative idempotency and strict transaction
+atomicity on the success path (see `docs/PROJECT_DECISIONS.md`'s "Scheduling API" section).
+`docs/BUILD_PLAN.md`'s active stage is now `database`.
 
-No HTTP scheduling API, database, production connector, operator frontend, approval store, audit
-store, agent tool interface, or MCP server exists yet. The approved architecture below defines
+A production connector, operator frontend, approval store, agent tool interface, or MCP server does
+not exist yet, and no authenticated caller identity exists (every audit record's `actor_id` is
+`NULL`). The approved architecture below defines
 how those later stages fit around the implemented core; it does not authorize implementing them
 out of checklist order.
 
