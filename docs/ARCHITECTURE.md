@@ -2,49 +2,143 @@
 
 ## Status
 
-Backend foundation, typed domain models, input validation, and the hard-constraint
-layer (HC1-HC13, real logic) exist. No optimizer, API, database, or frontend exist
-yet.
+The backend foundation, typed domain models, IV1-IV9 input validation, HC1-HC13,
+`evaluate_pairing_sequence`, and the Phase 3D deterministic CP-SAT optimizer exist. Phase 3D
+Slice 1 maximizes scheduled-trip count (SO1). Slice 2 preserves that optimum and minimizes total
+appointment lateness (SO2). Solved sequences are rechecked by the real constraint evaluator before
+the result is trusted.
 
-## Current Architecture
+No HTTP scheduling API, database, production connector, operator frontend, approval store, audit
+store, agent tool interface, or MCP server exists yet. The approved architecture below defines
+how those later stages fit around the implemented core; it does not authorize implementing them
+out of checklist order.
 
-`apps/api` is a Python backend using `uv` for dependency/environment management,
-`ruff` for formatting and linting, `mypy` (strict) for type checking, `pytest` for
-testing, and Google OR-Tools as the deterministic optimization library.
+## Implemented architecture
 
-The domain model (`dispatch_api/models.py`) and input validation (`dispatch_api/validation.py`,
-IV1-IV9) are implemented. The hard-constraint layer is fully implemented
-(`dispatch_api/travel.py`'s `TravelTimeProvider`, `dispatch_api/constraints.py`'s
-13 `check_hc<N>_...`/`check_trip_max_ride_time_feasibility` functions with real logic,
-each backed by passing valid- and invalid-case tests), plus a single-pairing sequence
-evaluator (`evaluate_pairing_sequence`) that composes HC1-HC12 for one driver-vehicle
-pairing's already-decided candidate sequence. No CP-SAT model, solver variables,
-objective functions, or `dispatch_api.optimizer` package exist yet — nothing decides
-which Trips get assigned to which pairing, and nothing assembles a `SchedulingResult`
-across multiple pairings.
+`apps/api` is a Python backend using `uv`, `ruff`, strict `mypy`, `pytest`, and Google OR-Tools
+CP-SAT. The current deterministic decision path is:
 
-No database, API architecture, deployment provider, frontend stack,
-authentication approach, or integration architecture have been chosen yet.
-Nothing below should be read as implying a choice beyond what's listed here
-has been made.
+```text
+SchedulingRequest
+      |
+      +--> validate_scheduling_request (IV1-IV9)
+      |
+      +--> HC1-HC5 / HC13 pre-solve filters
+      |
+      +--> optimizer.schedule (SO1, then SO2)
+      |
+      +--> evaluate_pairing_sequence (HC1-HC12 verification)
+      v
+SchedulingResult(assignments, structured exceptions)
+```
 
-## Non-Negotiable Architectural Boundaries
+The caller must validate the request before calling the optimizer. The optimizer remains the only
+module that imports OR-Tools. Constraint functions remain solver-independent and authoritative for
+post-solve verification.
 
-These are established in `CLAUDE.md` and constrain any future architecture decision:
+## Approved target architecture
 
-- Scheduling and optimization logic must not depend on an LLM. Deterministic
-  optimization lives in dedicated scheduling/optimization modules, separate from LLM
-  functionality.
-- LLMs must never be responsible for determining whether hard scheduling constraints are
-  satisfied.
-- Every hard constraint must produce a structured, human-readable reason for validity or
-  invalidity. Hard operational rules must never be hidden inside opaque prompts.
-- The system must not autonomously execute consequential operational actions.
-  Operational recommendations require explicit human approval before execution.
-- Domain entities and API contracts must use explicit typed models — not unstructured
-  dictionaries or arbitrary JSON.
-- No abstraction layers, design patterns, services, interfaces, or frameworks unless
-  they solve a real current problem.
+```text
+                         HUMAN DISPATCHER
+                               |
+                         Operator UI
+                               |
+CSV / Excel ----+        typed API         +---- Future authorized agent
+Vendor system --|--> connector adapters    |       API / MCP adapter
+                |        |                  |              |
+                +--------+------------------+--------------+
+                                 |
+                    TYPED APPLICATION SERVICES
+              validate | generate | validate-result | explain
+                 simulate | compare | request-approval | execute-approved
+                                 |
+            +--------------------+--------------------+
+            |                                         |
+   DETERMINISTIC DECISION CORE                 GOVERNANCE LAYER
+ models -> validation -> constraints              audit records
+       -> optimizer -> independent validator      approval state
+       -> structured explanation facts            auth/authorization
+            |                                         |
+            +--------------------+--------------------+
+                                 |
+                    PERSISTENCE / CONNECTOR PORTS
+                                 |
+              Existing dispatch system / file export
+```
+
+Arrows into the core carry canonical typed models. Connectors, controllers, UI handlers, and tool
+handlers never contain scheduling rules. Every caller reaches the same application services.
+
+## Layer responsibilities
+
+### Deterministic decision core
+
+- Owns domain models, input validation, hard constraints, optimizer objectives, independent
+  schedule validation, and structured facts used by explanations.
+- Has no dependency on an LLM, UI, MCP, vendor SDK, or external-agent framework.
+- Returns typed results and errors. It does not perform operational writes.
+
+### Typed application services
+
+- Orchestrate complete business capabilities: validate input, generate a schedule, validate a
+  result, simulate a change, compare proposals, explain an exception, request approval, and execute
+  an already-approved action.
+- Are introduced only when their checklist stage has a real UI/API caller. The current Phase 3
+  optimizer is not refactored speculatively.
+- Provide the only supported path from delivery adapters to the core and governance layers.
+
+### Simulation and action lifecycle
+
+```text
+typed request -> validate -> simulate/dry-run -> proposed change + impact
+                                             |
+                                      human review
+                                             |
+                           reject <--- approval ---> execute exact proposal
+                                                        |
+                                               outcome + audit event
+```
+
+Simulation is side-effect-free. Approval binds to the proposal and its input/data version. A stale
+or modified proposal returns to simulation and review. Execution is idempotent where an external
+system supports retries and must record partial/failed outcomes clearly.
+
+### Existing-system connectors
+
+- Inbound adapters map CSV/Excel or vendor schemas to canonical models, retaining source IDs and
+  validation errors.
+- Outbound adapters accept only approved typed commands/results. They own vendor authentication,
+  mapping, idempotency, retries, and reconciliation.
+- Vendor-specific fields and conditionals never enter optimizer or constraint code.
+
+### Human UI and future agent/tool interface
+
+- The operator UI remains the MVP interaction surface and approval authority.
+- A later versioned API and MCP-compatible adapter expose a narrow allowlist of the same typed
+  services. Tools do not access the database, solver internals, or connectors directly.
+- Read/simulate capabilities and execute capabilities have separate authorization. A caller cannot
+  approve its own consequential proposal.
+- LLM output is untrusted input at the service boundary and receives the same schema validation,
+  permissions, approval, and audit treatment as any other caller.
+
+### Auditability
+
+Audit records capture actor/caller type, request and correlation IDs, source/input versions,
+capability and schema version, deterministic results and explanation codes, proposal identity,
+human approval/rejection, execution outcome, and timestamps. Store structured operational facts,
+not hidden chain-of-thought.
+
+## Non-negotiable boundaries
+
+- No LLM or agent decides feasibility, hard-constraint satisfaction, or optimizer objectives.
+- No delivery adapter duplicates business or scheduling logic.
+- No consequential write occurs from simulation, explanation, or recommendation code.
+- No operational execution occurs without explicit human approval for the exact proposal.
+- No vendor-specific connector logic enters the deterministic core.
+- No external agent access is built before typed services, audit, approval, authentication, and
+  authorization are implemented and tested.
+- Domain and boundary contracts use explicit versioned types, not arbitrary dictionaries.
+- No speculative abstraction is added before its approved build-plan stage.
 
 ## Architectural Decision Log
 
@@ -68,6 +162,14 @@ These are established in `CLAUDE.md` and constrain any future architecture decis
 | 2026-08-21 | `check_trip_max_ride_time_feasibility`'s precheck budget is `max_ride_minutes*60 - HC12_TOLERANCE_SECONDS`, not `max_ride_minutes*60` (Phase 3C Slice 2) | Refines the Slice 1 relocation decision above: HC12's ±60s tolerance means a Trip's actual, HC12-legal scheduled duration is not perfectly pinned to the nominal `travel_estimate + dwell_time` value — it can legally drift up to `HC12_TOLERANCE_SECONDS` later. Subtracting the tolerance from the precheck's budget guarantees no HC12-legal assignment can silently exceed `max_ride_minutes`, closing a gap an outside-voice review caught before implementation (see the Slice 1 row above: the "assignment-independent" framing there holds only at ε=0, not under HC12's actual ±60s tolerance). |
 | 2026-08-21 | Phase 3C Slice 3 adds `evaluate_pairing_sequence` to `constraints.py`, composing HC1-HC12 for one driver-vehicle pairing's ordered candidate sequence (`ScheduledTrip`, a `NamedTuple[Trip, Assignment]`); HC13 stays excluded (per-Trip precheck, not per-assignment) | Scoped narrowly to a single pairing, not multi-pairing `SchedulingResult` assembly or any candidate-generation/decision logic — those remain the not-yet-built optimizer's job. `ScheduledTrip` is a `NamedTuple` (not a bare tuple) for self-documenting field access at every call site and test. |
 | 2026-08-21 | `evaluate_pairing_sequence` requires `sequence` non-decreasing by `scheduled_pickup_time` (equal pickup times pass through; HC9 determines their feasibility) and returns a non-raising `SequenceOrderError` — not an exception — when violated | Mirrors `_resolve_travel_estimate`'s existing `TravelEstimate \| ConstraintViolation` union-return pattern, preserving this module's established convention that only `TravelTimeUnavailableError` (a genuine capability failure) raises — never a business-rule or input-shape mismatch. An outside-voice review caught that the originally planned `ValueError` would have broken this just-established uniformity across every HC-composing function in the module. |
+| 2026-08-25 | Phase 3D Slice 1 implements `dispatch_api.optimizer.schedule` as a deterministic CP-SAT solver: continuous integer time, pre-solve reuse of HC1-HC5/HC13, `AddCircuit` sequencing, one worker, fixed seed, 30-second optimality guard, and post-solve `evaluate_pairing_sequence` verification | Establishes the first schedule-generating core without changing HC semantics, public models, fixed driver-vehicle pairings, or the LLM boundary. A non-optimal solve or verification mismatch fails loudly as an optimizer invariant error rather than returning a partial or unsafe schedule. |
+| 2026-08-25 | Phase 3D Slice 2 adds SO2 as a second lexicographic solve: first prove and fix the SO1 maximum scheduled-trip count, then minimize total appointment lateness | Improves schedule quality without trading away the primary objective. Trips without appointment times contribute no lateness term. |
+| 2026-08-27 | Dispatch Systems is agent-ready through shared typed application services around the deterministic core; UI, API, connectors, and later API/MCP tools are adapters over those services | Prevents separate human and agent implementations from drifting while keeping scheduling rules in one inspectable, testable decision system. Service extraction is deferred until the API/UI phases have real callers. |
+| 2026-08-27 | Simulation/dry-run is side-effect-free and precedes every consequential operational write; approval binds to the exact proposal and input/data version | Lets a dispatcher inspect impact before action and prevents a stale or materially changed proposal from reusing an old approval. |
+| 2026-08-27 | Existing-system connectors translate external schemas at the boundary and never enter the optimizer/validator | Supports CSV/Excel first and vendor APIs later without coupling scheduling logic to any dispatch platform. |
+| 2026-08-27 | External-agent access is post-MVP and may be exposed only through a versioned API and MCP-compatible thin adapter after typed services, audit, approval, authentication, and authorization exist | Keeps the optimizer-first MVP focused and makes future tool access subject to the same validation, permissions, human gates, and audit trail as the operator UI. |
+| 2026-08-27 | Phase 3D optimization-quality slice measures solver performance at three synthetic benchmark tiers (5/2, 20/4, 60/10 trips/pairings) and sets documented solve-time acceptance ceilings — small/medium 2.0s/3.0s (flat floor, sub-second observed timings), large 18.0s (~2.1x the observed 7.4s-8.4s maximum, ~12s margin below `MAX_SOLVE_SECONDS=30.0`) — without changing `MAX_SOLVE_SECONDS`, HC1-HC13, or the approved SO1/SO2 objective set | Real measurement (`apps/api/tests/test_optimizer_benchmark.py`), not an assumed number, per `docs/specs/phase3d-optimization-quality.md` decisions D2/D3. The large tier's ~8s cost (O(trips²) between-arc candidates per pairing, two full CP-SAT solves per `schedule()` call) comfortably clears the guard today but is flagged for re-measurement before assuming it holds at real operator scale (decision D5). |
+| 2026-08-27 | A private, non-public `_TEST_ONLY_MAX_SOLVE_SECONDS_OVERRIDE` module attribute in `optimizer.py` lets a test force a real non-`OPTIMAL` CP-SAT status; a second test monkeypatches `optimizer.py`'s own imported reference to `evaluate_pairing_sequence` to force a post-solve verification mismatch | Per decision D4: both `OptimizerInternalError` invariant-failure branches were previously reviewed but never triggered at runtime by any test. Neither change touches `schedule()`'s public signature, `MAX_SOLVE_SECONDS`, or production verification behavior. |
 
 ## Rule
 

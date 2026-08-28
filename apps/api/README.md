@@ -3,11 +3,13 @@
 Python backend for Dispatch Systems. This package provides the typed
 scheduling domain model (`dispatch_api/models.py`), input validation for
 `SchedulingRequest` (`dispatch_api/validation.py`, IV1-IV9 plus
-identifier-uniqueness checks), and the hard-constraint layer's interfaces
+identifier-uniqueness checks), the hard-constraint layer
 (`dispatch_api/travel.py`'s `TravelTimeProvider`, `dispatch_api/constraints.py`'s
-HC1-HC13 function signatures). HC1-HC13 logic itself is not yet implemented
-(stub bodies raise `NotImplementedError`), and no CP-SAT solver, API,
-database, or frontend exist yet. See `../../CLAUDE.md` and
+HC1-HC13 real logic and `evaluate_pairing_sequence`), and the deterministic
+CP-SAT scheduler (`dispatch_api/optimizer.py`). The optimizer maximizes scheduled-trip count
+(SO1), then fixes that optimum and minimizes appointment lateness (SO2), and independently
+rechecks solved sequences against the constraint evaluator. No HTTP API, database, frontend,
+connector, application-service layer, or agent/MCP interface exists yet. See `../../CLAUDE.md` and
 `../../docs/ARCHITECTURE.md` for the rules this backend must follow as it
 grows.
 

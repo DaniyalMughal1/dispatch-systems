@@ -67,6 +67,7 @@ actually touches:
 | Scheduling/optimization/constraint-evaluation code, or any new LLM integration | `dispatch-llm-boundary-check` |
 | A write to trip/vehicle/driver/assignment/schedule state, an external side effect (notification, dispatch call), a new cron/webhook/background job, or an AI-generated recommendation shown to a user | `dispatch-autonomy-guard` |
 | New domain logic, a new API endpoint, or data crossing a module boundary | `dispatch-typed-model-check` |
+| An application service, simulation/dry-run, approval transition, audit event, connector, external API client, or future MCP-compatible tool | `dispatch-autonomy-guard` + `dispatch-typed-model-check` + `dispatch-llm-boundary-check` |
 | Mock/sample/seed data, or a stub/partial implementation | `dispatch-no-fake-functionality-check` |
 
 Example: a UI copy tweak triggers only `dispatch-mvp-scope-check`. A new hard constraint
@@ -90,7 +91,11 @@ triggers five of the seven.
    feature actually affects architecture, scheduling logic, operational side effects, or
    product scope beyond what was approved at step 6, stop and re-confirm rather than
    silently expanding the approved work.
-5. **Before step 12, if any applicable check is still FAIL** (not just an
+5. **A simulation writes state, an approval is reusable after its proposal/data changes, a
+   connector leaks vendor rules into the core, or a UI/API/tool handler bypasses the typed
+   application service boundary.** These violate the approved agent-ready architecture and require
+   correction or an explicit architecture decision before proceeding.
+6. **Before step 12, if any applicable check is still FAIL** (not just an
    already-answered NEEDS HUMAN DECISION). Do not commit a failing check — loop back to
    step 10 instead.
 
@@ -108,6 +113,11 @@ A feature is done when:
 - `/review` is clean.
 - No path introduced autonomous execution of a consequential operational action
   (`dispatch-autonomy-guard` PASS).
+- Any new boundary uses strict typed commands/results/errors; simulations are proven side-effect
+  free; approval is tied to an exact proposal version; and audit events identify the caller and
+  outcome.
+- Connectors contain only translation/integration behavior. UI, HTTP, and future tool adapters call
+  shared application services and do not duplicate or bypass decision logic.
 - Automated tests, strict type checking, linting, and formatting checks all pass. From
   `apps/api`, run `uv run pytest`, `uv run mypy`, `uv run ruff check .`, and
   `uv run ruff format --check .`.
@@ -150,8 +160,9 @@ roadmap schema, caps, persisted epic state, and resume workflow.
 Roadmap schema v2 requires a `stage` on every task. The supervisor validates it against
 `docs/BUILD_PLAN.md` before any model call: completed stages cannot be re-proposed, and planned
 later stages hard-stop unless the roadmap records a named, dated, reasoned human
-`plan_change_approval` for the exact stage. The active marker is currently `phase-3d`; this context
-integration does not authorize or begin Phase 3D implementation.
+`plan_change_approval` for the exact stage. The active marker is currently `phase-3d`. Slice 1 and
+Slice 2 are implemented, but no further objective, agent-ready service, connector, API, or later
+stage is authorized without its own approved spec.
 
 Planning reads `docs/PROJECT_DECISIONS.md` alongside the active `docs/BUILD_PLAN.md` stage and
 resolves those settled choices before asking a planning model. New choices are classified as

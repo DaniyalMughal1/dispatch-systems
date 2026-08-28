@@ -21,22 +21,28 @@ itself. If sources conflict, stop and ask a human.
 
 Do not implement or continue through a change to architecture, product scope, an approved spec,
 a public API or domain contract, a dependency, safety/autonomy behavior, build-stage order,
-HC1-HC13 semantics, solver objectives, feasibility semantics, or scheduler strategy. Present the
-specific decision and wait for explicit approval. Every feature also retains the approval gate in
-`docs/DEVELOPMENT_WORKFLOW.md`.
+HC1-HC13 semantics, solver objectives, feasibility semantics, scheduler strategy, application
+capability/tool contracts, connector boundaries, approval semantics, or external-agent access.
+Present the specific decision and wait for explicit approval. Every feature also retains the
+approval gate in `docs/DEVELOPMENT_WORKFLOW.md`.
 
 Never perform consequential transportation operations. Scheduling and hard constraints remain
-deterministic, typed, explainable, and independent from LLM functionality.
+deterministic, typed, explainable, and independent from LLM functionality. Simulation is
+side-effect-free. Consequential actions require explicit human approval tied to the exact
+proposal. Existing-system connectors, UI/API handlers, and future MCP-compatible tools are
+adapters over shared typed application services; none may contain or bypass scheduling rules.
 
 ## Current scope
 
-Phase 3D is the active build-plan stage, but this CodeRouter integration does not authorize or
-begin Phase 3D implementation. Do not implement `docs/specs/phase3d-slice1.md` unless a human
-separately approves that feature through the documented workflow.
+Phase 3D is the active build-plan stage. Slice 1 (SO1 maximum scheduled trips) and Slice 2 (SO2
+appointment-lateness minimization after fixing the SO1 optimum) are implemented. The next solver
+or objective change needs a new approved spec; do not infer SO3 or begin a later build-plan stage.
 
 Relevant scheduling code is under `apps/api/src/dispatch_api/` (`models.py`, `validation.py`,
-`travel.py`, and `constraints.py`) with tests under `apps/api/tests/`. Extend those foundations;
-do not duplicate them.
+`travel.py`, `constraints.py`, and `optimizer.py`) with tests under `apps/api/tests/`. Extend those
+foundations; do not duplicate them. Do not introduce API/MCP/agent abstractions during current
+optimizer work. `docs/BUILD_PLAN.md` places typed services and simulation later, and external-agent
+access after the MVP pilot.
 
 ## Required verification
 

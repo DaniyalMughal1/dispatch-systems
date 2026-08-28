@@ -1,5 +1,18 @@
 # Phase 3D Slice 1 — Deterministic Solver Skeleton
 
+## Status
+
+**Completed on 2026-08-25.** The approved slice is implemented in
+`apps/api/src/dispatch_api/optimizer.py` with tests in
+`apps/api/tests/test_optimizer.py`. The solver uses continuous integer time, fixed pairings,
+single-worker/fixed-seed deterministic CP-SAT, SO1 maximum scheduled trips, and post-solve
+`evaluate_pairing_sequence` verification.
+
+Phase 3D Slice 2 subsequently added SO2 appointment-lateness minimization after fixing the SO1
+optimum. That later objective does not change this historical Slice 1 scope. This completed spec
+does not authorize more optimizer objectives, application services, connectors, API/MCP tools, or
+other later build-plan work.
+
 ## Goal
 
 Build the first deterministic CP-SAT scheduling solver for Dispatch Systems using the existing domain models and hard-constraint layer.

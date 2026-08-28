@@ -1,78 +1,104 @@
 # Dispatch Systems — Product
 
-> This document is derived entirely from `CLAUDE.md` as it exists today. It contains no
-> product decisions beyond what `CLAUDE.md` already establishes. It will be expanded only
-> as actual product decisions are made — not in anticipation of them.
+## Product definition
 
-## What Dispatch Systems Is
+Dispatch Systems is an agent-ready decision-support layer for transportation operators. The
+initial MVP targets Canadian non-emergency medical, accessible, and contract transportation
+operators. It works with an operator's existing dispatch system instead of attempting to replace
+the system of record.
 
-Dispatch Systems is an AI operating layer for transportation operators. It is designed
-to integrate with an operator's existing dispatch operations rather than replace their
-entire dispatch platform.
+The product turns typed trips, drivers, vehicles, pairings, travel estimates, and operating rules
+into a validated optimized schedule. It explains assignments and exceptions, lets a dispatcher
+review proposed changes, and requires human approval before any consequential action.
 
-## Initial Target Customer
+## The problem
 
-The initial MVP targets Canadian non-emergency medical, accessible, and contract
-transportation operators.
+Operators need better planning and exception handling without a risky platform replacement.
+Their source data may arrive through CSV/Excel first and vendor APIs later. Dispatch Systems must
+normalize that data, run deterministic scheduling logic, and return inspectable recommendations
+that fit the operator's existing workflow.
 
-## The Problem Being Solved
+## Product surfaces
 
-Transportation operators need a way to bring AI-assisted analysis and recommendation
-into their operations without disrupting or replacing the dispatch platform they already
-run. Dispatch Systems is positioned as an added operating layer on top of existing
-operations: it analyzes operational data and produces recommendations, explanations, and
-flagged issues for a human to review — it does not take over dispatch.
+Dispatch Systems is one product with several callers around the same backend capabilities:
 
-## V1 Product Philosophy
+- **Human operator UI:** upload or sync data, generate or simulate a schedule, inspect reasons,
+  compare proposed changes, and approve an action.
+- **Existing-system connectors:** translate CSV/Excel or vendor data into canonical typed models,
+  and later send only approved outputs back through a connector.
+- **Typed application capabilities:** validate inputs, generate schedules, independently validate
+  results, simulate changes, compare outcomes, explain exceptions, and manage approvals.
+- **Future agent/tool interface:** expose approved capabilities through the versioned API and an
+  MCP-compatible adapter after safety, audit, authentication, and authorization foundations exist.
 
-- Build only what is necessary to validate the MVP — no speculative features, no
-  premature infrastructure, no functionality built for hypothetical future requirements.
-- Prefer simple, explicit implementations over abstraction layers, design patterns, or
-  frameworks that don't solve a real current problem.
-- Do not optimize for theoretical future scale at the expense of current clarity.
-- Correctness, traceability, and explainability matter more than cleverness — this
-  system handles operational decisions.
-- When choosing between a clever implementation and a simple one that's easy to inspect,
-  test, and explain, choose the simple one.
+The human UI and future tool interface are callers, not separate decision systems.
 
-## What Dispatch Systems Is Not
+## What agent-ready means
 
-- Not a replacement for an operator's existing dispatch platform — it integrates with
-  existing operations instead.
-- Not an autonomous dispatcher — it does not perform autonomous actions that could
-  affect real transportation operations.
-- Not an LLM-driven scheduler — hard scheduling constraints are never determined by an
-  LLM.
+Agent-ready means the product can later be operated safely by a human-facing UI or an authorized
+software agent because capabilities have strict schemas, deterministic behavior, dry-run support,
+clear errors, audit records, and approval gates.
 
-## The Human-Approval Principle
+It does **not** mean:
 
-The system may analyze, recommend, flag, rank, explain, and propose actions. It must not
-execute consequential operational actions without explicit approval. Operational
-recommendations must be presented to a human before execution — the MVP is a
-decision-support system, not an autonomous dispatcher.
+- putting an LLM inside the optimizer or validator;
+- building an agent framework during the current optimizer phase;
+- allowing a tool caller to write directly to the database or a vendor system;
+- letting an agent approve its own consequential proposal; or
+- maintaining different business logic for the UI, API, and MCP tools.
 
-## The Deterministic-Optimization / LLM Boundary
+## Decision boundary
 
-Scheduling and optimization logic must not depend on an LLM. Deterministic optimization
-belongs in dedicated scheduling/optimization modules.
+The deterministic core owns feasibility and optimization. It includes input validation, HC1-HC13,
+the CP-SAT optimizer, the independent schedule validator, and structured explanation facts. An LLM
+may translate unstructured input or explain those facts, but it cannot determine feasibility,
+change objectives, or manufacture an operational recommendation outside the typed services.
 
-LLMs may:
+## Human approval principle
 
-- interpret unstructured information
-- explain results
-- summarize issues
-- assist operators
-- produce human-readable reasoning
+The system may analyze, recommend, flag, rank, explain, simulate, and propose. Dispatching,
+cancelling, reassigning, notifying, or writing back to a live existing system requires explicit
+human approval for the exact proposal. Approval and execution outcomes are auditable. A changed or
+stale proposal must be reviewed again.
 
-LLMs must not be responsible for determining whether hard scheduling constraints are
-satisfied.
+## MVP workflow
 
-## Explicit High-Level MVP Exclusions
+```text
+CSV / Excel / existing dispatch system
+                 |
+          connector adapter
+                 |
+        canonical typed inputs
+                 v
+      validate -> optimize -> independently validate -> explain
+                 |
+          proposed schedule
+                 v
+        dispatcher reviews in UI
+                 |
+      approve export or revise inputs
+                 v
+     file export (MVP) / later approved connector write-back
+```
 
-- Speculative features, premature infrastructure, or functionality intended only for
-  hypothetical future requirements.
-- Autonomous execution of consequential operational actions.
-- LLM-based determination of hard scheduling constraints.
-- Customer segments outside Canadian non-emergency medical, accessible, and contract
-  transportation operators, for V1.
-- Replacing an operator's entire existing dispatch platform.
+The first integration can be CSV import/export. Vendor APIs remain adapters added only when a
+pilot customer and approved spec justify them.
+
+## MVP success
+
+With representative operator data, Dispatch Systems produces a deterministic schedule that
+maximizes the approved objectives, has zero independently validated hard-constraint violations,
+and gives a specific explanation for every assignment and unscheduled trip. A dispatcher can
+review, adjust, approve, and export the result without hidden manual repair or autonomous action.
+
+## Explicit MVP exclusions
+
+- External agent or MCP access. The MVP establishes reusable capability boundaries; exposure comes
+  after pilot validation and access-control work.
+- Autonomous operational execution.
+- LLM-based hard-constraint, feasibility, or optimization decisions.
+- Replacing an operator's existing dispatch platform.
+- Dynamic same-day re-optimization, ride pooling, or driver-vehicle pairing optimization unless a
+  later approved plan changes scope.
+- Authentication, billing, and multi-tenant administration before their checklist stages.
+- Customer segments outside the initial Canadian transportation focus.
