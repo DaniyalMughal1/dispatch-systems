@@ -421,11 +421,22 @@ without its own approved spec and the workflow approval gate.
 
 ## Explicitly not in scope for the current stage
 
-- Application services, HTTP endpoints, persistence, frontend, connectors, approval execution,
-  external agent access, or MCP tools.
+The active `api` stage may include only what the "API, persistence, and auditability" checklist
+section already assigns to it: a versioned typed scheduling HTTP API, thin controllers that reject
+unsupported/untrusted input at the boundary, the persistence and auditability the API stage itself
+requires, idempotency/retry handling the API stage itself requires, and contract/versioning/
+error-path tests. Everything else remains out of scope for this stage:
+
+- Frontend, CSV import, or any other inbound/outbound connector.
+- Authentication or authorization beyond whatever minimal caller/actor representation the approved
+  API spec may later require -- full authentication, scoped authorization, and credential lifecycle
+  remain separately scoped to the `access-control` stage.
+- External agent access, MCP tools, or vendor connectors.
+- Live GPS/real-time vehicle tracking, phone/voice AI, or billing.
+- Dynamic same-day re-optimization, ride pooling, driver-vehicle pairing optimization, or any new
+  optimizer objective.
 - Autonomous dispatch, cancellation, reassignment, notification, or live-system write-back.
 - Unapproved objective priorities or HC1-HC13 changes.
-- Dynamic same-day re-optimization, ride pooling, or driver-vehicle pairing optimization.
 
 ## Development loop
 
