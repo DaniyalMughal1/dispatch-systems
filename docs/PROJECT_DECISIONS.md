@@ -222,6 +222,66 @@ planning. These decisions are binding unless a human explicitly changes this fil
       "section": "Independent validator",
       "decision": "validate_schedule_or_raise() is not wired into optimizer.schedule() or any operational workflow during this stage. Automatic wiring is intentionally deferred until an application-service/CLI/API orchestration layer exists.",
       "rationale": "There is currently no caller layer in which to enforce optimizer.schedule() -> independent_validator.validate_schedule_or_raise() -> explanations/persistence/presentation; forcing that coupling into schedule() itself merely to satisfy roadmap wording would be premature and would blur the intended separation between schedule generation, independent correctness validation, and downstream presentation."
+    },
+    {
+      "id": "travel-provider-google-routes-chosen",
+      "section": "Travel provider",
+      "decision": "Google Routes API Compute Route Matrix is the first production TravelTimeProvider implementation, using TRAFFIC_UNAWARE (static) routing for V1.",
+      "rationale": "Chosen for product/engineering fit, mature routing infrastructure, and Canadian suitability -- explicitly not because it is cheaper. Mapbox was documented as materially cheaper at evaluation time (100,000 vs. 10,000 free elements/month; $2/1,000 vs. $5/1,000 past the free tier). Both vendors' pricing/quota figures are time-sensitive and must be re-verified before production use; neither is encoded into product logic."
+    },
+    {
+      "id": "travel-provider-contracts-unchanged",
+      "section": "Travel provider",
+      "decision": "TravelTimeProvider, TravelEstimate, and TravelTimeUnavailableError remain unchanged. BatchTravelTimeProvider is a new, additive Protocol. All vendor-specific request/response detail stays isolated inside apps/api/src/dispatch_api/production_travel/.",
+      "rationale": "No Google-specific type crosses the provider's public surface; the optimizer/validator continue depending only on the pre-existing internal abstraction, keeping the vendor choice replaceable."
+    },
+    {
+      "id": "travel-provider-batching-design",
+      "section": "Travel provider",
+      "decision": "optimizer.py receives only a narrow, additive prefetch hook (_enumerate_travel_pairs plus one isinstance(travel_time_provider, BatchTravelTimeProvider)-gated prefetch() call in _precompute_travel_arcs) -- no change to HC1-HC13, SO1/SO2, or schedule()'s public signature. Existing non-batch providers (FakeTravelTimeProvider, SampleTravelTimeProvider) are unaffected; schedule() output is proven byte-identical with and without a batch-capable provider.",
+      "rationale": "Cache-only deduplication was judged insufficient for a production provider given the measured distinct-pair counts (see travel-provider-measured-batching); true matrix batching was required without coupling the optimizer to any specific vendor."
+    },
+    {
+      "id": "travel-provider-measured-batching",
+      "section": "Travel provider",
+      "decision": "Measured, not estimated: normal (30 trips/6 pairings) needs 767 distinct pairs, batched into 66 matrix requests (~36x fewer round-trips than 2,392 unbatched calls). stress (60 trips/12 pairings) needs 5,040 distinct pairs, batched into 132 matrix requests (~334x fewer than 44,110 unbatched calls). This permanently corrects the travel-provider spec's original ~9-request estimate for stress, which assumed ideal origin-packing; the real algorithm's pair space is fragmented across many origins with moderate destination counts each, not concentrated in a few large groups. 132 is the number of record.",
+      "rationale": "The spec's own principle (measure, don't optimize blindly) applies to its own estimates too -- an unverified back-of-envelope number does not get to stand once the real implementation contradicts it."
+    },
+    {
+      "id": "travel-provider-rate-scale",
+      "section": "Travel provider",
+      "decision": "Batching is bounded sequential/paced, never concurrent -- no async/concurrency subsystem was introduced. Google's documented 3,000-elements-per-minute rate limit and 625-element-per-request cap are treated as time-sensitive vendor facts requiring re-verification, not permanent guarantees. Real operator-scale routing cost/latency remains unproven. The underlying optimizer-side O(trips^2)-style pair growth (docs/PROJECT_DECISIONS.md's sample-datasets Discoveries section) is not solved by this stage -- batching reduces HTTP round-trips for a given pair count, it does not reduce the pair count itself.",
+      "rationale": "Honest scope boundary: this stage makes routing lookups cheap and fast for a given schedule size; it does not make the scheduling architecture scale to arbitrarily large operator fleets."
+    },
+    {
+      "id": "travel-provider-cache-design",
+      "section": "Travel provider",
+      "decision": "In-process, provider-instance-scoped cache only -- no Redis or persistent cache. Positive TTL 24h, negative TTL 5min (unavailable routes ARE negatively cached). Cache key: origin/destination coordinates, routing mode, provider version. Departure time is intentionally absent from the key because V1 uses static/TRAFFIC_UNAWARE routing only.",
+      "rationale": "Matches the measured redundancy this stage found (repeated identical pair lookups across pairings within one schedule() run) without adding distributed-cache infrastructure no current deployment needs."
+    },
+    {
+      "id": "travel-provider-failure-handling",
+      "section": "Travel provider",
+      "decision": "Every failure mode -- timeout, transient provider failure (5xx/connection error), 429 rate-limit exhaustion, permanent 4xx, no route found, missing/failed matrix cell, malformed response, and exhausted prefetch operation budget -- becomes the existing, unmodified TravelTimeUnavailableError. No travel time is ever fabricated.",
+      "rationale": "Preserves the single coherent 'could not produce an estimate' failure contract constraints.py/optimizer.py/independent_validator.py/explanations.py already rely on -- confirmed to require zero downstream code changes."
+    },
+    {
+      "id": "travel-provider-timeout-retry-bounds",
+      "section": "Travel provider",
+      "decision": "10s per-request timeout (3s connect), up to 3 attempts with capped exponential backoff (Retry-After honored but capped at 10s), and a 120s overall prefetch() operation deadline (DISPATCH_TRAVEL_PROVIDER_MAX_OPERATION_SECONDS) beyond which unresolved pairs are negatively cached rather than awaited further.",
+      "rationale": "Guarantees a per-request timeout x retry count x many chunks can never compose into an effectively unbounded schedule-generation wait."
+    },
+    {
+      "id": "travel-provider-security-config",
+      "section": "Travel provider",
+      "decision": "DISPATCH_GOOGLE_ROUTES_API_KEY is required and fails loudly (MissingApiKeyError) at provider construction if unset. No real key is committed anywhere; .env.example carries only the empty variable name. The key is never logged, including in error messages.",
+      "rationale": "Matches CLAUDE.md's no-fake-functionality principle -- the provider never silently falls back to a fake/degraded mode when misconfigured."
+    },
+    {
+      "id": "travel-provider-not-live-verified",
+      "section": "Travel provider",
+      "decision": "GoogleRoutesTravelTimeProvider is implemented and tested against mocked HTTP behavior only (29 production-travel tests, 5 optimizer batching-regression tests, full backend suite 258 passed/9 deselected, opt-in benchmark suite 8/8 passed). It has NOT been live-verified against the real Google Routes API -- no DISPATCH_GOOGLE_ROUTES_API_KEY was configured during this stage, so the opt-in live_provider-marked smoke test skipped rather than passed. It must not be described as live-verified, production-proven, or pilot-ready.",
+      "rationale": "The absence of a locally configured API key is not evidence of successful live validation; claiming otherwise would misrepresent what was actually tested. Live verification is recorded as a new, explicitly unchecked MVP-pilot-gate requirement."
     }
   ]
 }
@@ -337,3 +397,73 @@ planning. These decisions are binding unless a human explicitly changes this fil
 - Validator runtime is negligible against solve time: ~0.0001s (`normal`) to ~0.0002s (`stress`),
   against solve times up to ~18.7s.
 - No existing optimizer/constraint bugs were discovered during this stage.
+
+## Travel provider
+
+- Google Routes API `Compute Route Matrix` (`TRAFFIC_UNAWARE`, static routing) is the first
+  production `TravelTimeProvider` implementation. Chosen for product/engineering fit, not cost --
+  Mapbox was documented as materially cheaper at evaluation time; both vendors' figures are
+  time-sensitive and must be re-verified before production use.
+- `TravelTimeProvider`, `TravelEstimate`, and `TravelTimeUnavailableError` remain unchanged.
+  `BatchTravelTimeProvider` is a new, additive Protocol. All vendor-specific detail stays isolated
+  inside `apps/api/src/dispatch_api/production_travel/`.
+- `optimizer.py` received only a narrow, additive prefetch hook
+  (`_enumerate_travel_pairs` + one `isinstance`-gated `prefetch()` call in
+  `_precompute_travel_arcs`) -- no HC1-HC13, SO1/SO2, or public-signature change. Existing
+  non-batch providers are unaffected; `schedule()` output is proven byte-identical with and without
+  a batch-capable provider.
+- **Measured, not estimated**: `normal` (30 trips/6 pairings) needs 767 distinct pairs, batched
+  into 66 matrix requests (~36x fewer round-trips than 2,392 unbatched calls). `stress` (60/12)
+  needs 5,040 distinct pairs, batched into **132** matrix requests (~334x fewer than 44,110
+  unbatched calls) -- this permanently corrects the travel-provider spec's original ~9-request
+  estimate for `stress`, which assumed ideal origin-packing that the real, more fragmented pair
+  space does not achieve. 132 is the number of record.
+- Batching is bounded sequential/paced, never concurrent -- no async/concurrency subsystem was
+  added. Google's rate-limit/element-cap figures are treated as time-sensitive vendor facts. Real
+  operator-scale routing cost/latency remains unproven, and the underlying optimizer-side pair
+  growth this stage reduces round-trips for (not the pair count itself) remains a known, separately
+  tracked future scale concern.
+- Cache: in-process, provider-instance-scoped only (no Redis/persistent cache). Positive TTL 24h,
+  negative TTL 5min (unavailable routes ARE negatively cached). Key: origin/destination
+  coordinates, routing mode, provider version -- departure time intentionally absent (V1 is static).
+- Every failure mode (timeout, transient 5xx/429, permanent 4xx, no route, missing/failed matrix
+  cell, malformed response, exhausted prefetch budget) becomes the existing, unmodified
+  `TravelTimeUnavailableError` -- no travel time is ever fabricated. Zero downstream code changes
+  were needed in `constraints.py`, `optimizer.py`'s HC path, `independent_validator.py`, or
+  `explanations.py`.
+- Bounds: 10s per-request timeout (3s connect), up to 3 attempts with capped backoff, and a 120s
+  overall `prefetch()` operation deadline (`DISPATCH_TRAVEL_PROVIDER_MAX_OPERATION_SECONDS`) beyond
+  which unresolved pairs are negatively cached rather than awaited further.
+- `DISPATCH_GOOGLE_ROUTES_API_KEY` is required, fails loudly if unset, is never logged, and no real
+  key is committed anywhere (`.env.example` carries only the empty variable name).
+
+### Not yet live-verified (stated precisely, not glossed over)
+
+`GoogleRoutesTravelTimeProvider` is implemented and tested against **mocked** HTTP behavior only.
+It has **not** been live-verified against the real Google Routes API -- no
+`DISPATCH_GOOGLE_ROUTES_API_KEY` was configured during this stage, so the opt-in
+`live_provider`-marked smoke test **skipped**, it did not pass against a real request. It must not
+be described as live-verified, production-proven, or pilot-ready. Live verification is a new,
+explicitly unchecked requirement in `docs/BUILD_PLAN.md`'s MVP pilot gate.
+
+### Discoveries (factual notes, not current blockers)
+
+- `TravelEstimateCache` initially used the real system clock (`time.monotonic()`) internally
+  instead of an injectable one, breaking testable TTL expiry -- caught immediately by the first
+  cache-expiry test run and fixed by threading `now_fn` through the cache constructor.
+- The original ~9-matrix-request estimate for `stress` was wrong; the real, measured count is 132,
+  because the sparse pair set is fragmented across many origin groups rather than concentrated in a
+  few large ones.
+- Matrix batching dramatically reduces HTTP round-trips (36x-334x measured) but does **not** solve
+  the underlying optimizer/routing pair-growth problem -- that remains a separate, unresolved scale
+  concern.
+- No pre-existing `optimizer.py`/`constraints.py`/`independent_validator.py`/`explanations.py` bugs
+  were discovered during this stage.
+
+### Measured evidence
+
+- 29 production-travel tests passed; 5 optimizer batching-regression tests passed.
+- Full backend suite: 258 passed, 9 deselected.
+- Opt-in `benchmark` suite: 8/8 passed.
+- Opt-in `live_provider` test: 1 skipped (no API key configured -- not a pass).
+- `ruff format --check`/`ruff check`/`mypy`: all clean.

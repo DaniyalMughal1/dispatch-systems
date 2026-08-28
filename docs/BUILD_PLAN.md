@@ -18,7 +18,7 @@ Keep stage IDs stable because the supervisor validates roadmaps against this blo
 ```json supervisor-build-plan
 {
   "version": 1,
-  "current_stage": "travel-provider",
+  "current_stage": "application-services",
   "stages": [
     {"id": "phase-0", "title": "Repository foundation", "status": "complete", "summary": "Repository, backend tooling, governing rules, product context, architecture record, and development workflow."},
     {"id": "phase-1", "title": "Supervisor workflow", "status": "complete", "summary": "Bounded orchestration, risk routing, human approval, validation, review, commit, state, and context/decision caches."},
@@ -31,7 +31,7 @@ Keep stage IDs stable because the supervisor validates roadmaps against this blo
     {"id": "explanations", "title": "Deterministic explanations", "status": "complete", "summary": "Typed ScheduledFactCode/UnscheduledReasonCode facts for every assignment and unscheduled trip via dispatch_api.explanations.explain_result(), strictly downstream of schedule(). No rendering, API, persistence, or agent layer added."},
     {"id": "sample-datasets", "title": "Representative sample datasets", "status": "complete", "summary": "Five clearly labelled representative synthetic datasets (tiny, normal, wheelchair-heavy, impossible, stress) with internally reviewed and measured expected results against the real optimizer. Not operator-reviewed -- no external transportation operator or dispatcher has evaluated these datasets; that comparison remains a future pilot-readiness requirement."},
     {"id": "independent-validator", "title": "Independent schedule validator", "status": "complete", "summary": "dispatch_api.independent_validator.validate_schedule/validate_schedule_or_raise independently verify HC1-HC13 compliance and result-integrity invariants against a produced SchedulingResult -- never imports optimizer.py or OR-Tools. Not wired into optimizer.schedule() or any operational workflow yet; that integration is deferred to the application-services stage."},
-    {"id": "travel-provider", "title": "Production travel provider", "status": "planned", "summary": "Implement the approved real travel-time provider behind the existing abstraction."},
+    {"id": "travel-provider", "title": "Production travel provider", "status": "complete", "summary": "dispatch_api.production_travel.GoogleRoutesTravelTimeProvider implements the existing, unmodified TravelTimeProvider Protocol against Google Routes API Compute Route Matrix with in-process caching, bounded timeout/retry, and additive batch-prefetch. Fully covered by mocked-transport tests (29) and optimizer regression tests (5); NOT yet live-verified against the real Google Routes API -- no DISPATCH_GOOGLE_ROUTES_API_KEY was configured, so the opt-in live smoke test was skipped, not passed. Not pilot-ready until that live verification runs."},
     {"id": "application-services", "title": "Typed application services", "status": "planned", "summary": "Expose validated scheduling use cases through typed services shared by UI, API, and future tool adapters."},
     {"id": "simulation", "title": "Simulation and comparison", "status": "planned", "summary": "Add side-effect-free dry-run and comparison operations with typed impact and validation results."},
     {"id": "api", "title": "Scheduling API", "status": "planned", "summary": "Expose the approved services through versioned typed HTTP contracts; controllers contain no business logic."},
@@ -51,12 +51,12 @@ Keep stage IDs stable because the supervisor validates roadmaps against this blo
 
 ## Current status
 
-Phase 3D, the optimization-quality closeout, the explanations stage, the sample-datasets stage, and
-the independent-validator stage are all complete. `travel-provider` is the active build-plan stage.
-The repository contains typed models, IV1-IV9, HC1-HC13, `TravelTimeProvider`,
-`evaluate_pairing_sequence`, `dispatch_api.optimizer.schedule`,
-`dispatch_api.explanations.explain_result`, the `sample_data` representative-dataset package, and
-`dispatch_api.independent_validator`.
+Phase 3D, the optimization-quality closeout, the explanations stage, the sample-datasets stage, the
+independent-validator stage, and the travel-provider stage are all complete. `application-services`
+is the active build-plan stage. The repository contains typed models, IV1-IV9, HC1-HC13,
+`TravelTimeProvider`, `evaluate_pairing_sequence`, `dispatch_api.optimizer.schedule`,
+`dispatch_api.explanations.explain_result`, the `sample_data` representative-dataset package,
+`dispatch_api.independent_validator`, and `dispatch_api.production_travel`.
 
 - Slice 1 is complete: CP-SAT schedules trips onto fixed driver-vehicle pairings, maximizes trip
   count, is deterministic, and revalidates solved sequences.
@@ -130,6 +130,52 @@ The repository contains typed models, IV1-IV9, HC1-HC13, `TravelTimeProvider`,
   -> explanations/persistence/presentation`; see the new unchecked item under "Shared product
   capabilities" below. `optimizer.py`'s own existing post-solve `evaluate_pairing_sequence`
   verification is unchanged and not weakened.
+- Travel-provider closeout is accepted on this basis:
+  `dispatch_api.production_travel.GoogleRoutesTravelTimeProvider` satisfies the existing,
+  **unmodified** `TravelTimeProvider` Protocol against Google Routes API's `Compute Route Matrix`
+  endpoint (`TRAFFIC_UNAWARE`/static routing for V1) -- no change to `TravelEstimate` or
+  `TravelTimeUnavailableError`, and no vendor-specific type crosses the provider's public surface.
+  An additive `BatchTravelTimeProvider` Protocol (`travel.py`) plus a narrow, isinstance-gated touch
+  to `optimizer.py`'s `_precompute_travel_arcs` (`_enumerate_travel_pairs` + one conditional
+  `prefetch()` call) batches travel lookups by shared origin into 625-element-capped matrix
+  requests, paced sequentially (never concurrently) against Google's documented 3,000-elements/
+  minute rate limit -- measured at `normal` (30 trips/6 pairings): 767 distinct pairs -> 66 matrix
+  requests (~36x fewer round-trips than 2,392 unbatched calls); `stress` (60/12): 5,040 distinct
+  pairs -> 132 matrix requests (~334x fewer than 44,110 unbatched calls). **Correction to an earlier
+  estimate**: this stage's own spec speculated ~9 matrix requests for `stress` assuming ideal
+  origin-packing; the real, measured count is 132, because the pair space is fragmented across many
+  origins with moderate destination counts rather than concentrated in a few large groups -- the
+  132 figure is the one that stands, permanently correcting the earlier estimate. Every failure mode
+  (timeout, transient 5xx/429, permanent 4xx, malformed response, no route, missing/failed matrix
+  cell, exhausted prefetch operation budget) becomes the existing `TravelTimeUnavailableError`,
+  propagating unchanged through `constraints.py`, `optimizer.py`, `independent_validator.py`, and
+  `explanations.py` -- no travel time is ever fabricated. Bounded, non-hanging behavior: 10s
+  per-request timeout, up to 3 attempts with capped backoff, and a 120s overall `prefetch()`
+  operation deadline (`DISPATCH_TRAVEL_PROVIDER_MAX_OPERATION_SECONDS`) beyond which any
+  not-yet-fetched pair is negatively cached rather than awaited indefinitely. In-process,
+  provider-instance-scoped cache only (positive TTL 24h, negative TTL 5min, no Redis/persistent
+  cache), keyed by origin/destination coordinates, routing mode, and provider version -- departure
+  time intentionally absent because V1 is static. `DISPATCH_GOOGLE_ROUTES_API_KEY` is required and
+  fails loudly if unset; no real key is committed anywhere; the key is never logged. **Cost finding,
+  corrected from the original draft**: Mapbox was documented as materially cheaper at evaluation time
+  (100,000 vs. 10,000 free elements/month; $2/1,000 vs. $5/1,000 past the free tier) -- Google was
+  still selected for product/engineering fit, mature routing infrastructure, Canadian suitability,
+  and a clean same-vendor path to traffic-aware routing if ever separately approved, not because it
+  was cheaper; both vendors' pricing/quota figures are time-sensitive and must be re-verified before
+  production use. **Verification status, stated precisely**: 29 mocked-transport provider tests and
+  5 optimizer batching-regression tests all pass, the full backend suite is green (258 passed, 9
+  deselected), and the opt-in `benchmark` suite passes (8/8) -- but the provider has **not** been
+  live-verified against the real Google Routes API. No `DISPATCH_GOOGLE_ROUTES_API_KEY` was
+  configured during this stage, so the opt-in `live_provider`-marked smoke test **skipped**, it did
+  not pass against a real request. This is not described as live-verified, production-proven, or
+  pilot-ready -- that verification is a new, explicitly unchecked requirement in the MVP pilot gate
+  below. Real operator-scale routing cost/latency remains unproven, and the underlying
+  optimizer-side pair-growth cost this stage's batching reduces round-trips for (but does not fix)
+  remains a known, separately-tracked future scale concern
+  (`docs/PROJECT_DECISIONS.md`'s "Discoveries" section). No pre-existing optimizer/constraint/
+  validator/explanation bugs were found during this stage; one real bug was found and fixed in this
+  stage's own new code (`TravelEstimateCache` initially used the real system clock instead of an
+  injectable one, breaking testable TTL expiry -- fixed by threading `now_fn` through it).
 - No API, persistence, production connector, UI, application-service layer, simulation service,
   audit store, approval store, or agent/MCP surface exists.
 
@@ -171,8 +217,11 @@ without its own approved spec and the workflow approval gate.
   (`dispatch_api.independent_validator`, `docs/specs/independent-validator.md`).
 - [x] Provide a fail-loud independent-validation mechanism for hard-constraint or result-integrity
   violations (`validate_schedule_or_raise` / `ScheduleValidationError`).
-- [ ] Add the approved production travel provider behind `TravelTimeProvider`, including timeout,
-  unavailable-route, caching, and provenance behavior.
+- [x] Add the approved production travel provider behind `TravelTimeProvider`, including timeout,
+  unavailable-route, caching, and provenance behavior
+  (`dispatch_api.production_travel.GoogleRoutesTravelTimeProvider`,
+  `docs/specs/travel-provider.md`). Mocked-transport and optimizer-regression tests only -- see the
+  MVP pilot gate for the still-unchecked live-verification requirement.
 
 ### Shared product capabilities (agent-ready foundation, not an agent layer)
 
@@ -226,6 +275,12 @@ without its own approved spec and the workflow approval gate.
 - [ ] Confirm every assignment and exception is understandable to a dispatcher.
 - [ ] Confirm no consequential action occurs without human approval and a complete audit trail.
 - [ ] Confirm the operator can import, review, adjust, approve, and export without hidden repair.
+- [ ] Run the opt-in live Google Routes provider smoke test with an authorized API key and confirm
+  real request/response compatibility before any pilot or production workflow relies on
+  `GoogleRoutesTravelTimeProvider`. Mocked-transport coverage (29 tests) and optimizer-regression
+  coverage (5 tests) are complete; live-provider verification is still pending -- the absence of a
+  locally configured API key during the travel-provider stage is not, and must never be represented
+  as, successful live validation.
 
 ### Post-MVP external agent access
 

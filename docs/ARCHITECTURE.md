@@ -24,7 +24,15 @@ verify HC1-HC13 compliance and typed result invariants against a produced `Sched
 never importing `optimizer.py` or OR-Tools, and never calling `evaluate_pairing_sequence` (the
 validator reconstructs routes and orchestration on its own; see
 `docs/PROJECT_DECISIONS.md`'s "Independent validator" section). Not yet wired into `schedule()` or
-any operational workflow. `docs/BUILD_PLAN.md`'s active stage is now `travel-provider`.
+any operational workflow. The travel-provider stage is also complete:
+`dispatch_api.production_travel.GoogleRoutesTravelTimeProvider` implements the existing,
+unmodified `TravelTimeProvider` against Google Routes API's `Compute Route Matrix` endpoint, with
+an additive `BatchTravelTimeProvider`/`prefetch()` capability and a narrow, isinstance-gated touch
+to `optimizer.py`'s `_precompute_travel_arcs` (see `docs/PROJECT_DECISIONS.md`'s "Travel provider"
+section for the measured batching counts and full design). Covered by mocked-transport and
+optimizer-regression tests only -- **not yet live-verified** against the real Google Routes API; no
+`DISPATCH_GOOGLE_ROUTES_API_KEY` was configured during this stage. `docs/BUILD_PLAN.md`'s active
+stage is now `application-services`.
 
 No HTTP scheduling API, database, production connector, operator frontend, approval store, audit
 store, agent tool interface, or MCP server exists yet. The approved architecture below defines

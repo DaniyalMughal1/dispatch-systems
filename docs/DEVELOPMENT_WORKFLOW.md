@@ -161,15 +161,17 @@ Roadmap schema v2 requires a `stage` on every task. The supervisor validates it 
 `docs/BUILD_PLAN.md` before any model call: completed stages cannot be re-proposed, and planned
 later stages hard-stop unless the roadmap records a named, dated, reasoned human
 `plan_change_approval` for the exact stage. `phase-3d`, `optimization-quality`, `explanations`,
-`sample-datasets`, and `independent-validator` are complete and closed (SO1/SO2 accepted as the
-objective set for the current MVP, no SO3; `dispatch_api.explanations.explain_result` produces typed
-facts strictly downstream of `schedule()`, no rendering/API/persistence/agent layer; five explicitly
-SYNTHETIC representative datasets exist with internally reviewed, measured expected outcomes -- not
-operator-reviewed; `dispatch_api.independent_validator` independently verifies HC1-HC13 and
-result-integrity invariants, never importing `optimizer.py` or OR-Tools, not yet wired into
-`schedule()` or any workflow). The active marker is now `travel-provider`, but that stage — or any
-agent-ready service, connector, API, or later stage — is not authorized without its own approved
-spec.
+`sample-datasets`, `independent-validator`, and `travel-provider` are complete and closed (SO1/SO2
+accepted as the objective set for the current MVP, no SO3; `dispatch_api.explanations.explain_result`
+produces typed facts strictly downstream of `schedule()`, no rendering/API/persistence/agent layer;
+five explicitly SYNTHETIC representative datasets exist with internally reviewed, measured expected
+outcomes -- not operator-reviewed; `dispatch_api.independent_validator` independently verifies
+HC1-HC13 and result-integrity invariants, never importing `optimizer.py` or OR-Tools, not yet wired
+into `schedule()` or any workflow; `dispatch_api.production_travel.GoogleRoutesTravelTimeProvider`
+implements the existing `TravelTimeProvider` against Google Routes API with additive batching,
+mocked-transport/optimizer-regression tested only, **not yet live-verified**). The active marker is
+now `application-services`, but that stage — or any agent-ready service, connector, API, or later
+stage — is not authorized without its own approved spec.
 
 Planning reads `docs/PROJECT_DECISIONS.md` alongside the active `docs/BUILD_PLAN.md` stage and
 resolves those settled choices before asking a planning model. New choices are classified as
