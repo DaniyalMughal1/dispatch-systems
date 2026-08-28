@@ -18,7 +18,7 @@ Keep stage IDs stable because the supervisor validates roadmaps against this blo
 ```json supervisor-build-plan
 {
   "version": 1,
-  "current_stage": "csv-import",
+  "current_stage": "frontend",
   "stages": [
     {"id": "phase-0", "title": "Repository foundation", "status": "complete", "summary": "Repository, backend tooling, governing rules, product context, architecture record, and development workflow."},
     {"id": "phase-1", "title": "Supervisor workflow", "status": "complete", "summary": "Bounded orchestration, risk routing, human approval, validation, review, commit, state, and context/decision caches."},
@@ -36,7 +36,7 @@ Keep stage IDs stable because the supervisor validates roadmaps against this blo
     {"id": "simulation", "title": "Simulation and comparison", "status": "complete", "summary": "dispatch_api.services.compare_proposals(baseline, candidate) -> ProposalComparison adds deterministic proposal comparison alongside the already-complete side-effect-free dry-run (simulate_schedule). Pure, side-effect-free, independent of simulate_schedule/generate_schedule; never re-runs optimization or validation; never mutates or recomputes fingerprints. Factual metric deltas and typed assignment/exception change facts are always returned; objective (SO1/SO2) preference is withheld as NOT_COMPARABLE unless input_fingerprint, objective_set, operating_day, and fingerprint-schema semantics all match. No SO3, no LLM/natural-language summary, no combined simulate_and_compare service."},
     {"id": "api", "title": "Scheduling API", "status": "complete", "summary": "POST /v1/schedules/generate, /simulate, /compare and GET /healthz over the existing dispatch_api.services layer -- controllers are transport-only, call exactly one dispatch_api.services function each, and never orchestrate optimizer/independent_validator/explanations directly (enforced by a static tripwire test). Introduces the api stage's own minimum persistence (scheduling_requests, proposals, idempotency_records, audit_events -- PostgreSQL/SQLAlchemy 2.x/Alembic, no SQLModel) with database-constraint-authoritative idempotency and strict success-path transaction atomicity. /compare accepts persisted proposal IDs only, never client-submitted schedule/explanation payloads. No auth, caller identity remains NULL."},
     {"id": "database", "title": "Persistence and audit records", "status": "complete", "summary": "The api stage already delivered this stage's independently actionable core persistence (PostgreSQL/SQLAlchemy 2.x/Alembic, scheduling_requests/proposals/idempotency_records/audit_events, immutable proposal persistence, atomic transaction/audit semantics, PostgreSQL integration coverage). This stage performed the persistence correctness/completion work the database-stage gap analysis found missing: fixed the idempotency-expiry reclaim bug (recursive INSERT retry against a still-existing expired primary key -> RecursionError -> 500), replaced with a non-recursive, database-authoritative conditional-UPDATE reclaim; added the permanent Alembic upgrade/downgrade/upgrade regression test the original spec's file plan named but never got; added direct regression coverage for the already-promised scheduling_requests dedup guarantee. Closes based on repository reality, not because approval/execution/actor-identity/routing-snapshot persistence exists -- none of that was added, and none of it is claimed. Those remain owned by approval-workflow, execution/connector, access-control, and future provider work respectively."},
-    {"id": "csv-import", "title": "CSV import connector", "status": "planned", "summary": "Map trips, drivers, and vehicles into canonical models with source IDs and explicit validation feedback."},
+    {"id": "csv-import", "title": "CSV import connector", "status": "complete", "summary": "dispatch_api.connectors.csv.import_csv_bundle maps a fixed-schema CSV bundle (metadata/trips/vehicles/drivers/pairings, optional vehicle_type_compatibility) into the existing canonical SchedulingRequest via a two-pass structural-then-canonical design, returning typed row/import-level errors and typed ImportProvenance/RowProvenance -- durable persistence of that provenance is not part of this stage (no caller exists yet); see docs/PROJECT_DECISIONS.md's \"CSV import connector\" section."},
     {"id": "frontend", "title": "Operator frontend", "status": "planned", "summary": "Let an operator import data, generate or simulate a schedule, compare results, and inspect explanations."},
     {"id": "manual-overrides", "title": "Manual overrides", "status": "planned", "summary": "Allow typed, traceable operator changes followed by revalidation and re-simulation."},
     {"id": "approval-workflow", "title": "Operational approval", "status": "planned", "summary": "Bind explicit human approval to the exact proposal and input/data version before any consequential action."},
@@ -53,12 +53,13 @@ Keep stage IDs stable because the supervisor validates roadmaps against this blo
 
 Phase 3D, the optimization-quality closeout, the explanations stage, the sample-datasets stage, the
 independent-validator stage, the travel-provider stage, the application-services stage, the
-simulation stage, the api stage, and the database stage are all complete. `csv-import` is the active
-build-plan stage. The repository contains typed models,
+simulation stage, the api stage, the database stage, and the csv-import stage are all complete.
+`frontend` is the active build-plan stage. The repository contains typed models,
 IV1-IV9, HC1-HC13, `TravelTimeProvider`, `evaluate_pairing_sequence`,
 `dispatch_api.optimizer.schedule`, `dispatch_api.explanations.explain_result`, the `sample_data`
 representative-dataset package, `dispatch_api.independent_validator`,
-`dispatch_api.production_travel`, `dispatch_api.services`, and `dispatch_api.api`.
+`dispatch_api.production_travel`, `dispatch_api.services`, `dispatch_api.api`, and
+`dispatch_api.connectors.csv`.
 
 - Slice 1 is complete: CP-SAT schedules trips onto fixed driver-vehicle pairings, maximizes trip
   count, is deterministic, and revalidates solved sequences.
@@ -375,8 +376,34 @@ representative-dataset package, `dispatch_api.independent_validator`,
   fix itself was additionally manually verified directly against that same instance;
   `ruff format --check`/`ruff check`/`mypy` (83 source files) all clean. No bug was found in any
   other, previously-closed stage.
+- CSV-import closeout is accepted on this basis: `dispatch_api.connectors.csv.import_csv_bundle`
+  (`docs/specs/csv-import.md`) is the first inbound connector -- a pure adapter, never calling
+  `dispatch_api.optimizer` or `dispatch_api.services` (enforced by a static tripwire test), mapping
+  a fixed-schema CSV bundle (required `metadata.csv`/`trips.csv`/`vehicles.csv`/`drivers.csv`/
+  `pairings.csv`, optional `vehicle_type_compatibility.csv`) into the existing, unmodified
+  `SchedulingRequest`. A two-pass design (structural, then canonical) accumulates every row-level
+  and import-level error it can find before failing; a structural pass that finds any error skips
+  the canonical pass entirely, and a canonical pass runs the existing, unmodified
+  `validate_scheduling_request()` with zero duplicated IV1-IV9 logic, mapping each violation back to
+  its exact source row via an internal id-to-provenance table. All-or-nothing: no
+  `SchedulingRequest` is ever returned when any row or canonical error exists, and no bad row is
+  ever silently dropped in favor of scheduling the remainder. CSV source IDs are used directly as
+  canonical `TripId`/`VehicleId`/`DriverId`, explicitly scoped to the imported bundle only -- never
+  claimed globally unique across operators, imports, or days. The connector returns typed
+  `ImportProvenance`/`RowProvenance` (source filenames, row numbers, source entity IDs, per-file
+  SHA-256 hashes, a deterministic bundle fingerprint, and an `import_id`/`imported_at` pair) on
+  every result, satisfying "preserve external source IDs and import provenance" **at the connector
+  boundary** -- this closeout does **not** claim durable database persistence of that provenance
+  exists; no caller (HTTP, UI, or otherwise) is wired up yet to persist it, and none was added this
+  stage. See `docs/PROJECT_DECISIONS.md`'s "CSV import connector" section for the complete settled
+  design, including the datetime/coordinate/duplicate/reference rules, the compatibility-file
+  directionality contract, and the two implementation-time findings (neither a product defect).
+  **Verification**: 36 new connector tests pass, covering all 32 approved test requirements; the
+  full backend suite is green (399 passed, 14 deselected, unchanged tier composition); the existing
+  opt-in `benchmark` suite is unaffected (8/8 passed); `ruff format --check`/`ruff check`/`mypy` are
+  all clean across 91 source files; no bug was found in any other, previously-closed stage.
 - No persistence beyond the database stage's own four tables, production connector, UI, approval
-  store, or agent/MCP surface exists.
+  store, or agent/MCP surface exists. The csv-import connector adds no schema change of its own.
 
 ## Master checklist
 
@@ -506,9 +533,32 @@ without its own approved spec and the workflow approval gate.
 
 ### Existing-system connectors and human operator workflow
 
-- [ ] Implement CSV import as the first inbound connector; map external columns to canonical typed
-  models and return row-level validation errors without contaminating the core with CSV concepts.
-- [ ] Preserve external source IDs and import provenance for later reconciliation.
+- [x] Implement CSV import as the first inbound connector; map external columns to canonical typed
+  models and return row-level validation errors without contaminating the core with CSV concepts
+  (`dispatch_api.connectors.csv.import_csv_bundle`, `docs/specs/csv-import.md`).
+- [x] Preserve external source IDs and import provenance for later reconciliation **in the
+  connector's own result contract** — every `import_csv_bundle` call returns typed
+  `ImportProvenance`/`RowProvenance` (source filenames, row numbers, source entity IDs, per-file
+  and bundle content hashes, import identity/timestamp). This is **not** durable database
+  persistence — no persisted-provenance table or upload workflow exists yet; see the new unchecked
+  item immediately below.
+- [ ] Durably persist connector-produced `ImportProvenance`/`RowProvenance` (or an equivalent
+  lossless representation of source references) once a persistent CSV upload/import workflow is
+  introduced, so that provenance is not discarded before reconciliation or downstream operational
+  use. Owned by whichever future stage adds a real caller (HTTP endpoint, UI, or CLI) to
+  `import_csv_bundle` — not built by the `csv-import` connector stage itself.
+- [ ] Add an HTTP/UI upload workflow for CSV import (e.g. a multipart endpoint) — deliberately not
+  built by the `csv-import` connector stage; the connector is a reusable library capability first.
+- [ ] Support XLSX or other non-CSV spreadsheet import formats, if a real operator need justifies
+  it — not built in the CSV-only V1 connector.
+- [ ] Globally namespace imported entity identity beyond request/bundle scope, if a future
+  multi-operator reconciliation model requires it — not needed under the current, approved
+  request-scoped `TripId`/`VehicleId`/`DriverId` semantics (`docs/PROJECT_DECISIONS.md`'s "CSV
+  import connector" section, ID scope decision).
+- [ ] Mitigate CSV/XLSX formula injection at the export/rendering boundary before any approved-
+  schedule export or spreadsheet re-rendering feature ships. The CSV import connector never mutates
+  inbound values for this reason — formula injection is an export/rendering-time risk, not an
+  import-time one, and is explicitly deferred to whichever future stage builds export/rendering.
 - [ ] Build the operator UI on the same application services used by the API.
 - [ ] Let operators generate, inspect, simulate, compare, and revise schedules.
 - [ ] Implement typed manual overrides followed by deterministic revalidation and re-simulation.
@@ -568,14 +618,17 @@ without its own approved spec and the workflow approval gate.
 
 ## Explicitly not in scope for the current stage
 
-The `api` and `database` stages are complete. Persistence now exists for
-`scheduling_requests`/`proposals`/`idempotency_records`/`audit_events`, with the correctness and
-regression-coverage gaps a dedicated stage-gap analysis found now fixed and tested
-(`docs/specs/database-persistence-completion.md`). The newly active `csv-import` stage's exact
-scope is not yet defined by an approved spec and is not authorized to begin without one. Until
-that spec exists, the following remain out of scope regardless of stage:
+The `api`, `database`, and `csv-import` stages are complete. Persistence exists for
+`scheduling_requests`/`proposals`/`idempotency_records`/`audit_events`
+(`docs/specs/database-persistence-completion.md`); the first inbound connector,
+`dispatch_api.connectors.csv`, maps a fixed-schema CSV bundle into the existing canonical
+`SchedulingRequest` with typed row/import errors and typed (not yet durably persisted) provenance
+(`docs/specs/csv-import.md`). The newly active `frontend` stage's exact scope is not yet defined by
+an approved spec and is not authorized to begin without one. Until that spec exists, the following
+remain out of scope regardless of stage:
 
-- Frontend, CSV import, or any other inbound/outbound connector.
+- Frontend, or any other inbound/outbound connector beyond the now-complete CSV connector (an
+  HTTP/UI upload workflow for CSV import is separately out of scope until its own stage/spec).
 - Authentication or authorization beyond whatever minimal caller/actor representation the approved
   API spec may later require -- full authentication, scoped authorization, and credential lifecycle
   remain separately scoped to the `access-control` stage.

@@ -54,7 +54,15 @@ delivered this stage's independently actionable core persistence, then fixed a r
 in expired-idempotency-key reclaim (now a non-recursive, database-authoritative conditional
 `UPDATE`, mirroring the existing settlement pattern) and added permanent Alembic migration and
 scheduling-request-dedup regression coverage (see `docs/PROJECT_DECISIONS.md`'s "Database stage
-persistence completion" section). `docs/BUILD_PLAN.md`'s active stage is now `csv-import`.
+persistence completion" section). The csv-import stage is also complete:
+`dispatch_api.connectors.csv.import_csv_bundle` is the first inbound connector -- a pure adapter,
+never calling the optimizer or `dispatch_api.services`, mapping a fixed-schema CSV bundle into the
+existing, unmodified `SchedulingRequest` via a two-pass structural-then-canonical design that calls
+the existing `validate_scheduling_request()` unchanged. CSV source IDs are used directly as
+canonical `TripId`/`VehicleId`/`DriverId`, scoped to the imported bundle only; every result carries
+typed `ImportProvenance`/`RowProvenance`, not yet durably persisted anywhere (see
+`docs/PROJECT_DECISIONS.md`'s "CSV import connector" section). `docs/BUILD_PLAN.md`'s active stage
+is now `frontend`.
 
 A production connector, operator frontend, approval store, agent tool interface, or MCP server does
 not exist yet, and no authenticated caller identity exists (every audit record's `actor_id` is

@@ -35,15 +35,25 @@ must be read when relevant. Never copy their contents here or create a competing
   `proposals`, `idempotency_records`, `audit_events`) with database-constraint-authoritative
   idempotency and strict success-path transaction atomicity -- `/compare` accepts only persisted
   proposal IDs, never client-submitted schedule/explanation payloads; no authenticated caller
-  identity exists yet (`actor_id` is always `NULL`) -- and the `database` stage is also now
-  complete: a stage-gap analysis found the api stage had already delivered this stage's
-  independently actionable core persistence, then fixed a recursive-retry bug in
-  expired-`Idempotency-Key` reclaim (INSERT-against-still-existing-primary-key ->
-  `RecursionError` -> `500`, replaced with a non-recursive, database-authoritative conditional
-  `UPDATE`) and added permanent Alembic migration and `scheduling_requests`-dedup regression
-  coverage. No approval, execution, or actor-identity persistence exists; those remain owned by
-  later stages. Active stage is now `csv-import`; no work on it or any later stage is authorized
-  without a new approved spec.
+  identity exists yet (`actor_id` is always `NULL`) -- the `database` stage is also complete: a
+  stage-gap analysis found the api stage had already delivered this stage's independently actionable
+  core persistence, then fixed a recursive-retry bug in expired-`Idempotency-Key` reclaim
+  (INSERT-against-still-existing-primary-key -> `RecursionError` -> `500`, replaced with a
+  non-recursive, database-authoritative conditional `UPDATE`) and added permanent Alembic migration
+  and `scheduling_requests`-dedup regression coverage -- and the `csv-import` stage is also now
+  complete: `dispatch_api.connectors.csv.import_csv_bundle` is the first inbound connector, a pure
+  adapter (never calling `optimizer.py` or `dispatch_api.services`) mapping a fixed-schema CSV
+  bundle (`metadata.csv`/`trips.csv`/`vehicles.csv`/`drivers.csv`/`pairings.csv`, optional
+  `vehicle_type_compatibility.csv`) into the existing, unmodified `SchedulingRequest` via a two-pass
+  structural-then-canonical design (canonical pass calls the existing, unmodified
+  `validate_scheduling_request()`, never duplicating IV1-IV9); all-or-nothing, no
+  `SchedulingRequest` on any error; CSV source IDs are used directly as canonical
+  `TripId`/`VehicleId`/`DriverId`, scoped to the imported bundle only, never claimed globally
+  unique; every result carries typed `ImportProvenance`/`RowProvenance` (source filenames, row
+  numbers, source entity IDs, content hashes, import identity/timestamp) -- **not** durably
+  persisted anywhere yet, since no upload/HTTP caller exists this stage. No approval, execution, or
+  actor-identity persistence exists; those remain owned by later stages. Active stage is now
+  `frontend`; no work on it or any later stage is authorized without a new approved spec.
 - Existing scheduling foundation: typed models, IV1-IV9 validation, travel abstraction,
   HC1-HC13, `evaluate_pairing_sequence`, the deterministic CP-SAT optimizer, and the explanations
   layer.

@@ -76,7 +76,19 @@ strict success-path transaction atomicity; no authenticated caller identity exis
 bug in expired-`Idempotency-Key` reclaim (now a non-recursive, database-authoritative conditional
 `UPDATE`), and added permanent Alembic migration and `scheduling_requests`-dedup regression coverage.
 No approval, execution, or actor-identity persistence exists; those remain owned by later stages.
-`docs/BUILD_PLAN.md`'s active build-plan stage is now `csv-import`. Do not begin that stage or any
+The `csv-import` stage is also complete: `dispatch_api.connectors.csv.import_csv_bundle` is the
+first inbound connector, a pure adapter (never calling `dispatch_api.optimizer` or
+`dispatch_api.services`) mapping a fixed-schema CSV bundle (`metadata.csv`/`trips.csv`/
+`vehicles.csv`/`drivers.csv`/`pairings.csv`, optional `vehicle_type_compatibility.csv`) into the
+existing, unmodified `SchedulingRequest` via a two-pass structural-then-canonical design (the
+canonical pass calls the existing `validate_scheduling_request()` unchanged, never duplicating
+IV1-IV9). All-or-nothing: no `SchedulingRequest` is returned when any row or canonical error
+exists. CSV source IDs are used directly as canonical `TripId`/`VehicleId`/`DriverId`, scoped to
+the imported bundle only. Every result carries typed `ImportProvenance`/`RowProvenance` -- source
+filenames, row numbers, source entity IDs, content hashes, import identity/timestamp -- but that
+provenance is **not** durably persisted anywhere yet; no upload/HTTP caller exists this stage. See
+`docs/PROJECT_DECISIONS.md`'s "CSV import connector" section for the complete settled design.
+`docs/BUILD_PLAN.md`'s active build-plan stage is now `frontend`. Do not begin that stage or any
 later one without its own approved spec.
 
 Relevant scheduling code is under `apps/api/src/dispatch_api/` (`models.py`, `validation.py`,

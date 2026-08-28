@@ -522,6 +522,78 @@ planning. These decisions are binding unless a human explicitly changes this fil
       "section": "Database stage persistence completion",
       "decision": "Two distinct generate operations with byte-identical SchedulingRequest content (no shared Idempotency-Key) are now directly regression-tested to produce exactly one scheduling_requests row and two distinct proposals rows, both referencing that same input_fingerprint -- proven at the HTTP level and, separately, via a repository-level two-session interleaving test of upsert_scheduling_request. No new dedup mechanism was introduced: the existing SAVEPOINT + primary-key-uniqueness design was already correct and is reused unchanged.",
       "rationale": "The database-stage gap analysis found this guarantee was already true by design and exercised only as a side effect of other tests, never asserted directly -- closing that direct-proof gap does not require redesigning a mechanism that was already sound."
+    },
+    {
+      "id": "csv-import-stage-closes-on-connector-boundary-only",
+      "section": "CSV import connector",
+      "decision": "The csv-import stage closes on the strength of the connector boundary it delivers, not on durable persistence. dispatch_api.connectors.csv.import_csv_bundle satisfies 'preserve external source IDs and import provenance for later reconciliation' by returning typed ImportProvenance/RowProvenance on every call -- this is preservation through the connector's own result contract, not durable database storage. No persisted-provenance table, upload endpoint, or other caller was added this stage, and none is claimed to exist.",
+      "rationale": "Adding persistence without a real caller to write through would create premature schema/workflow coupling (the same reasoning already applied at the api/database stages to approval/execution persistence). The connector boundary is the independently actionable, testable unit this stage owns; durable storage is owned by whichever future stage adds an actual upload/import workflow."
+    },
+    {
+      "id": "csv-import-connector-boundary",
+      "section": "CSV import connector",
+      "decision": "CSV is an inbound adapter only. CSV-specific concepts (rows, headers, filenames, line numbers, parsing errors) never enter the optimizer, constraints, independent validator, explanations, or dispatch_api.services -- enforced by a static tripwire test that dispatch_api/connectors/csv/*.py never imports dispatch_api.optimizer or dispatch_api.services (or any LLM SDK). The connector's only successful output is the existing, unmodified SchedulingRequest.",
+      "rationale": "Matches the already-approved docs/ARCHITECTURE.md 'Existing-system connectors' principle exactly; a connector that could reach the deterministic core outside dispatch_api.services would reopen the bypass the application-services and api stages already closed off."
+    },
+    {
+      "id": "csv-import-bundle-format",
+      "section": "CSV import connector",
+      "decision": "V1 CSV import is multiple fixed-schema files, not a ZIP, multi-section CSV, or XLSX. Required: metadata.csv, trips.csv, vehicles.csv, drivers.csv, pairings.csv. Optional: vehicle_type_compatibility.csv. Column names are exact-match, case-sensitive, documented in docs/specs/csv-import.md section 3 -- no fuzzy matching, no AI column inference, no user-configurable mapping UI.",
+      "rationale": "Operators already tend to hold trip/vehicle/driver data as separate spreadsheets; one file per entity type needs no custom bundling format and keeps the connector's dependency surface to stdlib csv only. XLSX/ZIP were explicitly out of scope for the smallest useful first import workflow."
+    },
+    {
+      "id": "csv-import-parsing",
+      "section": "CSV import connector",
+      "decision": "Parsing uses Python's stdlib csv module only -- no pandas/openpyxl/polars/pyarrow was added. Every import runs two ordered passes: a structural pass (primitive parsing, coordinate range, enum/datetime validation, duplicate-ID and reference detection, field-length checks) across every file, accumulating every error found; only if that pass is completely clean does a canonical pass construct one SchedulingRequest and call the existing, unmodified dispatch_api.validation.validate_scheduling_request() -- IV1-IV9 logic is never reimplemented inside the connector. Each canonical InputValidationError is mapped back to its exact source row via an internal id-to-provenance table built during the structural pass; a violation with no current InputValidationError branch lacking an attached trip_id/vehicle_id/driver_id would need a genuinely request-level report, never a fabricated row number -- a static test proves every existing branch attaches one of those three IDs today.",
+      "rationale": "Separating structural from canonical validation, and running canonical validation only once structural parsing is fully trustworthy, prevents the same underlying problem from being reported twice and keeps the connector from ever duplicating IV1-IV9's authoritative logic."
+    },
+    {
+      "id": "csv-import-failure-semantics",
+      "section": "CSV import connector",
+      "decision": "Import is all-or-nothing. The importer accumulates as many deterministic row-level and import-level errors as it safely can in one pass, but CsvImportResult.scheduling_request is None whenever any structural or canonical error exists -- no bad trip/vehicle/driver/pairing row is ever silently dropped in favor of scheduling the remainder, and no partial SchedulingRequest is ever returned.",
+      "rationale": "Silently dropping a malformed row and proceeding with the rest is dangerous in transportation operations (a missing trip is a missed pickup) -- the smaller failure mode is rejecting the whole import with full diagnostic detail, not guessing which rows are safe to keep."
+    },
+    {
+      "id": "csv-import-datetime-rules",
+      "section": "CSV import connector",
+      "decision": "Every CSV datetime column requires full ISO-8601 with an explicit UTC offset (e.g. 2026-08-28T09:30:00-04:00 or the Z suffix); a naive result (Python's datetime.fromisoformat parses an offset-less string successfully, but naive) is explicitly rejected via a tzinfo-is-None check before ever reaching Trip/Vehicle/Driver construction. No timezone is inferred from host machine, operator locale, operating_day, filename, or deployment environment. metadata.csv's operating_day additionally requires a strict YYYY-MM-DD regex prefilter before calling date.fromisoformat, because Python 3.11+'s date.fromisoformat is more lenient than the approved contract (it also accepts compact YYYYMMDD) and would otherwise silently accept an undocumented format.",
+      "rationale": "Matches the domain model's actual, unconditional requirement that every Trip/Vehicle/Driver datetime field be timezone-aware (_to_aware_utc raises ValueError on a naive value) -- the connector must catch this itself to produce a clean row-level error instead of an unhandled construction-time exception. The date prefilter closes a real leniency gap discovered during implementation, not a design change to the approved YYYY-MM-DD contract."
+    },
+    {
+      "id": "csv-import-coordinate-validation",
+      "section": "CSV import connector",
+      "decision": "Every latitude/longitude CSV cell is validated in two steps: it must parse as a float, and the parsed value must fall within a physically valid range (-90.0 to 90.0 latitude, -180.0 to 180.0 longitude). Either failure is INVALID_COORDINATE. This is primitive geographic-data validity at the connector boundary only -- no geocoding, address validation, road-network validation, country bounding boxes, zero-coordinate rejection, or GPS-precision rule was added, and core domain/optimizer validation is unchanged.",
+      "rationale": "Modifies the original spec proposal (parse-only) per explicit approval: a successfully-parsed but physically impossible coordinate (e.g. latitude 200) is still bad data worth catching deterministically at import time, without inventing any new domain-level Location validation rule that doesn't exist elsewhere in the codebase."
+    },
+    {
+      "id": "csv-import-source-id-strategy",
+      "section": "CSV import connector",
+      "decision": "CSV source IDs are used directly as canonical TripId/VehicleId/DriverId -- no hashing, UUID-wrapping, or namespacing. These IDs are identities within the imported SchedulingRequest/bundle only. They are explicitly not claimed to be globally unique across different operators, different imports, or different operating days, and are not claimed to be durable cross-system identities. External identity/provenance remains separately represented by RowProvenance.source_entity_id, never folded into the canonical ID itself.",
+      "rationale": "TripId/VehicleId/DriverId are unconstrained NewType(str) values that nothing in the codebase treats as globally unique across different SchedulingRequests -- they are only ever compared within one request/result. Direct reuse is therefore safe under current architecture and avoids inventing an internal-ID indirection layer with no current caller. A future multi-operator reconciliation model requiring globally namespaced identity is out of scope and would need its own separately approved change."
+    },
+    {
+      "id": "csv-import-provenance-contract",
+      "section": "CSV import connector",
+      "decision": "ImportProvenance and RowProvenance are typed connector outputs only, returned on every import_csv_bundle call (including failed imports, whenever files could be read and hashed) -- they are not persisted to any database table this stage. import_id (UUID4 by default, injectable) and imported_at (injectable via now_fn) are operation/provenance metadata identifying the import event, not the content -- neither affects the canonical SchedulingRequest built from that content, nor any downstream application-service input_fingerprint. Two imports of byte-identical CSV bytes therefore produce the same bundle_fingerprint and the same resulting SchedulingRequest, but a different import_id and imported_at each time; this is expected, not a defect. The first persistent CSV import/upload workflow must durably store the connector-produced import provenance and source references so they are not discarded before reconciliation or downstream operational use -- that remains a separate, unchecked requirement (docs/BUILD_PLAN.md's master checklist), owned by whichever future stage adds a real caller.",
+      "rationale": "Establishes the provenance contract a future persistence layer must store, without inventing persistence ahead of a real caller -- matches the already-established pattern (approval/execution persistence deferred at api/database stages until their owning capability exists)."
+    },
+    {
+      "id": "csv-import-fingerprint-semantics",
+      "section": "CSV import connector",
+      "decision": "ImportProvenance.file_hashes holds one SHA-256 hex digest per submitted file; bundle_fingerprint is a deterministic SHA-256 over all file bytes concatenated in a fixed, documented order (filenames sorted alphabetically). These are content identity/integrity digests only -- they prove a given set of bytes was submitted together as one import and let two imports be compared for byte-identical content. They are explicitly not described or used as authentication, a signature, proof of uploader identity, or tamper-proof provenance of any kind; no key or signing identity is involved.",
+      "rationale": "Mirrors the already-approved pattern for compute_input_fingerprint/compute_proposal_fingerprint in the application-services stage: content-identity digests are useful for dedup/reconciliation and must never be overstated as a security or authentication mechanism."
+    },
+    {
+      "id": "csv-import-compatibility-file",
+      "section": "CSV import connector",
+      "decision": "vehicle_type_compatibility.csv is optional. Absent: compatibility defaults to identity-only, auto-derived from the distinct VehicleType values actually used in vehicles.csv (each type compatible only with itself) -- matching every existing sample dataset's behavior and vacuously satisfying IV8. Present: the file is the complete compatibility definition for the imported bundle -- it is never unioned with the identity default or any other hidden default. The mapping is keyed by a vehicle's actual vehicle_type (compatibility[vehicle_type]), whose value set holds every Trip.required_vehicle_type that vehicle type may serve, verified against constraints.check_hc3_vehicle_type_compatibility's exact contract -- it is not assumed symmetric, and no reverse/mirror row is added automatically. Malformed, duplicate, or unknown vehicle-type values each produce a deterministic structural error (INVALID_ENUM, DUPLICATE_SOURCE_ID).",
+      "rationale": "Defaulting to the only compatibility mapping ever used in this codebase keeps the common case simple, while the optional override file gives an operator an honest, explicit escape hatch for real cross-type compatibility (e.g. a wheelchair vehicle also serving ambulatory trips) without forcing complexity onto every import or silently assuming symmetry the canonical model does not require."
+    },
+    {
+      "id": "csv-import-limits",
+      "section": "CSV import connector",
+      "decision": "File/row/field limits are plain connector-owned constants, not environment or config-file infrastructure: 5 MB per file, 5,000 data rows per file, 2,000 characters per field. A limit violation fails the whole import with a typed CsvImportError/CsvRowError (FILE_TOO_LARGE, TOO_MANY_ROWS, FIELD_TOO_LONG), never a partial success. UTF-8 is required; a UTF-8 byte-order mark is accepted and stripped; any other encoding or a decode failure is INVALID_ENCODING.",
+      "rationale": "Arbitrary-but-reasonable defaults for 'a few hundred trips,' the smallest useful V1 import scale -- kept as simple constants since no current requirement justifies configurable infrastructure, and they are easy to raise later if real operator data needs it."
     }
   ]
 }
@@ -1113,4 +1185,111 @@ explicitly unchecked requirement in `docs/BUILD_PLAN.md`'s MVP pilot gate.
   (spun up temporarily for verification, then torn down); the expired-key reclaim fix was
   additionally manually verified directly against that same instance.
 - `ruff format --check`/`ruff check`/`mypy`: all clean across 83 source files.
+- No bug was found in any other, previously-closed stage.
+
+## CSV import connector
+
+- The `csv-import` stage closes on the connector boundary it delivers, not on durable persistence.
+  `dispatch_api.connectors.csv.import_csv_bundle` (`docs/specs/csv-import.md`) satisfies "preserve
+  external source IDs and import provenance for later reconciliation" **through the connector's own
+  result contract** — every call returns typed `ImportProvenance`/`RowProvenance`. This is **not**
+  durable database storage; no persisted-provenance table or upload caller exists yet, and none is
+  claimed to.
+
+### Boundary
+
+- CSV is an inbound adapter only. CSV-specific concepts (rows, headers, filenames, line numbers,
+  parsing errors) never enter the optimizer, constraints, independent validator, explanations, or
+  `dispatch_api.services` — enforced by a static tripwire test that
+  `dispatch_api/connectors/csv/*.py` never imports `dispatch_api.optimizer`, `dispatch_api.services`,
+  or an LLM SDK. The connector's only successful output is the existing, unmodified
+  `SchedulingRequest`.
+
+### Bundle
+
+- V1 is multiple fixed-schema files, not a ZIP, multi-section CSV, or XLSX. Required: `metadata.csv`,
+  `trips.csv`, `vehicles.csv`, `drivers.csv`, `pairings.csv`. Optional: `vehicle_type_compatibility.csv`.
+  Column names are exact-match, case-sensitive — no fuzzy matching, no AI column inference, no
+  user-configurable mapping UI.
+
+### Parsing
+
+- Python stdlib `csv` only — no pandas/openpyxl/polars/pyarrow. Two ordered passes: a structural
+  pass (primitive parsing, coordinate range, enum/datetime validation, duplicate-ID and reference
+  detection, field-length checks) accumulates every error across every file; only if that pass is
+  completely clean does a canonical pass construct one `SchedulingRequest` and call the existing,
+  unmodified `validate_scheduling_request()` — IV1-IV9 logic is never reimplemented. Each canonical
+  `InputValidationError` maps back to its exact source row via an internal id-to-provenance table;
+  a static test proves every current `InputValidationError` branch attaches a `trip_id`/
+  `vehicle_id`/`driver_id`, so no fake row number is ever fabricated.
+
+### Failure semantics
+
+- All-or-nothing. The importer accumulates as many deterministic errors as it safely can in one
+  pass, but `CsvImportResult.scheduling_request` is `None` whenever any structural or canonical
+  error exists — no bad row is ever silently dropped in favor of scheduling the remainder.
+
+### Datetime and coordinates
+
+- Every datetime column requires full ISO-8601 with an explicit UTC offset; a naive result is
+  explicitly rejected (`INVALID_DATETIME`) before ever reaching `Trip`/`Vehicle`/`Driver`
+  construction. `metadata.csv`'s `operating_day` additionally requires a strict `YYYY-MM-DD` regex
+  prefilter, since Python 3.11+'s `date.fromisoformat` is more lenient than the approved contract
+  (see "Implementation discoveries" below).
+- Every latitude/longitude cell must parse as a float **and** fall within a physically valid range
+  (`-90.0..90.0` latitude, `-180.0..180.0` longitude) — either failure is `INVALID_COORDINATE`. No
+  geocoding, address validation, road-network validation, or GPS-precision rule was added.
+
+### IDs and provenance
+
+- CSV source IDs are used directly as canonical `TripId`/`VehicleId`/`DriverId` — no hashing,
+  UUID-wrapping, or namespacing. These IDs are identities within the imported bundle only, never
+  claimed globally unique across operators, imports, or days, and never claimed durable
+  cross-system identities.
+- `ImportProvenance`/`RowProvenance` are typed connector outputs only, returned on every call
+  (including failed imports, whenever files could be read and hashed). `import_id` (UUID4 by
+  default, injectable) and `imported_at` (injectable) identify the import event, not the content —
+  neither affects the canonical `SchedulingRequest` or any downstream `input_fingerprint`. Repeated
+  identical bytes may produce the same `bundle_fingerprint` and `SchedulingRequest` content but a
+  different `import_id` each time; this is expected.
+
+### Fingerprints
+
+- `file_hashes` holds one SHA-256 digest per file; `bundle_fingerprint` is a deterministic SHA-256
+  over all file bytes concatenated in a fixed, documented order (filenames sorted alphabetically).
+  These are content identity/integrity digests only — never described or used as authentication, a
+  signature, proof of uploader identity, or tamper-proof evidence.
+
+### Compatibility file
+
+- `vehicle_type_compatibility.csv` is optional. Absent: identity-only, auto-derived from
+  `vehicles.csv`'s used types. Present: the complete compatibility definition for the bundle, never
+  unioned with the identity default. Keyed by a vehicle's actual `vehicle_type`, whose value set
+  holds every `Trip.required_vehicle_type` it may serve (verified against
+  `constraints.check_hc3_vehicle_type_compatibility`'s exact contract) — not assumed symmetric, no
+  reverse row added automatically.
+
+### Limits
+
+- Plain connector-owned constants, not environment/config-file infrastructure: 5 MB per file, 5,000
+  data rows per file, 2,000 characters per field. A violation fails the whole import with a typed
+  error, never a partial success. UTF-8 required; a UTF-8 BOM is accepted and stripped.
+
+### Implementation discoveries (factual notes, not blockers)
+
+- The initial spec draft omitted `CsvImportResult`'s exact dataclass definition (referenced but
+  never written out) — caught and corrected in a separate commit before implementation began.
+- Python 3.12's `date.fromisoformat` accepts compact `YYYYMMDD` (more lenient than 3.10 and
+  earlier), so the connector adds an explicit strict-date prefilter to preserve the approved
+  `YYYY-MM-DD`-only contract. Neither finding is a product defect.
+
+### Measured evidence
+
+- CSV-import spec commits `1fdf158` (Q1-Q7 decisions approved) and `32d0a6c` (added the omitted
+  `CsvImportResult` shape); implementation commit `2fed83c`.
+- 36 new connector tests pass, covering all 32 approved test requirements.
+- Full backend suite: 399 passed, 14 deselected (unchanged tier composition —
+  `benchmark`/`live_provider`/`live_db`).
+- Existing opt-in `benchmark` suite: unaffected, 8/8 passed.
+- `ruff format --check`/`ruff check`/`mypy`: all clean across 91 source files.
 - No bug was found in any other, previously-closed stage.

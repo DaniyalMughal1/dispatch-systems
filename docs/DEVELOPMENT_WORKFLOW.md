@@ -178,9 +178,12 @@ unless the two proposals are fully comparable; `dispatch_api.api` exposes four t
 endpoints over that same services layer, backed by minimum PostgreSQL/SQLAlchemy/Alembic
 persistence with database-constraint-authoritative idempotency -- no authenticated caller identity
 exists yet; a stage-gap analysis then fixed a recursive-retry bug in expired-idempotency-key reclaim
-and added permanent Alembic migration/scheduling-request-dedup regression coverage). The active
-marker is now `csv-import`, but that stage — or any agent-ready service, connector, or later stage —
-is not authorized without its own approved spec.
+and added permanent Alembic migration/scheduling-request-dedup regression coverage; the csv-import
+stage is also complete: `dispatch_api.connectors.csv.import_csv_bundle` is the first inbound
+connector, a pure adapter mapping a fixed-schema CSV bundle into the existing `SchedulingRequest`
+via a two-pass structural-then-canonical design, returning typed `ImportProvenance`/`RowProvenance`
+that is not yet durably persisted). The active marker is now `frontend`, but that stage — or any
+agent-ready service, connector, or later stage — is not authorized without its own approved spec.
 
 Planning reads `docs/PROJECT_DECISIONS.md` alongside the active `docs/BUILD_PLAN.md` stage and
 resolves those settled choices before asking a planning model. New choices are classified as
