@@ -3,15 +3,17 @@
 `AGENTS.md` is the compact context index. The cited source documents remain authoritative and
 must be read when relevant. Never copy their contents here or create a competing policy layer.
 
-- Phase 3D, optimization-quality, explanations, and sample-datasets are all complete and closed:
-  SO1 and SO2 are the accepted objective set for the current MVP (no SO3), benchmarked, both
-  invariant-failure paths are runtime-tested, `dispatch_api.explanations.explain_result` produces
-  typed facts strictly downstream of `schedule()` (no rendering/API/persistence/agent layer), and
-  five explicitly SYNTHETIC representative datasets exist under `sample-data/`/
+- Phase 3D, optimization-quality, explanations, sample-datasets, and independent-validator are all
+  complete and closed: SO1 and SO2 are the accepted objective set for the current MVP (no SO3),
+  benchmarked, both invariant-failure paths are runtime-tested, `dispatch_api.explanations.explain_result`
+  produces typed facts strictly downstream of `schedule()` (no rendering/API/persistence/agent
+  layer), five explicitly SYNTHETIC representative datasets exist under `sample-data/`/
   `apps/api/sample_data/` with internally reviewed, measured expected outcomes -- not
-  operator-reviewed; no external operator/dispatcher has evaluated them yet. Active stage is now
-  `independent-validator`; no work on it or any later stage is authorized without a new approved
-  spec.
+  operator-reviewed; no external operator/dispatcher has evaluated them yet -- and
+  `dispatch_api.independent_validator` independently verifies HC1-HC13 compliance and
+  result-integrity invariants against a produced `SchedulingResult`, never importing `optimizer.py`
+  or OR-Tools, not yet wired into `schedule()` or any operational workflow. Active stage is now
+  `travel-provider`; no work on it or any later stage is authorized without a new approved spec.
 - Existing scheduling foundation: typed models, IV1-IV9 validation, travel abstraction,
   HC1-HC13, `evaluate_pairing_sequence`, the deterministic CP-SAT optimizer, and the explanations
   layer.

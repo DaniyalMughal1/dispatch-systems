@@ -18,7 +18,13 @@ labelled, explicitly SYNTHETIC representative datasets exist under `sample-data/
 identity) and `apps/api/sample_data/` (typed builders), with internally reviewed and measured
 expected outcomes against the real optimizer -- not operator-reviewed; no external transportation
 operator or dispatcher has evaluated them yet (see `docs/PROJECT_DECISIONS.md`'s "Sample datasets"
-section). `docs/BUILD_PLAN.md`'s active stage is now `independent-validator`.
+section). The independent-validator stage is also complete:
+`dispatch_api.independent_validator.validate_schedule`/`validate_schedule_or_raise` independently
+verify HC1-HC13 compliance and typed result invariants against a produced `SchedulingResult` --
+never importing `optimizer.py` or OR-Tools, and never calling `evaluate_pairing_sequence` (the
+validator reconstructs routes and orchestration on its own; see
+`docs/PROJECT_DECISIONS.md`'s "Independent validator" section). Not yet wired into `schedule()` or
+any operational workflow. `docs/BUILD_PLAN.md`'s active stage is now `travel-provider`.
 
 No HTTP scheduling API, database, production connector, operator frontend, approval store, audit
 store, agent tool interface, or MCP server exists yet. The approved architecture below defines

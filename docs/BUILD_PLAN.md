@@ -18,7 +18,7 @@ Keep stage IDs stable because the supervisor validates roadmaps against this blo
 ```json supervisor-build-plan
 {
   "version": 1,
-  "current_stage": "independent-validator",
+  "current_stage": "travel-provider",
   "stages": [
     {"id": "phase-0", "title": "Repository foundation", "status": "complete", "summary": "Repository, backend tooling, governing rules, product context, architecture record, and development workflow."},
     {"id": "phase-1", "title": "Supervisor workflow", "status": "complete", "summary": "Bounded orchestration, risk routing, human approval, validation, review, commit, state, and context/decision caches."},
@@ -30,7 +30,7 @@ Keep stage IDs stable because the supervisor validates roadmaps against this blo
     {"id": "optimization-quality", "title": "Optimization quality and Phase 3 closeout", "status": "complete", "summary": "Representative deterministic synthetic benchmarks (5/2, 20/4, 60/10 trips/pairings) all reach OPTIMAL within documented ceilings; both OptimizerInternalError invariant-failure paths have runtime test coverage. MAX_SOLVE_SECONDS remains 30.0. No SO3 approved."},
     {"id": "explanations", "title": "Deterministic explanations", "status": "complete", "summary": "Typed ScheduledFactCode/UnscheduledReasonCode facts for every assignment and unscheduled trip via dispatch_api.explanations.explain_result(), strictly downstream of schedule(). No rendering, API, persistence, or agent layer added."},
     {"id": "sample-datasets", "title": "Representative sample datasets", "status": "complete", "summary": "Five clearly labelled representative synthetic datasets (tiny, normal, wheelchair-heavy, impossible, stress) with internally reviewed and measured expected results against the real optimizer. Not operator-reviewed -- no external transportation operator or dispatcher has evaluated these datasets; that comparison remains a future pilot-readiness requirement."},
-    {"id": "independent-validator", "title": "Independent schedule validator", "status": "planned", "summary": "Validate solver output independently against every hard constraint and typed invariant."},
+    {"id": "independent-validator", "title": "Independent schedule validator", "status": "complete", "summary": "dispatch_api.independent_validator.validate_schedule/validate_schedule_or_raise independently verify HC1-HC13 compliance and result-integrity invariants against a produced SchedulingResult -- never imports optimizer.py or OR-Tools. Not wired into optimizer.schedule() or any operational workflow yet; that integration is deferred to the application-services stage."},
     {"id": "travel-provider", "title": "Production travel provider", "status": "planned", "summary": "Implement the approved real travel-time provider behind the existing abstraction."},
     {"id": "application-services", "title": "Typed application services", "status": "planned", "summary": "Expose validated scheduling use cases through typed services shared by UI, API, and future tool adapters."},
     {"id": "simulation", "title": "Simulation and comparison", "status": "planned", "summary": "Add side-effect-free dry-run and comparison operations with typed impact and validation results."},
@@ -51,11 +51,12 @@ Keep stage IDs stable because the supervisor validates roadmaps against this blo
 
 ## Current status
 
-Phase 3D, the optimization-quality closeout, the explanations stage, and the sample-datasets stage
-are all complete. `independent-validator` is the active build-plan stage. The repository contains
-typed models, IV1-IV9, HC1-HC13, `TravelTimeProvider`, `evaluate_pairing_sequence`,
-`dispatch_api.optimizer.schedule`, `dispatch_api.explanations.explain_result`, and the `sample_data`
-representative-dataset package.
+Phase 3D, the optimization-quality closeout, the explanations stage, the sample-datasets stage, and
+the independent-validator stage are all complete. `travel-provider` is the active build-plan stage.
+The repository contains typed models, IV1-IV9, HC1-HC13, `TravelTimeProvider`,
+`evaluate_pairing_sequence`, `dispatch_api.optimizer.schedule`,
+`dispatch_api.explanations.explain_result`, the `sample_data` representative-dataset package, and
+`dispatch_api.independent_validator`.
 
 - Slice 1 is complete: CP-SAT schedules trips onto fixed driver-vehicle pairings, maximizes trip
   count, is deterministic, and revalidates solved sequences.
@@ -108,6 +109,27 @@ representative-dataset package.
   near-exponential solve-time growth past ~16 total trips, and HC12's drift tolerance can interact
   with unrealistically short synthetic travel distances to mask contention (found and fixed inside
   the dataset, not in HC1-HC13). No changes were made to HC1-HC13, SO1, SO2, or solver settings.
+- Independent-validator closeout is accepted on this basis: `dispatch_api.independent_validator`'s
+  `validate_schedule` (pure, non-raising) and `validate_schedule_or_raise` (fail-loud, raises
+  `ScheduleValidationError`) independently verify a produced `SchedulingResult` against HC1-HC13 and
+  typed result invariants (assignment identity/integrity, scheduled/unscheduled partition
+  consistency, vehicle/driver double-booking, single-assignment timing sanity) -- never importing
+  `optimizer.py` or OR-Tools, and never calling `evaluate_pairing_sequence` (the validator
+  independently reconstructs each pairing's route from `SchedulingResult.assignments` and
+  re-verifies HC1-HC13 via `constraints.py`'s authoritative check functions directly, rather than
+  delegating that orchestration). The explicitly accepted limitation: a latent bug inside a reused
+  `check_hc*` formula itself is not independently caught by this validator -- only
+  wiring/transcription/orchestration bugs are, matching the architecture's single-source-of-truth
+  design for HC1-HC13. All four fast-tier representative datasets (`tiny`/`normal`/
+  `wheelchair_heavy`/`impossible`) and the opt-in `stress` dataset validate cleanly against the real
+  optimizer's real output; no existing optimizer/constraint bugs were discovered during this stage.
+  Validator runtime is negligible against solve time (~0.0001s-0.0002s measured, vs. solve times up
+  to ~18.7s). `validate_schedule_or_raise` is **not** wired into `optimizer.schedule()` or any
+  operational workflow -- deliberately deferred until an application-service/CLI/API orchestration
+  layer exists to enforce `optimizer.schedule() -> independent_validator.validate_schedule_or_raise()
+  -> explanations/persistence/presentation`; see the new unchecked item under "Shared product
+  capabilities" below. `optimizer.py`'s own existing post-solve `evaluate_pairing_sequence`
+  verification is unchanged and not weakened.
 - No API, persistence, production connector, UI, application-service layer, simulation service,
   audit store, approval store, or agent/MCP surface exists.
 
@@ -145,8 +167,10 @@ without its own approved spec and the workflow approval gate.
   stage (see the explanations spec's section 6), not built or stubbed now.
 - [x] Add clearly labelled representative synthetic datasets with internally reviewed and measured
   expected results.
-- [ ] Build an independent validator that does not trust solver variables or objective code.
-- [ ] Fail the workflow clearly if independent validation finds any hard-constraint violation.
+- [x] Build an independent validator that does not trust solver variables or objective code
+  (`dispatch_api.independent_validator`, `docs/specs/independent-validator.md`).
+- [x] Provide a fail-loud independent-validation mechanism for hard-constraint or result-integrity
+  violations (`validate_schedule_or_raise` / `ScheduleValidationError`).
 - [ ] Add the approved production travel provider behind `TravelTimeProvider`, including timeout,
   unavailable-route, caching, and provenance behavior.
 
@@ -161,6 +185,10 @@ without its own approved spec and the workflow approval gate.
   assumptions, warnings, and validation results.
 - [ ] Add proposal comparison using deterministic metrics and facts.
 - [ ] Prove in tests that simulation makes no product or external-system writes.
+- [ ] Wire independent validation into every consequential schedule-generation workflow so an
+  invalid schedule cannot proceed to approval, persistence, export, or operational use
+  (`dispatch_api.independent_validator.validate_schedule_or_raise`, not yet wired into any caller —
+  see the independent-validator closeout above).
 
 ### API, persistence, and auditability
 

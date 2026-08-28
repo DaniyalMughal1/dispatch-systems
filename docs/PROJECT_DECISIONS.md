@@ -156,6 +156,72 @@ planning. These decisions are binding unless a human explicitly changes this fil
       "section": "Sample datasets",
       "decision": "The originally-attempted 100-trip/20-pairing stress candidate did not reach OPTIMAL within the existing per-phase MAX_SOLVE_SECONDS=30.0 guard (~31s, FEASIBLE only). 80/16, 70/14, and 65/13 were also measured and found unsuitable (~52s, ~41s, ~39s respectively). 60 trips/12 pairings was retained as the committed stress default, reliably reaching OPTIMAL in roughly 18 seconds. MAX_SOLVE_SECONDS remains 30.0, unchanged, and no 150-trip/30-pairing attempt was made.",
       "rationale": "Per the approved sample-datasets spec's decision D3 safety rule: never raise MAX_SOLVE_SECONDS to force a larger size to fit; reduce the committed size instead and report the measurement."
+    },
+    {
+      "id": "validator-no-optimizer-dependency",
+      "section": "Independent validator",
+      "decision": "dispatch_api.independent_validator never imports dispatch_api.optimizer or ortools.",
+      "rationale": "The validator must be a genuinely separate second line of defense against optimizer transcription/modeling bugs, not a wrapper around the code it is meant to check."
+    },
+    {
+      "id": "validator-hc-formulas-stay-authoritative",
+      "section": "Independent validator",
+      "decision": "HC1-HC13 formulas remain authoritative in dispatch_api.constraints; the validator reuses check_hc1 through check_hc13/check_trip_max_ride_time_feasibility directly rather than re-implementing the arithmetic a second time.",
+      "rationale": "A parallel reimplementation of the same business rule would trade an acceptable, documented risk (a latent formula bug is not independently caught) for a worse one: two hand-maintained copies that can silently drift. No HC formula was reimplemented merely to create artificial code independence."
+    },
+    {
+      "id": "validator-independent-orchestration",
+      "section": "Independent validator",
+      "decision": "The validator independently reconstructs route/assignment orchestration (grouping SchedulingResult.assignments by vehicle_id/driver_id, sorting, determining first/previous/next/last position) rather than reusing evaluate_pairing_sequence.",
+      "rationale": "optimizer.py's own _assemble_result already calls evaluate_pairing_sequence once per pairing before returning a result; calling it again the same way would only have that code agree with itself. Independent orchestration catches wiring/transcription bugs the shared call cannot."
+    },
+    {
+      "id": "validator-independent-integrity-checks",
+      "section": "Independent validator",
+      "decision": "Assignment identity/referential integrity, scheduled/unscheduled partition consistency, vehicle/driver double-booking, and single-assignment timing sanity are independently implemented in dispatch_api.independent_validator -- no existing helper anywhere covers these.",
+      "rationale": "These are the first and only implementation of these checks, so there is no formula-drift risk to accept; they catch a distinct bug class (corrupted bookkeeping/wiring) HC1-HC13's own arithmetic was never designed to catch."
+    },
+    {
+      "id": "validator-feasibility-not-optimality",
+      "section": "Independent validator",
+      "decision": "The validator proves schedule integrity, feasibility, and hard-constraint compliance -- never SO1/SO2 optimality. It never invokes the optimizer again to determine whether a better schedule exists.",
+      "rationale": "Re-proving optimality would require re-solving, which is explicitly out of scope for a lightweight, always-fast post-solve check; docs/BUILD_PLAN.md's own wording (\"does not trust solver variables or objective code\") points the same direction."
+    },
+    {
+      "id": "validator-explanations-not-a-source-of-truth",
+      "section": "Independent validator",
+      "decision": "The validator does not depend on or cross-check dispatch_api.explanations; explanations are presentation facts, never a source of scheduling truth.",
+      "rationale": "The validator must work correctly whether explanations have been generated or not, keeping the two downstream concerns fully decoupled."
+    },
+    {
+      "id": "validator-pure-and-raising-contract",
+      "section": "Independent validator",
+      "decision": "validate_schedule() is pure and non-raising for ordinary invalid schedules; validate_schedule_or_raise() is a thin wrapper that raises ScheduleValidationError for a caller that requires a valid schedule.",
+      "rationale": "A caller that wants to inspect every violation should not be forced to catch an exception, while a caller that requires fail-loud behavior still has one available."
+    },
+    {
+      "id": "validator-violation-source-violation-optional",
+      "section": "Independent validator",
+      "decision": "ValidationViolation.source_violation is optional (ConstraintViolation | None) and message is optional (str | None) -- neither is fabricated for an integrity/partition/overlap finding that is not an HC violation at all.",
+      "rationale": "Many validator failures (unknown IDs, duplicate assignment, partition inconsistency, double-booking) are not HC violations; forcing a fabricated ConstraintViolation onto them would misrepresent their origin."
+    },
+    {
+      "id": "validator-deterministic-ordering",
+      "section": "Independent validator",
+      "decision": "Violation ordering is deterministic: every internal iteration walks request.trips / request.pairings / request.drivers / result.assignments / result.exceptions in list order, never a dict/set order.",
+      "rationale": "Identical inputs must produce an identical ValidationResult, including violation order, so tests and any future caller never receive arbitrary ordering."
+    },
+    {
+      "id": "validator-end-location-none-no-fake-requirement",
+      "section": "Independent validator",
+      "decision": "end_location=None never creates a fake return-to-depot requirement in the validator; it reuses check_hc10_end_of_day_reachability directly, which already no-ops when pairing.end_location is None.",
+      "rationale": "Matches constraints.py's existing, already-correct HC10 semantics -- the 2026-08-27 end_location=None bug lived entirely in optimizer.py's CP-SAT arc construction, never in HC10's formula."
+    },
+    {
+      "id": "validator-operational-wiring-deferred",
+      "section": "Independent validator",
+      "decision": "validate_schedule_or_raise() is not wired into optimizer.schedule() or any operational workflow during this stage. Automatic wiring is intentionally deferred until an application-service/CLI/API orchestration layer exists.",
+      "rationale": "There is currently no caller layer in which to enforce optimizer.schedule() -> independent_validator.validate_schedule_or_raise() -> explanations/persistence/presentation; forcing that coupling into schedule() itself merely to satisfy roadmap wording would be premature and would blur the intended separation between schedule generation, independent correctness validation, and downstream presentation."
     }
   ]
 }
@@ -225,3 +291,49 @@ planning. These decisions are binding unless a human explicitly changes this fil
   realistic multi-kilometre trip distances, not by changing HC1-HC13.
 - Solver scaling beyond 60 trips/12 pairings is currently non-linear (60/12 ~18s vs. 100/20 ~31s+
   and non-`OPTIMAL`); this must be revisited before any claim about operator-scale performance.
+
+## Independent validator
+
+- `dispatch_api.independent_validator` never imports `dispatch_api.optimizer` or `ortools` -- a
+  genuinely separate second line of defense, not a wrapper around the code it checks.
+- HC1-HC13 formulas remain authoritative in `dispatch_api.constraints`; the validator calls
+  `check_hc1`-`check_hc13`/`check_trip_max_ride_time_feasibility` directly rather than
+  re-implementing the arithmetic. No HC formula was duplicated merely to create artificial code
+  independence -- the accepted, documented tradeoff is that a latent bug inside a reused formula
+  itself is not independently caught, only wiring/transcription/orchestration bugs are.
+- The validator independently reconstructs route/assignment orchestration (grouping
+  `SchedulingResult.assignments` by `vehicle_id`/`driver_id`, sorting, determining
+  first/previous/next/last position) rather than reusing `evaluate_pairing_sequence` -- calling that
+  function again the same way `optimizer.py`'s own `_assemble_result` already does would only have
+  the same code agree with itself.
+- Assignment identity/referential integrity, scheduled/unscheduled partition consistency,
+  vehicle/driver double-booking, and single-assignment timing sanity are independently implemented
+  -- no existing helper anywhere covered these before this stage.
+- The validator proves schedule integrity, feasibility, and hard-constraint compliance only -- never
+  SO1/SO2 optimality, and never re-invokes the optimizer to check whether a better schedule exists.
+- Explanations are not a validation source of truth: the validator has no dependency on
+  `dispatch_api.explanations` and works correctly whether explanations were generated or not.
+- `validate_schedule()` is pure and non-raising; `validate_schedule_or_raise()` is a thin fail-loud
+  wrapper raising `ScheduleValidationError`. `ValidationViolation.source_violation` and `message` are
+  both optional -- never fabricated for an integrity/partition/overlap finding that isn't an HC
+  violation at all.
+- Violation ordering is deterministic: every internal iteration walks a list
+  (`request.trips`/`request.pairings`/`request.drivers`/`result.assignments`/`result.exceptions`),
+  never a dict/set, so identical inputs always produce an identical `ValidationResult`.
+- `end_location=None` never creates a fake return-to-depot requirement -- the validator reuses
+  `check_hc10_end_of_day_reachability` directly, which already no-ops in that case.
+- `validate_schedule_or_raise()` is **not** wired into `optimizer.schedule()` or any operational
+  workflow yet. That integration is intentionally deferred until an application-service/CLI/API
+  orchestration layer exists to enforce `optimizer.schedule() ->
+  independent_validator.validate_schedule_or_raise() -> explanations/persistence/presentation`; see
+  `docs/BUILD_PLAN.md`'s "Shared product capabilities" checklist.
+
+### Measured evidence
+
+- 36 new validator tests (fast tier) plus one opt-in `benchmark`-marked stress-dataset test.
+- Full backend suite: 224 passed, 8 deselected.
+- `tiny`, `normal`, `wheelchair_heavy`, and `impossible` all validate cleanly against the real
+  optimizer's real output; the opt-in `stress` dataset also validates cleanly.
+- Validator runtime is negligible against solve time: ~0.0001s (`normal`) to ~0.0002s (`stress`),
+  against solve times up to ~18.7s.
+- No existing optimizer/constraint bugs were discovered during this stage.
