@@ -35,8 +35,15 @@ must be read when relevant. Never copy their contents here or create a competing
   `proposals`, `idempotency_records`, `audit_events`) with database-constraint-authoritative
   idempotency and strict success-path transaction atomicity -- `/compare` accepts only persisted
   proposal IDs, never client-submitted schedule/explanation payloads; no authenticated caller
-  identity exists yet (`actor_id` is always `NULL`). Active stage is now `database`; no work on it
-  or any later stage is authorized without a new approved spec.
+  identity exists yet (`actor_id` is always `NULL`) -- and the `database` stage is also now
+  complete: a stage-gap analysis found the api stage had already delivered this stage's
+  independently actionable core persistence, then fixed a recursive-retry bug in
+  expired-`Idempotency-Key` reclaim (INSERT-against-still-existing-primary-key ->
+  `RecursionError` -> `500`, replaced with a non-recursive, database-authoritative conditional
+  `UPDATE`) and added permanent Alembic migration and `scheduling_requests`-dedup regression
+  coverage. No approval, execution, or actor-identity persistence exists; those remain owned by
+  later stages. Active stage is now `csv-import`; no work on it or any later stage is authorized
+  without a new approved spec.
 - Existing scheduling foundation: typed models, IV1-IV9 validation, travel abstraction,
   HC1-HC13, `evaluate_pairing_sequence`, the deterministic CP-SAT optimizer, and the explanations
   layer.

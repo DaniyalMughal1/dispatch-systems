@@ -492,6 +492,36 @@ planning. These decisions are binding unless a human explicitly changes this fil
       "section": "Scheduling API",
       "decision": "GoogleRoutesTravelTimeProvider is constructed exactly once, at a single application-startup composition root (dispatch_api.api.dependencies), and injected into every request handler via FastAPI's Depends -- never constructed inside a route handler's own business code. Every test in apps/api/tests/api/ injects FakeTravelTimeProvider through FastAPI's dependency-override mechanism; the default suite makes no real network call.",
       "rationale": "Matches the already-approved app-services-provider-injected-not-constructed decision: dispatch_api.services itself still only accepts an injected TravelTimeProvider, and the API layer is exactly the 'future bootstrap/dependency-injection boundary' that decision anticipated."
+    },
+    {
+      "id": "database-stage-closes-on-completion-not-new-capability",
+      "section": "Database stage persistence completion",
+      "decision": "The database stage closes based on repository reality: the api stage already delivered this stage's independently actionable core persistence (PostgreSQL production database, SQLAlchemy 2.x, Alembic migrations, scheduling_requests/proposals/idempotency_records/audit_events, immutable proposal persistence, atomic transaction/audit semantics, PostgreSQL integration coverage). The database stage's own work, found by a dedicated stage-gap analysis (docs/specs/database-persistence-completion.md), was narrowly scoped to fixing and permanently proving what the api stage already committed to -- not a new capability. This closeout does not imply approval persistence, execution persistence, authenticated actor/caller identity, or persisted routing/external-data snapshots exist; none were added.",
+      "rationale": "Honest closeout requires distinguishing 'this stage delivered new scope' from 'this stage finished proving scope another stage already delivered' -- conflating the two would misrepresent what was actually built when, and could let approval/execution/identity work get silently pulled into database merely to make the stage look complete."
+    },
+    {
+      "id": "database-idempotency-expiry-state-machine",
+      "section": "Database stage persistence completion",
+      "decision": "claim_idempotency_key is a non-recursive, three-branch state machine. (A) No existing row: attempt a fresh INSERT; if a concurrent INSERT wins, re-read once (non-recursively) and evaluate the branches below against that authoritative state. (B) Existing, unexpired row: settled + same request fingerprint -> replay; settled + different fingerprint -> IdempotencyConflict (409); unsettled -> proceed without a fresh write (unchanged, pre-existing approved behavior). (C) Existing, expired row: reclaim atomically in place via a conditional UPDATE ... WHERE idempotency_key = ? AND endpoint = ? AND expires_at <= ?; affected-row-count decides the winner; the losing caller re-reads authoritative DB state once and applies branch (B)'s logic to it -- never a second write attempt of its own, never recursion. On a successful reclaim: request_input_fingerprint -> the new request's fingerprint, settled -> false, response_status -> NULL, response_body_json -> NULL, proposal_id -> NULL, created_at -> now, expires_at -> a fresh 24h window. idempotency_key and endpoint are never touched -- the same physical row is reused, not delete-then-insert. No stale response or proposal state survives reuse.",
+      "rationale": "Fixes a genuine bug (docs/specs/database-persistence-completion.md section 1): the prior implementation fell through to an INSERT against a still-existing expired primary key, raising IntegrityError on every attempt and recursing into the identical state until RecursionError, surfacing as 500 INTERNAL_ERROR instead of the already-approved contract ('after expiry, a reused key is treated as brand new'). The fix is scoped to exactly this one function; unexpired-row semantics (branch B) are structurally unchanged."
+    },
+    {
+      "id": "database-idempotency-expiry-concurrency",
+      "section": "Database stage persistence completion",
+      "decision": "The database remains the sole concurrency authority for expired-key reclaim -- no in-memory lock exists. Two concurrent reclaim attempts against the same expired row cannot both believe they independently own the fresh claim: the conditional UPDATE ... WHERE expires_at <= now plus affected-row-count winner detection is the same mechanism shape already established and verified for settle_idempotency_key's own WHERE settled = false pattern. Implementation detail discovered while delivering the fix, not a new product capability: SQLAlchemy's default synchronize_session=\"evaluate\" mode re-evaluates a bulk UPDATE's WHERE clause in Python against session-tracked objects, which hit the same naive-vs-aware datetime mismatch this file's existing _as_aware_utc helper already works around for reads (SQLite's dialect does not round-trip tzinfo). Fixed with execution_options={\"synchronize_session\": False} on that one statement -- the real SQL-level comparison, executed by the database engine against actual column values, was never affected; every caller already re-reads fresh state immediately afterward, so no in-session object synchronization was ever needed there.",
+      "rationale": "Reusing the exact mechanism shape already proven for settlement avoids inventing a second concurrency pattern for a structurally identical problem. The synchronize_session fix is the smallest change that resolves the Python-side re-evaluation obstacle without altering the real database-level guarantee the design depends on."
+    },
+    {
+      "id": "database-migration-regression-coverage",
+      "section": "Database stage persistence completion",
+      "decision": "apps/api/tests/api/test_migrations.py permanently verifies, against a throwaway SQLite database: alembic upgrade head (asserting the actual current head revision and that all four tables exist), alembic downgrade -1 (asserting no head revision and that none of the four tables exist -- the only migration's down_revision is None, so downgrading it fully reverts to the pre-migration state), then alembic upgrade head again (asserting head/table state once more). This is the file the original docs/specs/scheduling-api.md file plan named but never created; it replaces reliance on manual-only migration verification. The existing opt-in PostgreSQL live_db migration coverage (test_migration_applies_cleanly_to_a_clean_postgres_database) is unchanged and was re-run successfully against a real local PostgreSQL 17 instance during this stage.",
+      "rationale": "A permanent, automated regression test catches a future migration silently breaking the downgrade path; manual verification (as performed at api-stage closeout) proves a point in time, not an ongoing guarantee."
+    },
+    {
+      "id": "database-scheduling-request-dedup-coverage",
+      "section": "Database stage persistence completion",
+      "decision": "Two distinct generate operations with byte-identical SchedulingRequest content (no shared Idempotency-Key) are now directly regression-tested to produce exactly one scheduling_requests row and two distinct proposals rows, both referencing that same input_fingerprint -- proven at the HTTP level and, separately, via a repository-level two-session interleaving test of upsert_scheduling_request. No new dedup mechanism was introduced: the existing SAVEPOINT + primary-key-uniqueness design was already correct and is reused unchanged.",
+      "rationale": "The database-stage gap analysis found this guarantee was already true by design and exercised only as a side effect of other tests, never asserted directly -- closing that direct-proof gap does not require redesigning a mechanism that was already sound."
     }
   ]
 }
@@ -988,3 +1018,99 @@ explicitly unchecked requirement in `docs/BUILD_PLAN.md`'s MVP pilot gate.
 - Alembic `upgrade -> downgrade -> upgrade` verified on both SQLite and PostgreSQL.
 - OpenAPI `operationId` stability and the controller-boundary tripwire are both directly tested.
 - `ruff format --check`/`ruff check`/`mypy`: all clean.
+
+## Database stage persistence completion
+
+- The `database` stage closes based on repository reality: the `api` stage already delivered this
+  stage's independently actionable core persistence (PostgreSQL, SQLAlchemy 2.x, Alembic,
+  `scheduling_requests`/`proposals`/`idempotency_records`/`audit_events`, immutable proposal
+  persistence, atomic transaction/audit semantics, PostgreSQL integration coverage). This stage's
+  own work was narrowly scoped to fixing and permanently proving what the `api` stage already
+  committed to, found by a dedicated stage-gap analysis
+  (`docs/specs/database-persistence-completion.md`) -- not a new capability. This closeout does
+  **not** imply approval persistence, execution persistence, authenticated actor/caller identity,
+  or persisted routing/external-data snapshots exist; none were added.
+
+### Idempotency-expiry state machine
+
+- `claim_idempotency_key` is non-recursive, three branches:
+  - **No existing row**: attempt a fresh `INSERT`; if a concurrent `INSERT` wins, re-read once
+    (non-recursively) and evaluate the branches below against that authoritative state.
+  - **Existing, unexpired row**: settled + same fingerprint → replay; settled + different
+    fingerprint → `IdempotencyConflict` (`409`); unsettled → proceed without a fresh write
+    (unchanged, pre-existing approved behavior).
+  - **Existing, expired row**: reclaim atomically in place via a conditional `UPDATE ...
+    WHERE idempotency_key = ? AND endpoint = ? AND expires_at <= ?`; affected-row-count decides
+    the winner; the loser re-reads authoritative DB state once and applies the unexpired-row
+    logic to it — never a second write attempt, never recursion.
+- On a successful reclaim: `request_input_fingerprint` → the new request's fingerprint,
+  `settled` → `false`, `response_status` → `NULL`, `response_body_json` → `NULL`, `proposal_id` →
+  `NULL`, `created_at` → now, `expires_at` → a fresh 24h window. `idempotency_key`/`endpoint` are
+  never touched — the same physical row is reused, not delete-then-insert. No stale response or
+  proposal state survives reuse.
+- **Root cause of the bug this replaces**: the prior implementation fell through to an `INSERT`
+  against a still-existing expired primary key, raising `IntegrityError` on every attempt and
+  recursing into the identical state until `RecursionError`, surfacing as `500 INTERNAL_ERROR`
+  instead of the already-approved contract ("after expiry, a reused key is treated as brand
+  new").
+
+### Concurrency semantics
+
+- The database remains the sole concurrency authority for expired-key reclaim — no in-memory
+  lock exists. Two concurrent reclaim attempts against the same expired row cannot both believe
+  they independently own the fresh claim: the conditional `UPDATE ... WHERE expires_at <= now`
+  plus affected-row-count winner detection is the same mechanism shape already established and
+  verified for `settle_idempotency_key`'s own `WHERE settled = false` pattern.
+- **Implementation detail discovered while delivering the fix, not a new product capability**:
+  SQLAlchemy's default `synchronize_session="evaluate"` mode re-evaluates a bulk `UPDATE`'s
+  `WHERE` clause in Python against session-tracked objects, which hit the same naive-vs-aware
+  datetime mismatch this file's existing `_as_aware_utc` helper already works around for reads
+  (SQLite's dialect does not round-trip `tzinfo`). Fixed with
+  `execution_options={"synchronize_session": False}` on that one statement — the real SQL-level
+  comparison, executed by the database engine against actual column values, was never affected;
+  every caller already re-reads fresh state immediately afterward.
+
+### Migration regression coverage
+
+- `apps/api/tests/api/test_migrations.py` permanently verifies, against a throwaway SQLite
+  database: `alembic upgrade head` (asserting the actual current head revision and that all four
+  tables exist), `alembic downgrade -1` (asserting no head revision and none of the four tables
+  exist), then `alembic upgrade head` again (asserting head/table state once more). This is the
+  file the original `docs/specs/scheduling-api.md` file plan named but never created — it
+  replaces reliance on manual-only migration verification.
+- The existing opt-in PostgreSQL `live_db` migration coverage
+  (`test_migration_applies_cleanly_to_a_clean_postgres_database`) is unchanged and was re-run
+  successfully against a real local PostgreSQL 17 instance during this stage.
+
+### Scheduling-request dedup coverage
+
+- Two distinct generate operations with byte-identical `SchedulingRequest` content (no shared
+  `Idempotency-Key`) are now directly regression-tested to produce exactly one
+  `scheduling_requests` row and two distinct `proposals` rows, both referencing that same
+  `input_fingerprint` — proven at the HTTP level and, separately, via a repository-level
+  two-session interleaving test of `upsert_scheduling_request`.
+- No new dedup mechanism was introduced: the existing `SAVEPOINT` + primary-key-uniqueness design
+  was already correct and is reused unchanged.
+
+### Scope boundaries preserved
+
+- No new table, approval ID, execution ID, actor/auth identity, new retention policy, cleanup
+  job, mutable-schedule concept, frontend/API behavior change, connector/source identity, routing
+  snapshot, or index/FK added merely as hardening.
+- Future unchecked work stays owned by the stage that actually owns it: approval IDs and
+  approval-outcome audit facts → `approval-workflow`; execution IDs/outcomes → a future
+  execution/connector workflow, not yet defined; actor/caller identity → `access-control`;
+  persisted routing/external-data snapshot binding → future approval/pilot/provider work. None of
+  these were moved into `database` merely to make this stage look more complete.
+
+### Measured evidence
+
+- Database completion spec commit `f43c4f8`; implementation commit `11bef94`.
+- Full backend suite: 363 passed (up from 355 — the 8 new tests), 14 deselected, unchanged tier
+  composition (`benchmark`/`live_provider`/`live_db`).
+- Existing opt-in `benchmark` suite: unaffected, 8/8 passed.
+- Opt-in `live_db`-marked PostgreSQL suite: 5/5 passed against a real local PostgreSQL 17 instance
+  (spun up temporarily for verification, then torn down); the expired-key reclaim fix was
+  additionally manually verified directly against that same instance.
+- `ruff format --check`/`ruff check`/`mypy`: all clean across 83 source files.
+- No bug was found in any other, previously-closed stage.

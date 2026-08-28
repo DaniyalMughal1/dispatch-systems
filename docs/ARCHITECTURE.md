@@ -48,8 +48,13 @@ ProposalComparison` adds pure, deterministic, side-effect-free proposal comparis
 or explanations layer directly (a static tripwire test enforces this). Minimum persistence
 (`scheduling_requests`, `proposals`, `idempotency_records`, `audit_events`; PostgreSQL/SQLAlchemy
 2.x/Alembic) backs it, with database-constraint-authoritative idempotency and strict transaction
-atomicity on the success path (see `docs/PROJECT_DECISIONS.md`'s "Scheduling API" section).
-`docs/BUILD_PLAN.md`'s active stage is now `database`.
+atomicity on the success path (see `docs/PROJECT_DECISIONS.md`'s "Scheduling API" section). The
+database stage is also complete: a dedicated stage-gap analysis found the api stage had already
+delivered this stage's independently actionable core persistence, then fixed a recursive-retry bug
+in expired-idempotency-key reclaim (now a non-recursive, database-authoritative conditional
+`UPDATE`, mirroring the existing settlement pattern) and added permanent Alembic migration and
+scheduling-request-dedup regression coverage (see `docs/PROJECT_DECISIONS.md`'s "Database stage
+persistence completion" section). `docs/BUILD_PLAN.md`'s active stage is now `csv-import`.
 
 A production connector, operator frontend, approval store, agent tool interface, or MCP server does
 not exist yet, and no authenticated caller identity exists (every audit record's `actor_id` is

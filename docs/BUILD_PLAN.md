@@ -18,7 +18,7 @@ Keep stage IDs stable because the supervisor validates roadmaps against this blo
 ```json supervisor-build-plan
 {
   "version": 1,
-  "current_stage": "database",
+  "current_stage": "csv-import",
   "stages": [
     {"id": "phase-0", "title": "Repository foundation", "status": "complete", "summary": "Repository, backend tooling, governing rules, product context, architecture record, and development workflow."},
     {"id": "phase-1", "title": "Supervisor workflow", "status": "complete", "summary": "Bounded orchestration, risk routing, human approval, validation, review, commit, state, and context/decision caches."},
@@ -35,7 +35,7 @@ Keep stage IDs stable because the supervisor validates roadmaps against this blo
     {"id": "application-services", "title": "Typed application services", "status": "complete", "summary": "dispatch_api.services.generate_schedule/simulate_schedule orchestrate input validation -> optimizer.schedule() -> independent_validator.validate_schedule_or_raise() -> explanations.explain_result() -> typed result, with no successful result possible after a failed validation gate. ScheduleCommand shared by both; GenerateScheduleResult/SimulationResult stay distinct types. TravelTimeProvider is injected, never constructed here. Proposal/input SHA-256 fingerprints added (content-identity only, not a security mechanism). This is now the required product-facing orchestration boundary -- future callers must not reproduce this sequencing independently."},
     {"id": "simulation", "title": "Simulation and comparison", "status": "complete", "summary": "dispatch_api.services.compare_proposals(baseline, candidate) -> ProposalComparison adds deterministic proposal comparison alongside the already-complete side-effect-free dry-run (simulate_schedule). Pure, side-effect-free, independent of simulate_schedule/generate_schedule; never re-runs optimization or validation; never mutates or recomputes fingerprints. Factual metric deltas and typed assignment/exception change facts are always returned; objective (SO1/SO2) preference is withheld as NOT_COMPARABLE unless input_fingerprint, objective_set, operating_day, and fingerprint-schema semantics all match. No SO3, no LLM/natural-language summary, no combined simulate_and_compare service."},
     {"id": "api", "title": "Scheduling API", "status": "complete", "summary": "POST /v1/schedules/generate, /simulate, /compare and GET /healthz over the existing dispatch_api.services layer -- controllers are transport-only, call exactly one dispatch_api.services function each, and never orchestrate optimizer/independent_validator/explanations directly (enforced by a static tripwire test). Introduces the api stage's own minimum persistence (scheduling_requests, proposals, idempotency_records, audit_events -- PostgreSQL/SQLAlchemy 2.x/Alembic, no SQLModel) with database-constraint-authoritative idempotency and strict success-path transaction atomicity. /compare accepts persisted proposal IDs only, never client-submitted schedule/explanation payloads. No auth, caller identity remains NULL."},
-    {"id": "database", "title": "Persistence and audit records", "status": "planned", "summary": "The api stage already introduced this stage's core persistence primitives (scheduling_requests, proposals, idempotency_records, audit_events) to support the HTTP boundary. Remaining scope for this stage: whatever caller-identity, approval, and execution-outcome persistence the access-control and approval-workflow stages need once those capabilities exist -- not yet approved or built."},
+    {"id": "database", "title": "Persistence and audit records", "status": "complete", "summary": "The api stage already delivered this stage's independently actionable core persistence (PostgreSQL/SQLAlchemy 2.x/Alembic, scheduling_requests/proposals/idempotency_records/audit_events, immutable proposal persistence, atomic transaction/audit semantics, PostgreSQL integration coverage). This stage performed the persistence correctness/completion work the database-stage gap analysis found missing: fixed the idempotency-expiry reclaim bug (recursive INSERT retry against a still-existing expired primary key -> RecursionError -> 500), replaced with a non-recursive, database-authoritative conditional-UPDATE reclaim; added the permanent Alembic upgrade/downgrade/upgrade regression test the original spec's file plan named but never got; added direct regression coverage for the already-promised scheduling_requests dedup guarantee. Closes based on repository reality, not because approval/execution/actor-identity/routing-snapshot persistence exists -- none of that was added, and none of it is claimed. Those remain owned by approval-workflow, execution/connector, access-control, and future provider work respectively."},
     {"id": "csv-import", "title": "CSV import connector", "status": "planned", "summary": "Map trips, drivers, and vehicles into canonical models with source IDs and explicit validation feedback."},
     {"id": "frontend", "title": "Operator frontend", "status": "planned", "summary": "Let an operator import data, generate or simulate a schedule, compare results, and inspect explanations."},
     {"id": "manual-overrides", "title": "Manual overrides", "status": "planned", "summary": "Allow typed, traceable operator changes followed by revalidation and re-simulation."},
@@ -53,8 +53,8 @@ Keep stage IDs stable because the supervisor validates roadmaps against this blo
 
 Phase 3D, the optimization-quality closeout, the explanations stage, the sample-datasets stage, the
 independent-validator stage, the travel-provider stage, the application-services stage, the
-simulation stage, and the api stage are all complete. `database` is the active build-plan stage. The
-repository contains typed models,
+simulation stage, the api stage, and the database stage are all complete. `csv-import` is the active
+build-plan stage. The repository contains typed models,
 IV1-IV9, HC1-HC13, `TravelTimeProvider`, `evaluate_pairing_sequence`,
 `dispatch_api.optimizer.schedule`, `dispatch_api.explanations.explain_result`, the `sample_data`
 representative-dataset package, `dispatch_api.independent_validator`,
@@ -324,8 +324,59 @@ representative-dataset package, `dispatch_api.independent_validator`,
   product-facing caller (CSV import, frontend, agent/MCP adapters) must continue to call
   `dispatch_api.services` rather than bypass it, per the durable `app-services-direct-optimizer-call-
   policy` decision and `docs/ARCHITECTURE.md`'s non-negotiable boundaries -- unchanged by this stage.
-- No persistence beyond the api stage's own four tables, production connector, UI, approval store, or
-  agent/MCP surface exists.
+- Database closeout is accepted on this basis: the `api` stage had already delivered this stage's
+  independently actionable core persistence -- PostgreSQL as the production database, SQLAlchemy
+  2.x, Alembic migrations, the `scheduling_requests`/`proposals`/`idempotency_records`/
+  `audit_events` tables, immutable proposal persistence, atomic proposal+audit+idempotency
+  transaction semantics, and PostgreSQL integration coverage (see the api closeout above and
+  `docs/PROJECT_DECISIONS.md`'s "Scheduling API" section). The `database` stage's own
+  independently actionable work was therefore narrow: fix and permanently prove what the `api`
+  stage already committed to, discovered by a dedicated stage-gap analysis
+  (`docs/specs/database-persistence-completion.md`), not add a new capability. Three items,
+  all delivered:
+  (1) **Idempotency-expiry reclaim bug, fixed.** `claim_idempotency_key` previously fell through
+  to an `INSERT` against a still-existing expired primary key when a key's `expires_at` had
+  elapsed, raising `IntegrityError` on every attempt and recursing into the identical state until
+  Python's recursion limit produced a `RecursionError`, surfaced to the caller as `500
+  INTERNAL_ERROR` instead of the approved contract ("after expiry, a reused key is treated as
+  brand new"). Replaced with a non-recursive, three-branch state machine (no existing row / found
+  unexpired / found expired) where an expired row is atomically reclaimed via a conditional
+  `UPDATE ... WHERE idempotency_key = ? AND endpoint = ? AND expires_at <= ?`, mirroring
+  `settle_idempotency_key`'s own existing conditional-UPDATE-plus-rowcount pattern exactly; a
+  losing concurrent reclaim re-reads authoritative DB state once, never recursively.
+  (2) **Permanent Alembic migration regression coverage, added.** `apps/api/tests/api/
+  test_migrations.py` (the file the original `scheduling-api` spec's file plan named but never
+  created) now verifies `upgrade head -> downgrade -1 -> upgrade head` against a throwaway SQLite
+  database, asserting actual head-revision and table-existence state at each step, not just "no
+  exception raised" -- replacing reliance on manual-only verification. The existing opt-in
+  PostgreSQL `live_db` migration coverage is unchanged and was re-run successfully.
+  (3) **Scheduling-request dedup, directly proven.** New HTTP-level and repository-level
+  two-session tests confirm the already-promised guarantee ("identical input fingerprints may
+  share immutable scheduling_request rows") directly -- two `/generate` calls with byte-identical
+  content produce exactly one `scheduling_requests` row and two distinct `proposals` rows, both
+  referencing the same `input_fingerprint`. No new dedup mechanism was introduced; the existing
+  `SAVEPOINT` + primary-key-uniqueness design, already correct, is reused unchanged.
+  This closeout is based on repository reality, not aspiration: it does **not** imply that
+  approval persistence, execution persistence, authenticated actor/caller identity, or persisted
+  routing/external-data snapshots exist -- none were added, and the master checklist's one
+  remaining unchecked item in "API, persistence, and auditability" (approval/execution audit
+  facts and IDs) stays unchecked, correctly deferred to `approval-workflow`. One implementation
+  detail discovered while delivering the fix, not a new product capability: SQLAlchemy's default
+  `synchronize_session="evaluate"` mode re-evaluates a bulk `UPDATE`'s `WHERE` clause in Python
+  against session-tracked objects, which hit the same naive-vs-aware datetime mismatch this
+  file's existing `_as_aware_utc` helper already works around for reads (SQLite's dialect does
+  not round-trip `tzinfo`) -- fixed with `execution_options={"synchronize_session": False}` on
+  that one statement; the real SQL-level comparison, executed by the database engine against
+  actual column values, was never affected, and every caller already re-reads fresh state
+  immediately afterward. **Verification**: full backend suite 363 passed (up from 355, the 8 new
+  tests), 14 deselected (unchanged); the existing opt-in `benchmark` suite unaffected (8/8
+  passed); the opt-in `live_db`-marked PostgreSQL suite passed 5/5 against a real local
+  PostgreSQL 17 instance (spun up temporarily for verification, then torn down), and the reclaim
+  fix itself was additionally manually verified directly against that same instance;
+  `ruff format --check`/`ruff check`/`mypy` (83 source files) all clean. No bug was found in any
+  other, previously-closed stage.
+- No persistence beyond the database stage's own four tables, production connector, UI, approval
+  store, or agent/MCP surface exists.
 
 ## Master checklist
 
@@ -427,7 +478,11 @@ without its own approved spec and the workflow approval gate.
   versions with clear retention/migration rules (`scheduling_requests`/`proposals` tables; both
   `generate` and `simulate` outcomes persist as immutable, permanently-retained proposal rows
   distinguished by a `kind` column; canonical JSON via the new `dispatch_api.services.canonical`
-  module; schema state defined exclusively by Alembic migrations, never runtime `create_all()`).
+  module; schema state defined exclusively by Alembic migrations, never runtime `create_all()`,
+  now with a permanent `upgrade -> downgrade -> upgrade` regression test
+  (`apps/api/tests/api/test_migrations.py`) replacing manual-only verification). Identical input
+  fingerprints sharing one immutable `scheduling_requests` row is now directly regression-tested
+  (HTTP-level and repository-level two-session), not just designed.
 - [x] Record structured audit events for caller type, source IDs, schema/capability version, input
   version, and outcome for every generate/simulate/compare request (`audit_events` table, one row
   per HTTP outcome). `actor_id` is truthfully `NULL` — no authenticated caller identity exists yet —
@@ -438,7 +493,10 @@ without its own approved spec and the workflow approval gate.
 - [x] Make generate/simulate retries idempotent (`Idempotency-Key` header; the database's own unique
   constraint and a conditional settlement update are the sole concurrency authority, verified on
   SQLite and a real local PostgreSQL instance) and keep request identity (`Correlation-ID`) fully
-  distinct from operation identity (`Idempotency-Key`).
+  distinct from operation identity (`Idempotency-Key`). An expired key is now correctly reclaimed
+  in place via the same conditional-UPDATE-plus-rowcount authority (fixed a recursive-retry bug
+  that previously crashed this path with `RecursionError`/`500`), with permanent settled-expired,
+  unsettled-expired, and reclaim-race regression coverage.
 - [x] Test contract versioning, invalid input, concurrency, retry, and audit-failure paths
   (`apps/api/tests/api/`: OpenAPI operation-ID stability; structural and IV1-IV9 rejection; the
   idempotency settlement race; unsettled-retry after a simulated persistence failure; best-effort
@@ -510,12 +568,12 @@ without its own approved spec and the workflow approval gate.
 
 ## Explicitly not in scope for the current stage
 
-The `api` stage is complete and already introduced this repository's core persistence primitives
-(`scheduling_requests`, `proposals`, `idempotency_records`, `audit_events`). The newly active
-`database` stage's exact remaining scope — whatever caller-identity, approval, and
-execution-outcome persistence the `access-control` and `approval-workflow` stages will need once
-those capabilities exist — is not yet defined by an approved spec and is not authorized to begin
-without one. Until that spec exists, the following remain out of scope regardless of stage:
+The `api` and `database` stages are complete. Persistence now exists for
+`scheduling_requests`/`proposals`/`idempotency_records`/`audit_events`, with the correctness and
+regression-coverage gaps a dedicated stage-gap analysis found now fixed and tested
+(`docs/specs/database-persistence-completion.md`). The newly active `csv-import` stage's exact
+scope is not yet defined by an approved spec and is not authorized to begin without one. Until
+that spec exists, the following remain out of scope regardless of stage:
 
 - Frontend, CSV import, or any other inbound/outbound connector.
 - Authentication or authorization beyond whatever minimal caller/actor representation the approved

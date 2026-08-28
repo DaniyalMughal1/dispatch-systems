@@ -71,8 +71,12 @@ tripwire test that no controller imports `dispatch_api.optimizer` or calls
 `independent_validator.validate_schedule*`/`explanations.explain_result` directly. Minimum
 persistence (`scheduling_requests`, `proposals`, `idempotency_records`, `audit_events` --
 PostgreSQL/SQLAlchemy 2.x/Alembic) backs it, with database-constraint-authoritative idempotency and
-strict success-path transaction atomicity; no authenticated caller identity exists yet.
-`docs/BUILD_PLAN.md`'s active build-plan stage is now `database`. Do not begin that stage or any
+strict success-path transaction atomicity; no authenticated caller identity exists yet. The
+`database` stage is also complete -- a dedicated stage-gap analysis found and fixed a recursive-retry
+bug in expired-`Idempotency-Key` reclaim (now a non-recursive, database-authoritative conditional
+`UPDATE`), and added permanent Alembic migration and `scheduling_requests`-dedup regression coverage.
+No approval, execution, or actor-identity persistence exists; those remain owned by later stages.
+`docs/BUILD_PLAN.md`'s active build-plan stage is now `csv-import`. Do not begin that stage or any
 later one without its own approved spec.
 
 Relevant scheduling code is under `apps/api/src/dispatch_api/` (`models.py`, `validation.py`,
