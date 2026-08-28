@@ -1,0 +1,90 @@
+"use client";
+
+import { useMutation } from "@tanstack/react-query";
+import { useContext, useMemo } from "react";
+
+import { ApiError, NetworkUnavailableError } from "@/lib/api/errors";
+import { compareSchedules, generateSchedule, simulateSchedule } from "@/lib/api/schedules";
+import { importCsvBundle, type CsvFileSelection } from "@/lib/api/imports";
+import type { ApiErrorInfo } from "@/types/workspace";
+
+import { WorkspaceDispatchContext, WorkspaceStateContext } from "./WorkspaceContext";
+
+function toErrorInfo(error: unknown): ApiErrorInfo {
+  if (error instanceof ApiError) {
+    return { code: error.code, message: error.message, correlationId: error.correlationId, details: error.details };
+  }
+  if (error instanceof NetworkUnavailableError) {
+    return { code: "NETWORK_UNAVAILABLE", message: error.message, correlationId: "", details: null };
+  }
+  return { code: "UNKNOWN", message: "An unexpected error occurred.", correlationId: "", details: null };
+}
+
+/** The one hook components use to read/mutate workspace state (docs/specs/frontend.md section
+ * 5/6). Wires TanStack Query's mutation lifecycle to the WorkspaceContext reducer -- the moment a
+ * mutation succeeds, its result is copied into WorkspaceState; TanStack Query's own cache is
+ * never separately consulted for rendering. */
+export function useWorkspace() {
+  const state = useContext(WorkspaceStateContext);
+  const dispatch = useContext(WorkspaceDispatchContext);
+  if (state === null || dispatch === null) {
+    throw new Error("useWorkspace must be used within a WorkspaceProvider");
+  }
+
+  const importMutation = useMutation({
+    mutationFn: (files: CsvFileSelection) => importCsvBundle(files),
+    onMutate: () => dispatch({ type: "IMPORT_START" }),
+    onSuccess: (result) => dispatch({ type: "IMPORT_SUCCESS", result }),
+    onError: (error) => dispatch({ type: "IMPORT_ERROR", error: toErrorInfo(error) }),
+  });
+
+  const generateMutation = useMutation({
+    mutationFn: () => {
+      if (!state.currentSchedulingRequest) {
+        throw new Error("No imported data to generate from");
+      }
+      return generateSchedule(state.currentSchedulingRequest);
+    },
+    onMutate: () => dispatch({ type: "GENERATE_START" }),
+    onSuccess: (proposal) => dispatch({ type: "GENERATE_SUCCESS", proposal }),
+    onError: (error) => dispatch({ type: "GENERATE_ERROR", error: toErrorInfo(error) }),
+  });
+
+  const simulateMutation = useMutation({
+    mutationFn: () => {
+      if (!state.currentSchedulingRequest) {
+        throw new Error("No imported data to simulate from");
+      }
+      return simulateSchedule(state.currentSchedulingRequest);
+    },
+    onMutate: () => dispatch({ type: "SIMULATE_START" }),
+    onSuccess: (proposal) => dispatch({ type: "SIMULATE_SUCCESS", proposal }),
+    onError: (error) => dispatch({ type: "SIMULATE_ERROR", error: toErrorInfo(error) }),
+  });
+
+  const compareMutation = useMutation({
+    mutationFn: () => {
+      if (!state.baselineProposalId || !state.candidateProposalId) {
+        throw new Error("Pick a baseline and a candidate first");
+      }
+      return compareSchedules(state.baselineProposalId, state.candidateProposalId);
+    },
+    onMutate: () => dispatch({ type: "COMPARE_START" }),
+    onSuccess: (comparison) => dispatch({ type: "COMPARE_SUCCESS", comparison }),
+    onError: (error) => dispatch({ type: "COMPARE_ERROR", error: toErrorInfo(error) }),
+  });
+
+  return useMemo(
+    () => ({
+      state,
+      importFiles: (files: CsvFileSelection) => importMutation.mutate(files),
+      generate: () => generateMutation.mutate(),
+      simulate: () => simulateMutation.mutate(),
+      compare: () => compareMutation.mutate(),
+      selectInspected: (proposalId: string) => dispatch({ type: "SELECT_INSPECTED", proposalId }),
+      selectBaseline: (proposalId: string | null) => dispatch({ type: "SELECT_BASELINE", proposalId }),
+      selectCandidate: (proposalId: string | null) => dispatch({ type: "SELECT_CANDIDATE", proposalId }),
+    }),
+    [state, importMutation, generateMutation, simulateMutation, compareMutation, dispatch],
+  );
+}

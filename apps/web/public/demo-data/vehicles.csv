@@ -1,0 +1,3 @@
+vehicle_id,vehicle_type,seat_capacity,wheelchair_capacity,availability_window_start,availability_window_end
+demo-vehicle-1,ambulatory,4,0,2026-09-01T06:00:00-04:00,2026-09-01T18:00:00-04:00
+demo-vehicle-2,wheelchair,2,2,2026-09-01T06:00:00-04:00,2026-09-01T18:00:00-04:00

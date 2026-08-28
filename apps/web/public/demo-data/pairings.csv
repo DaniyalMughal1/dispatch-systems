@@ -1,0 +1,3 @@
+driver_id,vehicle_id,start_latitude,start_longitude,start_label,end_latitude,end_longitude,end_label
+demo-driver-1,demo-vehicle-1,43.645,-79.375,Depot,,,
+demo-driver-2,demo-vehicle-2,43.645,-79.375,Depot,,,

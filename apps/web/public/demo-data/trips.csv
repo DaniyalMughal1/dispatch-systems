@@ -1,0 +1,4 @@
+trip_id,pickup_latitude,pickup_longitude,pickup_label,dropoff_latitude,dropoff_longitude,dropoff_label,pickup_window_start,pickup_window_end,passenger_count,wheelchair_passenger_count,required_vehicle_type,required_driver_qualifications,appointment_time,dropoff_window_start,dropoff_window_end,max_ride_minutes,dwell_time_minutes,return_trip_id
+demo-trip-1,43.65,-79.38,Home,43.66,-79.39,Clinic,2026-09-01T08:00:00-04:00,2026-09-01T08:30:00-04:00,1,0,ambulatory,,,,,,,
+demo-trip-2,43.70,-79.40,Residence,43.72,-79.42,Hospital,2026-09-01T09:00:00-04:00,2026-09-01T09:30:00-04:00,1,1,wheelchair,wheelchair_service,,,,,,
+demo-trip-3,43.66,-79.39,Clinic,43.65,-79.38,Home,2026-09-01T11:00:00-04:00,2026-09-01T11:30:00-04:00,1,0,ambulatory,,,,,,,

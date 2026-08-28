@@ -1,0 +1,3 @@
+driver_id,shift_start,shift_end,qualifications,qualified_vehicle_types
+demo-driver-1,2026-09-01T06:00:00-04:00,2026-09-01T18:00:00-04:00,,ambulatory
+demo-driver-2,2026-09-01T06:00:00-04:00,2026-09-01T18:00:00-04:00,wheelchair_service,wheelchair
