@@ -56,7 +56,7 @@ from dispatch_api.models import (
     VehicleId,
     VehicleTypeCompatibility,
 )
-from dispatch_api.travel import TravelTimeProvider
+from dispatch_api.travel import BatchTravelTimeProvider, TravelTimeProvider
 
 OPTIMIZER_RANDOM_SEED = 0
 """Fixed CP-SAT search seed. Arbitrary, not tuned — same convention as
@@ -242,6 +242,43 @@ class _PairingArcs:
         self.between: dict[tuple[TripId, TripId], int] = {}
 
 
+def _enumerate_travel_pairs(
+    trip_by_id: dict[TripId, Trip],
+    pairings: list[DriverVehiclePairing],
+    candidate_pairings: dict[VehicleId, list[TripId]],
+) -> set[tuple[Location, Location]]:
+    """Enumerate every (origin, destination) Location pair _precompute_travel_arcs is about
+    to request -- own leg, depot_out, depot_in, and between-arcs -- mirroring that function's
+    loop structure exactly, computing nothing new and calling no travel provider. Used only
+    to warm a BatchTravelTimeProvider's cache before the real precompute pass runs
+    (docs/specs/travel-provider.md decision D5); a superset of what's strictly needed is
+    harmless here (e.g. before which own-legs actually resolve), since prefetch() is
+    best-effort and never fabricates a value for a pair it could not resolve.
+    """
+    pairs: set[tuple[Location, Location]] = set()
+    for pairing in pairings:
+        candidates = candidate_pairings.get(pairing.vehicle_id, [])
+        if not candidates:
+            continue
+
+        for trip_id in candidates:
+            trip = trip_by_id[trip_id]
+            pairs.add((trip.pickup_location, trip.dropoff_location))
+            pairs.add((pairing.start_location, trip.pickup_location))
+            if pairing.end_location is not None:
+                pairs.add((trip.dropoff_location, pairing.end_location))
+
+        for trip_a_id in candidates:
+            trip_a = trip_by_id[trip_a_id]
+            for trip_b_id in candidates:
+                if trip_a_id == trip_b_id:
+                    continue
+                trip_b = trip_by_id[trip_b_id]
+                pairs.add((trip_a.dropoff_location, trip_b.pickup_location))
+
+    return pairs
+
+
 def _precompute_travel_arcs(
     trip_by_id: dict[TripId, Trip],
     pairings: list[DriverVehiclePairing],
@@ -249,6 +286,11 @@ def _precompute_travel_arcs(
     travel_time_provider: TravelTimeProvider,
     exceptions_by_trip: dict[TripId, list[ConstraintViolation]],
 ) -> dict[VehicleId, _PairingArcs]:
+    if isinstance(travel_time_provider, BatchTravelTimeProvider):
+        travel_time_provider.prefetch(
+            _enumerate_travel_pairs(trip_by_id, pairings, candidate_pairings)
+        )
+
     own_leg_cache: dict[TripId, int | None] = {}
     arcs_by_pairing: dict[VehicleId, _PairingArcs] = {}
 

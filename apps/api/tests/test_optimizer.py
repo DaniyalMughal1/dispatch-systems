@@ -9,6 +9,7 @@ not imported elsewhere).
 """
 
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 
@@ -27,6 +28,7 @@ from dispatch_api.models import (
     Location,
     SchedulingRequest,
     TimeWindow,
+    TravelEstimate,
     Trip,
     TripId,
     Vehicle,
@@ -35,6 +37,7 @@ from dispatch_api.models import (
     VehicleTypeCompatibility,
 )
 from dispatch_api.optimizer import OptimizerInternalError, schedule
+from dispatch_api.travel import BatchTravelTimeProvider
 from tests.fakes import FakeTravelTimeProvider
 
 _NEAR_PICKUP = Location(latitude=43.65, longitude=-79.38, label="near-pickup")
@@ -654,3 +657,85 @@ def test_end_location_none_deterministic_result_for_identical_input() -> None:
     result_a = schedule(request, _PROVIDER)
     result_b = schedule(request, _PROVIDER)
     assert result_a == result_b
+
+
+# --- Travel-provider batching touch (docs/specs/travel-provider.md decision D5) -----------
+#
+# _enumerate_travel_pairs and the isinstance(travel_time_provider, BatchTravelTimeProvider)
+# prefetch call are the only changes this stage made to optimizer.py. These tests prove that
+# touch is a strict no-op for every existing provider (FakeTravelTimeProvider implements only
+# TravelTimeProvider, never BatchTravelTimeProvider) and that a batch-capable provider
+# produces a byte-identical schedule to a non-batch-capable one.
+
+
+class _RecordingBatchProvider:
+    """Wraps a real TravelTimeProvider and additionally satisfies BatchTravelTimeProvider,
+    recording every prefetch() call without changing any answer -- delegates every
+    get_travel_estimate call to the wrapped provider unmodified."""
+
+    def __init__(self, wrapped: FakeTravelTimeProvider) -> None:
+        self._wrapped = wrapped
+        self.prefetch_calls: list[set[tuple[Location, Location]]] = []
+
+    def get_travel_estimate(self, origin: Location, destination: Location) -> TravelEstimate:
+        return self._wrapped.get_travel_estimate(origin, destination)
+
+    def prefetch(self, pairs: Iterable[tuple[Location, Location]]) -> None:
+        self.prefetch_calls.append(set(pairs))
+
+
+def test_enumerate_travel_pairs_matches_the_real_precompute_pass() -> None:
+    trip1 = _valid_trip("trip-1")
+    trip2 = replace(_valid_trip("trip-2"), pickup_location=_PICKUP_B, dropoff_location=_DROPOFF_B)
+    trip_by_id = {trip1.trip_id: trip1, trip2.trip_id: trip2}
+    pairing = _valid_pairing()
+    candidate_pairings = {pairing.vehicle_id: [trip1.trip_id, trip2.trip_id]}
+
+    pairs = optimizer._enumerate_travel_pairs(trip_by_id, [pairing], candidate_pairings)
+
+    assert (trip1.pickup_location, trip1.dropoff_location) in pairs  # own leg
+    assert (pairing.start_location, trip1.pickup_location) in pairs  # depot_out
+    assert (trip1.dropoff_location, pairing.end_location) in pairs  # depot_in
+    assert (trip1.dropoff_location, trip2.pickup_location) in pairs  # between, trip1 -> trip2
+    assert (trip2.dropoff_location, trip1.pickup_location) in pairs  # between, trip2 -> trip1
+
+
+def test_enumerate_travel_pairs_empty_when_no_candidates() -> None:
+    pairing = _valid_pairing()
+    pairs = optimizer._enumerate_travel_pairs({}, [pairing], {})
+    assert pairs == set()
+
+
+def test_batch_capable_provider_is_prefetched_before_the_real_precompute_pass() -> None:
+    trip = _valid_trip()
+    recording = _RecordingBatchProvider(_PROVIDER)
+
+    result = schedule(_request([trip]), recording)
+
+    assert len(recording.prefetch_calls) == 1
+    assert len(result.assignments) == 1
+
+
+def test_non_batch_provider_never_receives_a_prefetch_call() -> None:
+    """FakeTravelTimeProvider implements only TravelTimeProvider -- the isinstance check
+    must be a strict no-op for it, exactly as it was before this stage's optimizer.py touch.
+    """
+    trip = _valid_trip()
+    assert not isinstance(_PROVIDER, BatchTravelTimeProvider)
+    result = schedule(_request([trip]), _PROVIDER)
+    assert len(result.assignments) == 1
+
+
+def test_batching_touch_does_not_change_the_schedule_produced() -> None:
+    """The exact regression D5 point 7 requires: schedule() output must be byte-identical
+    whether the provider implements BatchTravelTimeProvider or not."""
+    trip1 = _valid_trip("trip-1")
+    trip2 = replace(_valid_trip("trip-2"), pickup_location=_PICKUP_B, dropoff_location=_DROPOFF_B)
+    request = _request([trip1, trip2])
+
+    baseline = schedule(request, _PROVIDER)
+    recording = _RecordingBatchProvider(_PROVIDER)
+    with_batching = schedule(request, recording)
+
+    assert baseline == with_batching
+    assert len(recording.prefetch_calls) == 1
