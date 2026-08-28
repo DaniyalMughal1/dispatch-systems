@@ -79,6 +79,21 @@ class ExplanationGenerationFailedError(ApplicationServiceError):
         super().__init__(str(cause), correlation_id=correlation_id)
 
 
+class InvalidProposalForComparisonError(ApplicationServiceError):
+    """Raised by compare_proposals() when either input's retained validation.valid is False.
+    Should be structurally unreachable through normal typed usage -- GenerateScheduleResult/
+    SimulationResult can only be constructed after passing independent validation -- so this is
+    defensive insurance against a manually-constructed malformed object, never a re-run of
+    independent_validator.validate_schedule (docs/specs/simulation-comparison.md section 4)."""
+
+    def __init__(self, *, correlation_id: CorrelationId, which: str) -> None:
+        self.which = which
+        super().__init__(
+            f"{which} proposal has validation.valid=False and cannot be compared",
+            correlation_id=correlation_id,
+        )
+
+
 class UnexpectedApplicationServiceError(ApplicationServiceError):
     """Boundary catch-all for a truly unanticipated exception from any pipeline step -- never
     used to hide a known, typed failure above; only wraps something genuinely unexpected, and
