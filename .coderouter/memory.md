@@ -3,8 +3,9 @@
 `AGENTS.md` is the compact context index. The cited source documents remain authoritative and
 must be read when relevant. Never copy their contents here or create a competing policy layer.
 
-- Active stage: Phase 3D. Slice 1 (SO1) and Slice 2 (SO2) are implemented; no further objective or
-  later-stage work is authorized without a new approved spec.
+- Phase 3D is complete and closed: SO1 and SO2 are the accepted objective set for the current MVP
+  (no SO3), benchmarked, and both invariant-failure paths are runtime-tested. Active stage is now
+  `explanations`; no work on it or any later stage is authorized without a new approved spec.
 - Existing scheduling foundation: typed models, IV1-IV9 validation, travel abstraction,
   HC1-HC13, `evaluate_pairing_sequence`, and the deterministic CP-SAT optimizer.
 - Agent-ready architecture: later UI/API/connectors/future MCP tools call shared typed application

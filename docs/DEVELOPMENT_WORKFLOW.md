@@ -160,9 +160,10 @@ roadmap schema, caps, persisted epic state, and resume workflow.
 Roadmap schema v2 requires a `stage` on every task. The supervisor validates it against
 `docs/BUILD_PLAN.md` before any model call: completed stages cannot be re-proposed, and planned
 later stages hard-stop unless the roadmap records a named, dated, reasoned human
-`plan_change_approval` for the exact stage. The active marker is currently `phase-3d`. Slice 1 and
-Slice 2 are implemented, but no further objective, agent-ready service, connector, API, or later
-stage is authorized without its own approved spec.
+`plan_change_approval` for the exact stage. `phase-3d` and `optimization-quality` are complete and
+closed (SO1/SO2 accepted as the objective set for the current MVP, no SO3). The active marker is
+now `explanations`, but that stage — or any agent-ready service, connector, API, or later stage —
+is not authorized without its own approved spec.
 
 Planning reads `docs/PROJECT_DECISIONS.md` alongside the active `docs/BUILD_PLAN.md` stage and
 resolves those settled choices before asking a planning model. New choices are classified as

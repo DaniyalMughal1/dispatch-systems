@@ -3,10 +3,14 @@
 ## Status
 
 The backend foundation, typed domain models, IV1-IV9 input validation, HC1-HC13,
-`evaluate_pairing_sequence`, and the Phase 3D deterministic CP-SAT optimizer exist. Phase 3D
-Slice 1 maximizes scheduled-trip count (SO1). Slice 2 preserves that optimum and minimizes total
-appointment lateness (SO2). Solved sequences are rechecked by the real constraint evaluator before
-the result is trusted.
+`evaluate_pairing_sequence`, and the Phase 3D deterministic CP-SAT optimizer exist. Phase 3D and
+its optimization-quality closeout are complete: Slice 1 maximizes scheduled-trip count (SO1),
+Slice 2 preserves that optimum and minimizes total appointment lateness (SO2), representative
+deterministic benchmarks (5/2, 20/4, 60/10 trips/pairings) all reach `OPTIMAL` within documented
+ceilings, and both `OptimizerInternalError` invariant-failure paths have runtime test coverage.
+SO1/SO2 are the accepted objective set for the current MVP; no SO3 is approved, and
+`MAX_SOLVE_SECONDS` remains 30.0. Solved sequences are rechecked by the real constraint evaluator
+before the result is trusted. `docs/BUILD_PLAN.md`'s active stage is now `explanations`.
 
 No HTTP scheduling API, database, production connector, operator frontend, approval store, audit
 store, agent tool interface, or MCP server exists yet. The approved architecture below defines

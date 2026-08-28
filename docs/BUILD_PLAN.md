@@ -18,7 +18,7 @@ Keep stage IDs stable because the supervisor validates roadmaps against this blo
 ```json supervisor-build-plan
 {
   "version": 1,
-  "current_stage": "phase-3d",
+  "current_stage": "explanations",
   "stages": [
     {"id": "phase-0", "title": "Repository foundation", "status": "complete", "summary": "Repository, backend tooling, governing rules, product context, architecture record, and development workflow."},
     {"id": "phase-1", "title": "Supervisor workflow", "status": "complete", "summary": "Bounded orchestration, risk routing, human approval, validation, review, commit, state, and context/decision caches."},
@@ -26,8 +26,8 @@ Keep stage IDs stable because the supervisor validates roadmaps against this blo
     {"id": "phase-3a", "title": "Typed scheduling domain", "status": "complete", "summary": "Typed trips, drivers, vehicles, pairings, assignments, requests, results, violations, and related domain contracts."},
     {"id": "phase-3b", "title": "Input validation", "status": "complete", "summary": "IV1-IV9 deterministic request validation with structured errors and tests."},
     {"id": "phase-3c", "title": "Hard-constraint foundation", "status": "complete", "summary": "Travel abstraction, HC1-HC13 real logic, sequence evaluation, explainable violations, and valid/invalid tests."},
-    {"id": "phase-3d", "title": "Deterministic scheduler", "status": "active", "summary": "Complete the deterministic CP-SAT scheduler in approved slices. SO1 maximum scheduled trips and SO2 appointment-lateness minimization are implemented."},
-    {"id": "optimization-quality", "title": "Optimization quality and Phase 3 closeout", "status": "planned", "summary": "Benchmark the solver and add only separately approved objective priorities without changing feasibility semantics."},
+    {"id": "phase-3d", "title": "Deterministic scheduler", "status": "complete", "summary": "Deterministic CP-SAT scheduler with SO1 (maximum scheduled trips) and SO2 (appointment-lateness minimization) accepted as the objective set for the current MVP. No SO3. HC1-HC13, fixed pairings, and post-solve verification unchanged."},
+    {"id": "optimization-quality", "title": "Optimization quality and Phase 3 closeout", "status": "complete", "summary": "Representative deterministic synthetic benchmarks (5/2, 20/4, 60/10 trips/pairings) all reach OPTIMAL within documented ceilings; both OptimizerInternalError invariant-failure paths have runtime test coverage. MAX_SOLVE_SECONDS remains 30.0. No SO3 approved."},
     {"id": "explanations", "title": "Deterministic explanations", "status": "planned", "summary": "Produce typed explanation facts for every assignment, unscheduled trip, and constraint exception."},
     {"id": "sample-datasets", "title": "Representative sample datasets", "status": "planned", "summary": "Create clearly labelled operator-representative datasets and expected outcomes."},
     {"id": "independent-validator", "title": "Independent schedule validator", "status": "planned", "summary": "Validate solver output independently against every hard constraint and typed invariant."},
@@ -51,13 +51,22 @@ Keep stage IDs stable because the supervisor validates roadmaps against this blo
 
 ## Current status
 
-Phase 3D is active. The repository already contains typed models, IV1-IV9, HC1-HC13,
+Phase 3D and the optimization-quality closeout are both complete. `explanations` is the active
+build-plan stage. The repository contains typed models, IV1-IV9, HC1-HC13,
 `TravelTimeProvider`, `evaluate_pairing_sequence`, and `dispatch_api.optimizer.schedule`.
 
 - Slice 1 is complete: CP-SAT schedules trips onto fixed driver-vehicle pairings, maximizes trip
   count, is deterministic, and revalidates solved sequences.
 - Slice 2 is complete: after fixing the maximum trip count, the solver minimizes total appointment
   lateness. SO1 is never traded away.
+- Phase 3D closeout is accepted for the current MVP on this basis: SO1 maximizes scheduled-trip
+  count; SO2 minimizes appointment lateness without sacrificing SO1; HC1-HC13 remain unchanged and
+  enforced; driver-vehicle pairings remain fixed; solver behavior is deterministic; post-solve
+  verification remains mandatory; both `OptimizerInternalError` invariant-failure paths (non-OPTIMAL
+  solve status, post-solve verification mismatch) have runtime test coverage; representative
+  deterministic synthetic benchmarks exist and all three tiers (small/medium/large) reach OPTIMAL
+  within documented ceilings; current 60-trip/10-pairing performance is acceptable for this stage;
+  `MAX_SOLVE_SECONDS` remains 30.0, unchanged; no SO3 is approved.
 - No API, persistence, production connector, UI, application-service layer, simulation service,
   audit store, approval store, or agent/MCP surface exists.
 
@@ -76,11 +85,15 @@ without its own approved spec and the workflow approval gate.
 - [x] Phase 3C: HC1-HC13, travel abstraction, and sequence evaluation.
 - [x] Phase 3D Slice 1: deterministic CP-SAT solver with SO1 maximum scheduled trips.
 - [x] Phase 3D Slice 2: lexicographic SO2 appointment-lateness minimization.
-- [ ] Write and approve the next Phase 3D/optimization-quality spec before further objective or
-  solver work. Do not infer SO3, change HC semantics, or add agent-facing abstractions here.
-- [ ] Benchmark representative problem sizes and document solve-time/optimality acceptance limits.
-- [ ] Close Phase 3D only when the approved objective set, deterministic behavior, invariant-failure
-  handling, and full scheduler tests are accepted.
+- [x] Wrote and approved the Phase 3D/optimization-quality spec
+  (`docs/specs/phase3d-optimization-quality.md`). No SO3, no HC semantic changes, no
+  agent-facing abstractions.
+- [x] Benchmarked representative problem sizes (5/2, 20/4, 60/10 trips/pairings, synthetic and
+  deterministic) and documented solve-time/optimality acceptance ceilings in
+  `apps/api/tests/test_optimizer_benchmark.py` and `docs/ARCHITECTURE.md`'s decision log.
+- [x] Phase 3D closed: the approved SO1/SO2 objective set, deterministic behavior,
+  invariant-failure handling (both branches now runtime-tested), and full scheduler tests
+  (151 passed, 4 benchmark tests passed explicitly) are accepted for the current MVP.
 
 ### Explainability and independent correctness
 
