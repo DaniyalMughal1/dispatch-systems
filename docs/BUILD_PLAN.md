@@ -18,7 +18,7 @@ Keep stage IDs stable because the supervisor validates roadmaps against this blo
 ```json supervisor-build-plan
 {
   "version": 1,
-  "current_stage": "explanations",
+  "current_stage": "sample-datasets",
   "stages": [
     {"id": "phase-0", "title": "Repository foundation", "status": "complete", "summary": "Repository, backend tooling, governing rules, product context, architecture record, and development workflow."},
     {"id": "phase-1", "title": "Supervisor workflow", "status": "complete", "summary": "Bounded orchestration, risk routing, human approval, validation, review, commit, state, and context/decision caches."},
@@ -28,7 +28,7 @@ Keep stage IDs stable because the supervisor validates roadmaps against this blo
     {"id": "phase-3c", "title": "Hard-constraint foundation", "status": "complete", "summary": "Travel abstraction, HC1-HC13 real logic, sequence evaluation, explainable violations, and valid/invalid tests."},
     {"id": "phase-3d", "title": "Deterministic scheduler", "status": "complete", "summary": "Deterministic CP-SAT scheduler with SO1 (maximum scheduled trips) and SO2 (appointment-lateness minimization) accepted as the objective set for the current MVP. No SO3. HC1-HC13, fixed pairings, and post-solve verification unchanged."},
     {"id": "optimization-quality", "title": "Optimization quality and Phase 3 closeout", "status": "complete", "summary": "Representative deterministic synthetic benchmarks (5/2, 20/4, 60/10 trips/pairings) all reach OPTIMAL within documented ceilings; both OptimizerInternalError invariant-failure paths have runtime test coverage. MAX_SOLVE_SECONDS remains 30.0. No SO3 approved."},
-    {"id": "explanations", "title": "Deterministic explanations", "status": "planned", "summary": "Produce typed explanation facts for every assignment, unscheduled trip, and constraint exception."},
+    {"id": "explanations", "title": "Deterministic explanations", "status": "complete", "summary": "Typed ScheduledFactCode/UnscheduledReasonCode facts for every assignment and unscheduled trip via dispatch_api.explanations.explain_result(), strictly downstream of schedule(). No rendering, API, persistence, or agent layer added."},
     {"id": "sample-datasets", "title": "Representative sample datasets", "status": "planned", "summary": "Create clearly labelled operator-representative datasets and expected outcomes."},
     {"id": "independent-validator", "title": "Independent schedule validator", "status": "planned", "summary": "Validate solver output independently against every hard constraint and typed invariant."},
     {"id": "travel-provider", "title": "Production travel provider", "status": "planned", "summary": "Implement the approved real travel-time provider behind the existing abstraction."},
@@ -51,9 +51,10 @@ Keep stage IDs stable because the supervisor validates roadmaps against this blo
 
 ## Current status
 
-Phase 3D and the optimization-quality closeout are both complete. `explanations` is the active
-build-plan stage. The repository contains typed models, IV1-IV9, HC1-HC13,
-`TravelTimeProvider`, `evaluate_pairing_sequence`, and `dispatch_api.optimizer.schedule`.
+Phase 3D, the optimization-quality closeout, and the explanations stage are all complete.
+`sample-datasets` is the active build-plan stage. The repository contains typed models, IV1-IV9,
+HC1-HC13, `TravelTimeProvider`, `evaluate_pairing_sequence`, `dispatch_api.optimizer.schedule`, and
+`dispatch_api.explanations.explain_result`.
 
 - Slice 1 is complete: CP-SAT schedules trips onto fixed driver-vehicle pairings, maximizes trip
   count, is deterministic, and revalidates solved sequences.
@@ -67,6 +68,22 @@ build-plan stage. The repository contains typed models, IV1-IV9, HC1-HC13,
   deterministic synthetic benchmarks exist and all three tiers (small/medium/large) reach OPTIMAL
   within documented ceilings; current 60-trip/10-pairing performance is acceptable for this stage;
   `MAX_SOLVE_SECONDS` remains 30.0, unchanged; no SO3 is approved.
+- Explanations closeout is accepted on this basis: deterministic typed explanation facts
+  (`ScheduledFactCode`/`UnscheduledReasonCode`) are implemented for every assignment and
+  unscheduled trip; the explanation layer is strictly downstream of `schedule()` and never
+  influences scheduling; scheduled facts avoid unprovable optimization claims
+  (`ASSIGNMENT_IN_MAX_COVERAGE_SCHEDULE` proves only that the assignment is part of a
+  schedule-count-optimal result, never that this specific trip was necessary or preferred;
+  `APPOINTMENT_LATENESS` reports a plain computed `lateness_seconds` value, never a superlative);
+  unscheduled trips distinguish confirmed static infeasibility (`NO_FEASIBLE_PAIRING`) from
+  confirmed `GLOBAL_SCHEDULING_CONTENTION`, verified via a downstream single-trip re-solve rather
+  than asserted; explanation-classification overhead was measured and is negligible at tested scale
+  (~0.0004s for one contention trip, ~0.0014s for four -- well under 1% of primary solve time), so
+  no caching/batching was added; no rendering, API, persistence, or agent layer was added. A
+  pre-existing optimizer bug found while testing this layer --
+  `DriverVehiclePairing.end_location=None` made a pairing completely unschedulable -- was fixed
+  separately (`optimizer.py`'s circuit-closure arc), and the explanations test suite now includes
+  coverage for that case.
 - No API, persistence, production connector, UI, application-service layer, simulation service,
   audit store, approval store, or agent/MCP surface exists.
 
@@ -97,9 +114,11 @@ without its own approved spec and the workflow approval gate.
 
 ### Explainability and independent correctness
 
-- [ ] Produce typed deterministic explanation facts for every assignment and unscheduled trip.
-- [ ] Keep natural-language rendering downstream from facts; no LLM-generated reason becomes a
-  source of scheduling truth.
+- [x] Produce typed deterministic explanation facts for every assignment and unscheduled trip
+  (`dispatch_api.explanations.explain_result`, `docs/specs/explanations.md`).
+- [x] Keep natural-language rendering downstream from facts; no LLM-generated reason becomes a
+  source of scheduling truth. No rendering layer exists yet -- deliberately deferred to a future
+  stage (see the explanations spec's section 6), not built or stubbed now.
 - [ ] Add clearly labelled representative datasets with operator-reviewed expected results.
 - [ ] Build an independent validator that does not trust solver variables or objective code.
 - [ ] Fail the workflow clearly if independent validation finds any hard-constraint violation.

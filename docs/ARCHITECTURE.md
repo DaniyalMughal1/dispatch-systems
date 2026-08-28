@@ -3,14 +3,17 @@
 ## Status
 
 The backend foundation, typed domain models, IV1-IV9 input validation, HC1-HC13,
-`evaluate_pairing_sequence`, and the Phase 3D deterministic CP-SAT optimizer exist. Phase 3D and
-its optimization-quality closeout are complete: Slice 1 maximizes scheduled-trip count (SO1),
-Slice 2 preserves that optimum and minimizes total appointment lateness (SO2), representative
-deterministic benchmarks (5/2, 20/4, 60/10 trips/pairings) all reach `OPTIMAL` within documented
-ceilings, and both `OptimizerInternalError` invariant-failure paths have runtime test coverage.
-SO1/SO2 are the accepted objective set for the current MVP; no SO3 is approved, and
-`MAX_SOLVE_SECONDS` remains 30.0. Solved sequences are rechecked by the real constraint evaluator
-before the result is trusted. `docs/BUILD_PLAN.md`'s active stage is now `explanations`.
+`evaluate_pairing_sequence`, the Phase 3D deterministic CP-SAT optimizer, and the deterministic
+explanations layer exist. Phase 3D and its optimization-quality closeout are complete: Slice 1
+maximizes scheduled-trip count (SO1), Slice 2 preserves that optimum and minimizes total
+appointment lateness (SO2), representative deterministic benchmarks (5/2, 20/4, 60/10
+trips/pairings) all reach `OPTIMAL` within documented ceilings, and both `OptimizerInternalError`
+invariant-failure paths have runtime test coverage. SO1/SO2 are the accepted objective set for the
+current MVP; no SO3 is approved, and `MAX_SOLVE_SECONDS` remains 30.0. Solved sequences are
+rechecked by the real constraint evaluator before the result is trusted. The explanations stage is
+also complete: `dispatch_api.explanations.explain_result` produces typed
+`ScheduledFactCode`/`UnscheduledReasonCode` facts for every assignment and unscheduled trip,
+strictly downstream of `schedule()`. `docs/BUILD_PLAN.md`'s active stage is now `sample-datasets`.
 
 No HTTP scheduling API, database, production connector, operator frontend, approval store, audit
 store, agent tool interface, or MCP server exists yet. The approved architecture below defines
@@ -174,6 +177,8 @@ not hidden chain-of-thought.
 | 2026-08-27 | External-agent access is post-MVP and may be exposed only through a versioned API and MCP-compatible thin adapter after typed services, audit, approval, authentication, and authorization exist | Keeps the optimizer-first MVP focused and makes future tool access subject to the same validation, permissions, human gates, and audit trail as the operator UI. |
 | 2026-08-27 | Phase 3D optimization-quality slice measures solver performance at three synthetic benchmark tiers (5/2, 20/4, 60/10 trips/pairings) and sets documented solve-time acceptance ceilings — small/medium 2.0s/3.0s (flat floor, sub-second observed timings), large 18.0s (~2.1x the observed 7.4s-8.4s maximum, ~12s margin below `MAX_SOLVE_SECONDS=30.0`) — without changing `MAX_SOLVE_SECONDS`, HC1-HC13, or the approved SO1/SO2 objective set | Real measurement (`apps/api/tests/test_optimizer_benchmark.py`), not an assumed number, per `docs/specs/phase3d-optimization-quality.md` decisions D2/D3. The large tier's ~8s cost (O(trips²) between-arc candidates per pairing, two full CP-SAT solves per `schedule()` call) comfortably clears the guard today but is flagged for re-measurement before assuming it holds at real operator scale (decision D5). |
 | 2026-08-27 | A private, non-public `_TEST_ONLY_MAX_SOLVE_SECONDS_OVERRIDE` module attribute in `optimizer.py` lets a test force a real non-`OPTIMAL` CP-SAT status; a second test monkeypatches `optimizer.py`'s own imported reference to `evaluate_pairing_sequence` to force a post-solve verification mismatch | Per decision D4: both `OptimizerInternalError` invariant-failure branches were previously reviewed but never triggered at runtime by any test. Neither change touches `schedule()`'s public signature, `MAX_SOLVE_SECONDS`, or production verification behavior. |
+| 2026-08-27 | The `explanations` stage adds `dispatch_api.explanations.explain_result`: typed `ScheduledFactCode`/`UnscheduledReasonCode` facts for every assignment and unscheduled trip, strictly downstream of `schedule()` -- it only reads an already-produced `SchedulingResult` (plus a second, unmodified `schedule()` call for the single-trip contention re-solve) and never influences scheduling. Scheduled facts (`ASSIGNMENT_IN_MAX_COVERAGE_SCHEDULE`, `APPOINTMENT_LATENESS`) are worded to prove only what SO1/SO2 actually establish, never a superlative or per-trip-necessity claim. Unscheduled trips distinguish confirmed `NO_FEASIBLE_PAIRING` from confirmed `GLOBAL_SCHEDULING_CONTENTION` via a downstream single-trip re-solve, not an assertion | Closes the `explanations` build-plan stage per `docs/specs/explanations.md` (D1-D6 plus additional decisions). No rendering, API, persistence, or agent layer added -- deliberately deferred. Explanation-classification overhead measured (~0.0004s/contention trip, ~0.0014s for four) and found negligible, so no caching/batching was added. |
+| 2026-08-27 | `optimizer.py`'s `_build_pairing_circuits` gives every candidate trip an unconstrained topological closure arc back to depot when `pairing.end_location is None`, instead of relying on a real `depot_in` leg that was never computed for that case | Fixes a pre-existing bug discovered while testing the explanations layer: any pairing with `end_location=None` was completely unschedulable, because `AddCircuit` had no arc to close a non-empty route without a `depot_in` entry, and `_precompute_travel_arcs` only ever populated one when `end_location` was set. HC10's real semantics (`constraints.py`) already correctly treat `end_location=None` as "no return-location constraint applies" -- this was purely a CP-SAT transcription gap. The closure arc carries no duration, no timing constraint, and enters no objective. `end_location`-set behavior is byte-identical to before. |
 
 ## Rule
 

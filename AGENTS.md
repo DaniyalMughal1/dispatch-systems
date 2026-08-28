@@ -34,17 +34,21 @@ adapters over shared typed application services; none may contain or bypass sche
 
 ## Current scope
 
-Phase 3D is complete and closed. SO1 (maximum scheduled trips) and SO2 (appointment-lateness
-minimization after fixing the SO1 optimum) are the accepted objective set for the current MVP; no
-SO3 is approved. Representative deterministic benchmarks and both invariant-failure test paths are
-in place; `MAX_SOLVE_SECONDS` remains 30.0. `docs/BUILD_PLAN.md`'s active build-plan stage is now
-`explanations`. Do not begin `explanations` or any later stage without its own approved spec.
+Phase 3D, optimization-quality, and explanations are all complete and closed. SO1 (maximum
+scheduled trips) and SO2 (appointment-lateness minimization after fixing the SO1 optimum) are the
+accepted objective set for the current MVP; no SO3 is approved. Representative deterministic
+benchmarks and both invariant-failure test paths are in place; `MAX_SOLVE_SECONDS` remains 30.0.
+`dispatch_api.explanations.explain_result` produces typed, deterministic
+`ScheduledFactCode`/`UnscheduledReasonCode` facts strictly downstream of `schedule()` -- no
+rendering, API, persistence, or agent layer exists yet. `docs/BUILD_PLAN.md`'s active build-plan
+stage is now `sample-datasets`. Do not begin that stage or any later one without its own approved
+spec.
 
 Relevant scheduling code is under `apps/api/src/dispatch_api/` (`models.py`, `validation.py`,
-`travel.py`, `constraints.py`, and `optimizer.py`) with tests under `apps/api/tests/`. Extend those
-foundations; do not duplicate them. Do not introduce API/MCP/agent abstractions before their
-approved build-plan stage. `docs/BUILD_PLAN.md` places typed services and simulation later, and
-external-agent access after the MVP pilot.
+`travel.py`, `constraints.py`, `optimizer.py`, and `explanations.py`) with tests under
+`apps/api/tests/`. Extend those foundations; do not duplicate them. Do not introduce API/MCP/agent
+abstractions before their approved build-plan stage. `docs/BUILD_PLAN.md` places typed services and
+simulation later, and external-agent access after the MVP pilot.
 
 ## Required verification
 
