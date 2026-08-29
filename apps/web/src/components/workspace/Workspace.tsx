@@ -9,6 +9,8 @@ import { ComparisonView } from "./ComparisonView";
 import { ImportErrorTable } from "./ImportErrorTable";
 import { ImportPanel } from "./ImportPanel";
 import { ImportSummary } from "./ImportSummary";
+import { OverrideChangeFacts } from "./OverrideChangeFacts";
+import { OverrideForm } from "./OverrideForm";
 import { ProposalActions } from "./ProposalActions";
 import { ProposalBadge, ProposalIdentity } from "./ProposalBadge";
 import { ProposalTabs } from "./ProposalTabs";
@@ -96,6 +98,24 @@ export function Workspace() {
               <div>
                 <h3 className="mb-2 text-sm font-semibold text-ink-900">Unscheduled trips</h3>
                 <UnscheduledView proposal={inspectedProposal} />
+              </div>
+              <div>
+                <OverrideForm
+                  schedulingRequest={state.currentSchedulingRequest}
+                  baselineProposal={inspectedProposal}
+                  status={state.requestStatus.override}
+                  onSubmit={workspace.submitOverride}
+                />
+                {state.requestStatus.override === "error" && state.lastError ? (
+                  <div className="mt-3">
+                    <ErrorAlert error={state.lastError} />
+                  </div>
+                ) : null}
+                {state.requestStatus.override === "success" && state.lastOverrideResult ? (
+                  <div className="mt-3">
+                    <OverrideChangeFacts facts={state.lastOverrideResult.change_facts} />
+                  </div>
+                ) : null}
               </div>
             </div>
           ) : null}

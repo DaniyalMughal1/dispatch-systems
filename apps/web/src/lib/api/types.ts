@@ -89,6 +89,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/schedules/{proposal_id}/overrides/simulate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Simulate Manual Override Endpoint */
+        post: operations["simulateManualOverrideV1"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -224,6 +241,17 @@ export interface components {
             qualified_vehicle_types: ("ambulatory" | "wheelchair")[];
             shift: components["schemas"]["TimeWindowDTO"];
         };
+        /** DriverShiftOverrideDTO */
+        DriverShiftOverrideDTO: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            change_type: "driver_shift";
+            /** Driver Id */
+            driver_id: string;
+            new_shift: components["schemas"]["TimeWindowDTO"];
+        };
         /** DriverVehiclePairingDTO */
         DriverVehiclePairingDTO: {
             /** Driver Id */
@@ -320,6 +348,31 @@ export interface components {
             /** Longitude */
             longitude: number;
         };
+        /** ManualOverrideRequestDTO */
+        ManualOverrideRequestDTO: {
+            /** Baseline Proposal Fingerprint */
+            baseline_proposal_fingerprint: string;
+            /** Changes */
+            changes: (components["schemas"]["TripPickupWindowOverrideDTO"] | components["schemas"]["TripDropoffWindowOverrideDTO"] | components["schemas"]["TripAppointmentTimeOverrideDTO"] | components["schemas"]["TripRequiredVehicleTypeOverrideDTO"] | components["schemas"]["TripPassengerCountOverrideDTO"] | components["schemas"]["TripWheelchairPassengerCountOverrideDTO"] | components["schemas"]["TripExclusionOverrideDTO"] | components["schemas"]["VehicleAvailabilityWindowOverrideDTO"] | components["schemas"]["DriverShiftOverrideDTO"])[];
+            /** Reason */
+            reason?: string | null;
+        };
+        /** ManualOverrideResponseDTO */
+        ManualOverrideResponseDTO: {
+            /**
+             * Baseline Proposal Id
+             * Format: uuid
+             */
+            baseline_proposal_id: string;
+            /** Change Facts */
+            change_facts: components["schemas"]["OverrideChangeFactDTO"][];
+            /**
+             * Override Id
+             * Format: uuid
+             */
+            override_id: string;
+            simulation_proposal: components["schemas"]["ScheduleProposalResponseDTO"];
+        };
         /** ObjectivePreferenceResultDTO */
         ObjectivePreferenceResultDTO: {
             /** Decided By */
@@ -328,6 +381,19 @@ export interface components {
             preference: string;
             /** Reasons */
             reasons: string[];
+        };
+        /** OverrideChangeFactDTO */
+        OverrideChangeFactDTO: {
+            /** Change Code */
+            change_code: string;
+            /** Entity Id */
+            entity_id: string;
+            /** Entity Type */
+            entity_type: string;
+            /** New Value */
+            new_value: string | null;
+            /** Old Value */
+            old_value: string;
         };
         /** ProposalComparisonResponseDTO */
         ProposalComparisonResponseDTO: {
@@ -544,6 +610,18 @@ export interface components {
              */
             start: string;
         };
+        /** TripAppointmentTimeOverrideDTO */
+        TripAppointmentTimeOverrideDTO: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            change_type: "trip_appointment_time";
+            /** New Appointment Time */
+            new_appointment_time: string | null;
+            /** Trip Id */
+            trip_id: string;
+        };
         /** TripDTO */
         TripDTO: {
             /** Appointment Time */
@@ -575,6 +653,77 @@ export interface components {
             /** Wheelchair Passenger Count */
             wheelchair_passenger_count: number;
         };
+        /** TripDropoffWindowOverrideDTO */
+        TripDropoffWindowOverrideDTO: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            change_type: "trip_dropoff_window";
+            new_dropoff_window: components["schemas"]["TimeWindowDTO"] | null;
+            /** Trip Id */
+            trip_id: string;
+        };
+        /** TripExclusionOverrideDTO */
+        TripExclusionOverrideDTO: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            change_type: "trip_exclusion";
+            /** Trip Id */
+            trip_id: string;
+        };
+        /** TripPassengerCountOverrideDTO */
+        TripPassengerCountOverrideDTO: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            change_type: "trip_passenger_count";
+            /** New Passenger Count */
+            new_passenger_count: number;
+            /** Trip Id */
+            trip_id: string;
+        };
+        /** TripPickupWindowOverrideDTO */
+        TripPickupWindowOverrideDTO: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            change_type: "trip_pickup_window";
+            new_pickup_window: components["schemas"]["TimeWindowDTO"];
+            /** Trip Id */
+            trip_id: string;
+        };
+        /** TripRequiredVehicleTypeOverrideDTO */
+        TripRequiredVehicleTypeOverrideDTO: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            change_type: "trip_required_vehicle_type";
+            /**
+             * New Required Vehicle Type
+             * @enum {string}
+             */
+            new_required_vehicle_type: "ambulatory" | "wheelchair";
+            /** Trip Id */
+            trip_id: string;
+        };
+        /** TripWheelchairPassengerCountOverrideDTO */
+        TripWheelchairPassengerCountOverrideDTO: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            change_type: "trip_wheelchair_passenger_count";
+            /** New Wheelchair Passenger Count */
+            new_wheelchair_passenger_count: number;
+            /** Trip Id */
+            trip_id: string;
+        };
         /** UnscheduledTripReasonDTO */
         UnscheduledTripReasonDTO: {
             /** Candidate Driver Id */
@@ -599,6 +748,17 @@ export interface components {
             msg: string;
             /** Error Type */
             type: string;
+        };
+        /** VehicleAvailabilityWindowOverrideDTO */
+        VehicleAvailabilityWindowOverrideDTO: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            change_type: "vehicle_availability_window";
+            new_availability_window: components["schemas"]["TimeWindowDTO"];
+            /** Vehicle Id */
+            vehicle_id: string;
         };
         /** VehicleDTO */
         VehicleDTO: {
@@ -829,6 +989,71 @@ export interface operations {
             };
             /** @description Request Entity Too Large */
             413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponseDTO"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponseDTO"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponseDTO"];
+                };
+            };
+        };
+    };
+    simulateManualOverrideV1: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+                "Correlation-ID"?: string | null;
+            };
+            path: {
+                proposal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ManualOverrideRequestDTO"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManualOverrideResponseDTO"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponseDTO"];
+                };
+            };
+            /** @description Conflict */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -6,6 +6,7 @@ import { useContext, useMemo } from "react";
 import { ApiError, NetworkUnavailableError } from "@/lib/api/errors";
 import { compareSchedules, generateSchedule, simulateSchedule } from "@/lib/api/schedules";
 import { importCsvBundle, type CsvFileSelection } from "@/lib/api/imports";
+import { simulateManualOverride, type ManualOverrideRequestDTO } from "@/lib/api/overrides";
 import type { ApiErrorInfo } from "@/types/workspace";
 
 import { WorkspaceDispatchContext, WorkspaceStateContext } from "./WorkspaceContext";
@@ -63,15 +64,36 @@ export function useWorkspace() {
   });
 
   const compareMutation = useMutation({
-    mutationFn: () => {
-      if (!state.baselineProposalId || !state.candidateProposalId) {
+    mutationFn: (args?: { baselineProposalId: string; candidateProposalId: string }) => {
+      const baselineProposalId = args?.baselineProposalId ?? state.baselineProposalId;
+      const candidateProposalId = args?.candidateProposalId ?? state.candidateProposalId;
+      if (!baselineProposalId || !candidateProposalId) {
         throw new Error("Pick a baseline and a candidate first");
       }
-      return compareSchedules(state.baselineProposalId, state.candidateProposalId);
+      return compareSchedules(baselineProposalId, candidateProposalId);
     },
     onMutate: () => dispatch({ type: "COMPARE_START" }),
     onSuccess: (comparison) => dispatch({ type: "COMPARE_SUCCESS", comparison }),
     onError: (error) => dispatch({ type: "COMPARE_ERROR", error: toErrorInfo(error) }),
+  });
+
+  const overrideMutation = useMutation({
+    mutationFn: (args: {
+      proposalId: string;
+      request: ManualOverrideRequestDTO;
+      idempotencyKey: string;
+    }) => simulateManualOverride(args.proposalId, args.request, args.idempotencyKey),
+    onMutate: () => dispatch({ type: "OVERRIDE_START" }),
+    onSuccess: (result) => {
+      dispatch({ type: "OVERRIDE_SUCCESS", result });
+      // docs/specs/manual-overrides.md's frontend UX decision: automatically invoke the
+      // existing /compare call against (baseline, new simulation) -- no new comparison logic.
+      compareMutation.mutate({
+        baselineProposalId: result.baseline_proposal_id,
+        candidateProposalId: result.simulation_proposal.proposal_id,
+      });
+    },
+    onError: (error) => dispatch({ type: "OVERRIDE_ERROR", error: toErrorInfo(error) }),
   });
 
   return useMemo(
@@ -80,11 +102,13 @@ export function useWorkspace() {
       importFiles: (files: CsvFileSelection) => importMutation.mutate(files),
       generate: () => generateMutation.mutate(),
       simulate: () => simulateMutation.mutate(),
-      compare: () => compareMutation.mutate(),
+      compare: () => compareMutation.mutate(undefined),
+      submitOverride: (proposalId: string, request: ManualOverrideRequestDTO, idempotencyKey: string) =>
+        overrideMutation.mutate({ proposalId, request, idempotencyKey }),
       selectInspected: (proposalId: string) => dispatch({ type: "SELECT_INSPECTED", proposalId }),
       selectBaseline: (proposalId: string | null) => dispatch({ type: "SELECT_BASELINE", proposalId }),
       selectCandidate: (proposalId: string | null) => dispatch({ type: "SELECT_CANDIDATE", proposalId }),
     }),
-    [state, importMutation, generateMutation, simulateMutation, compareMutation, dispatch],
+    [state, importMutation, generateMutation, simulateMutation, compareMutation, overrideMutation, dispatch],
   );
 }

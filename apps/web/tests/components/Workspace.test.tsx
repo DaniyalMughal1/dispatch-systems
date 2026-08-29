@@ -6,10 +6,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Workspace } from "@/components/workspace/Workspace";
 import { ApiError, NetworkUnavailableError } from "@/lib/api/errors";
 import { importCsvBundle } from "@/lib/api/imports";
-import { generateSchedule, simulateSchedule } from "@/lib/api/schedules";
+import { simulateManualOverride } from "@/lib/api/overrides";
+import { compareSchedules, generateSchedule, simulateSchedule } from "@/lib/api/schedules";
 import { WorkspaceProvider } from "@/lib/state/WorkspaceContext";
 
-import { csvImportFailure, csvImportSuccess, proposal } from "../fixtures";
+import { comparison, csvImportFailure, csvImportSuccess, proposal } from "../fixtures";
 
 vi.mock("@/lib/api/imports", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api/imports")>();
@@ -19,6 +20,9 @@ vi.mock("@/lib/api/schedules", () => ({
   generateSchedule: vi.fn(),
   simulateSchedule: vi.fn(),
   compareSchedules: vi.fn(),
+}));
+vi.mock("@/lib/api/overrides", () => ({
+  simulateManualOverride: vi.fn(),
 }));
 
 function renderWorkspace() {
@@ -142,6 +146,78 @@ describe("Workspace integration (docs/specs/frontend.md section 18, 32-item list
     await fillRequiredSlotsAndImport();
 
     expect(await screen.findByText(/can't reach the server/i)).toBeInTheDocument();
+  });
+
+  it("35 & 36. a successful override shows a Simulation badge and automatically triggers the existing comparison", async () => {
+    const baseline = proposal({ kind: "generated", proposal_id: "aaaaaaaa-0000-0000-0000-000000000000" });
+    const simulated = proposal({ kind: "simulated", proposal_id: "bbbbbbbb-0000-0000-0000-000000000000" });
+    const importWithTrip = {
+      ...csvImportSuccess(),
+      scheduling_request: {
+        ...csvImportSuccess().scheduling_request!,
+        trips: [
+          {
+            trip_id: "trip-1",
+            pickup_location: { latitude: 43.65, longitude: -79.38 },
+            dropoff_location: { latitude: 43.66, longitude: -79.39 },
+            pickup_window: { start: "2026-09-01T12:00:00+00:00", end: "2026-09-01T13:00:00+00:00" },
+            passenger_count: 1,
+            wheelchair_passenger_count: 0,
+            required_vehicle_type: "ambulatory" as const,
+            required_driver_qualifications: [],
+          },
+        ],
+      },
+    };
+    vi.mocked(importCsvBundle).mockResolvedValue(importWithTrip);
+    vi.mocked(generateSchedule).mockResolvedValue(baseline);
+    vi.mocked(simulateManualOverride).mockResolvedValue({
+      override_id: "cccccccc-0000-0000-0000-000000000000",
+      baseline_proposal_id: baseline.proposal_id,
+      simulation_proposal: simulated,
+      change_facts: [
+        {
+          change_code: "TRIP_EXCLUDED",
+          entity_type: "trip",
+          entity_id: "trip-1",
+          old_value: "present",
+          new_value: null,
+        },
+      ],
+    });
+    vi.mocked(compareSchedules).mockResolvedValue(
+      comparison({
+        compatibility: {
+          comparable_for_objective_preference: false,
+          same_input_fingerprint: false,
+          same_objective_set: true,
+          same_operating_day: true,
+          same_fingerprint_schema_version: true,
+          reasons: ["input_fingerprint_differs"],
+        },
+        preference: { preference: "not_comparable", decided_by: null, reasons: ["input_fingerprint_differs"] },
+      }),
+    );
+
+    const user = renderWorkspace() && (await fillRequiredSlotsAndImport());
+    await user.click(await screen.findByRole("button", { name: /generate schedule/i }));
+    await screen.findByText("Generated");
+
+    await user.selectOptions(screen.getByLabelText(/override type/i), "trip_exclusion");
+    await user.selectOptions(screen.getByLabelText(/target trip/i), "trip-1");
+    await user.click(screen.getByRole("button", { name: /simulate change/i }));
+
+    // 35: the newly-inspected proposal (the override's own simulation result) carries the
+    // truthful "Simulation — not executed" badge, never "Approved"/"Executed".
+    expect(await screen.findByText("Simulation")).toBeInTheDocument();
+    expect(screen.getByText(/not executed/i)).toBeInTheDocument();
+
+    // 36: the existing /compare call is triggered automatically against
+    // (baseline_proposal_id, simulation_proposal.proposal_id) -- no new comparison logic.
+    await waitFor(() =>
+      expect(compareSchedules).toHaveBeenCalledWith(baseline.proposal_id, simulated.proposal_id),
+    );
+    expect(await screen.findByText(/not directly comparable/i)).toBeInTheDocument();
   });
 
   it("21. correlation-id error rendering appears in the support-detail disclosure", async () => {

@@ -1,4 +1,5 @@
 import type { CsvImportResponseDTO } from "@/lib/api/imports";
+import type { ManualOverrideResponseDTO } from "@/lib/api/overrides";
 import type {
   ProposalComparisonResponseDTO,
   ScheduleProposalResponseDTO,
@@ -27,11 +28,17 @@ export interface WorkspaceState {
   candidateProposalId: string | null;
   comparison: ProposalComparisonResponseDTO | null;
 
+  /** Result of the most recent manual override submission (docs/specs/manual-overrides.md's
+   * frontend UX decision) -- change_facts render alongside the automatically-triggered
+   * comparison. In-memory only, like the rest of this workspace's state. */
+  lastOverrideResult: ManualOverrideResponseDTO | null;
+
   requestStatus: {
     import: RequestStatus;
     generate: RequestStatus;
     simulate: RequestStatus;
     compare: RequestStatus;
+    override: RequestStatus;
   };
   lastError: ApiErrorInfo | null;
 }
@@ -44,6 +51,13 @@ export const INITIAL_WORKSPACE_STATE: WorkspaceState = {
   baselineProposalId: null,
   candidateProposalId: null,
   comparison: null,
-  requestStatus: { import: "idle", generate: "idle", simulate: "idle", compare: "idle" },
+  lastOverrideResult: null,
+  requestStatus: {
+    import: "idle",
+    generate: "idle",
+    simulate: "idle",
+    compare: "idle",
+    override: "idle",
+  },
   lastError: null,
 };

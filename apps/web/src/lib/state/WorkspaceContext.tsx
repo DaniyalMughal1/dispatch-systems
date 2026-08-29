@@ -4,6 +4,7 @@ import { createContext, useReducer, type Dispatch, type ReactNode } from "react"
 
 import { INITIAL_WORKSPACE_STATE, type ApiErrorInfo, type RequestStatus, type WorkspaceState } from "@/types/workspace";
 import type { CsvImportResponseDTO } from "@/lib/api/imports";
+import type { ManualOverrideResponseDTO } from "@/lib/api/overrides";
 import type { ProposalComparisonResponseDTO, ScheduleProposalResponseDTO } from "@/lib/api/schedules";
 
 export type WorkspaceAction =
@@ -19,6 +20,9 @@ export type WorkspaceAction =
   | { type: "COMPARE_START" }
   | { type: "COMPARE_SUCCESS"; comparison: ProposalComparisonResponseDTO }
   | { type: "COMPARE_ERROR"; error: ApiErrorInfo }
+  | { type: "OVERRIDE_START" }
+  | { type: "OVERRIDE_SUCCESS"; result: ManualOverrideResponseDTO }
+  | { type: "OVERRIDE_ERROR"; error: ApiErrorInfo }
   | { type: "SELECT_INSPECTED"; proposalId: string }
   | { type: "SELECT_BASELINE"; proposalId: string | null }
   | { type: "SELECT_CANDIDATE"; proposalId: string | null };
@@ -72,6 +76,20 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
       return { ...setStatus(state, "compare", "success"), comparison: action.comparison };
     case "COMPARE_ERROR":
       return { ...setStatus(state, "compare", "error"), lastError: action.error };
+
+    case "OVERRIDE_START":
+      return setStatus(state, "override", "loading");
+    case "OVERRIDE_SUCCESS":
+      return {
+        ...setStatus(state, "override", "success"),
+        proposals: [...state.proposals, action.result.simulation_proposal],
+        inspectedProposalId: action.result.simulation_proposal.proposal_id,
+        baselineProposalId: action.result.baseline_proposal_id,
+        candidateProposalId: action.result.simulation_proposal.proposal_id,
+        lastOverrideResult: action.result,
+      };
+    case "OVERRIDE_ERROR":
+      return { ...setStatus(state, "override", "error"), lastError: action.error };
 
     case "SELECT_INSPECTED":
       return { ...state, inspectedProposalId: action.proposalId };
