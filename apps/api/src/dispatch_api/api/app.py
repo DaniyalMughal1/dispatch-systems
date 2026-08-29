@@ -23,7 +23,7 @@ from .errors import (
     internal_error,
     map_application_service_error,
 )
-from .routers import health, imports, schedules
+from .routers import health, imports, overrides, schedules
 
 logger = logging.getLogger("dispatch_api.api")
 
@@ -101,9 +101,17 @@ class PayloadSizeLimitMiddleware:
         await response(scope, receive, send)
 
 
-def _error_response(status_code: int, code: str, message: str, correlation_id: str) -> JSONResponse:
+def _error_response(
+    status_code: int,
+    code: str,
+    message: str,
+    correlation_id: str,
+    details: dict[str, object] | None = None,
+) -> JSONResponse:
     body = ErrorResponseDTO(
-        error=ErrorDetailDTO(code=code, message=message, correlation_id=correlation_id)
+        error=ErrorDetailDTO(
+            code=code, message=message, correlation_id=correlation_id, details=details
+        )
     )
     return JSONResponse(
         status_code=status_code,
@@ -116,12 +124,15 @@ def create_app() -> FastAPI:
     app = FastAPI(title="Dispatch Systems Scheduling API")
     app.add_middleware(PayloadSizeLimitMiddleware)
     app.include_router(schedules.router)
+    app.include_router(overrides.router)
     app.include_router(imports.router)
     app.include_router(health.router)
 
     @app.exception_handler(ApiError)
     async def _handle_api_error(request: Request, exc: ApiError) -> JSONResponse:
-        return _error_response(exc.status_code, exc.code, exc.message, exc.correlation_id)
+        return _error_response(
+            exc.status_code, exc.code, exc.message, exc.correlation_id, exc.details
+        )
 
     @app.exception_handler(ApplicationServiceError)
     async def _handle_application_service_error(
@@ -137,6 +148,20 @@ def create_app() -> FastAPI:
         request: Request, exc: RequestValidationError
     ) -> JSONResponse:
         correlation_id = request.headers.get(CORRELATION_ID_HEADER) or ""
+        # Manual-overrides' OverrideChangeDTO is the only Pydantic discriminated union in this
+        # API today (docs/specs/manual-overrides.md section 16) -- an unrecognized change_type
+        # tag surfaces here as a "union_tag_invalid"/"union_tag_not_found" Pydantic error type,
+        # mapped to the more specific OVERRIDE_UNSUPPORTED rather than the generic
+        # REQUEST_SCHEMA_INVALID every other malformed-body case still gets.
+        if any(
+            err.get("type") in {"union_tag_invalid", "union_tag_not_found"} for err in exc.errors()
+        ):
+            return _error_response(
+                422,
+                "OVERRIDE_UNSUPPORTED",
+                "the requested override type is not supported",
+                correlation_id,
+            )
         return _error_response(
             422, "REQUEST_SCHEMA_INVALID", "the request body is malformed", correlation_id
         )

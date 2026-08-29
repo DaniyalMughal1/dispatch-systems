@@ -96,6 +96,35 @@ class IdempotencyRecordRow(Base):
     __table_args__ = (PrimaryKeyConstraint("idempotency_key", "endpoint"),)
 
 
+class ManualOverrideRow(Base):
+    """One durable trace per *successful* manual override (docs/specs/manual-overrides.md
+    section 10). Only written when the override structurally applies and simulate_schedule()
+    succeeds -- a rejected attempt (structural error, stale baseline, IV1-IV9 rejection,
+    optimizer/validation/explanation failure) is recorded only via a best-effort audit_events
+    row, never a manual_overrides row (the "smallest truthful model" decision). outcome is
+    therefore always "success" and error_code always NULL today; both columns exist, nullable,
+    for forward compatibility only -- not fabricated data.
+    """
+
+    __tablename__ = "manual_overrides"
+
+    override_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    baseline_proposal_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("proposals.proposal_id"), nullable=False
+    )
+    baseline_proposal_fingerprint: Mapped[str] = mapped_column(Text, nullable=False)
+    resulting_simulation_proposal_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("proposals.proposal_id"), nullable=False
+    )
+    submitted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    correlation_id: Mapped[str] = mapped_column(Text, nullable=False)
+    actor_id: Mapped[str | None] = mapped_column(Text, nullable=True)  # always NULL, no auth yet
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    override_command_json: Mapped[object] = mapped_column(JSON, nullable=False)
+    outcome: Mapped[str] = mapped_column(Text, nullable=False)
+    error_code: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
 class AuditEventRow(Base):
     """One row per request outcome (docs/specs/scheduling-api.md section 10). caller_type is
     always "http_api" and actor_id is always NULL this stage -- no authenticated identity is

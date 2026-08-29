@@ -29,13 +29,27 @@ class ErrorResponseDTO(BaseModel):
 
 class ApiError(Exception):
     """Raised by controller/persistence code for an HTTP-layer-only failure (not one of the
-    six dispatch_api.services.errors types). Carries everything needed to build the response."""
+    six dispatch_api.services.errors types). Carries everything needed to build the response.
 
-    def __init__(self, *, status_code: int, code: str, message: str, correlation_id: str) -> None:
+    `details` is optional, already-typed structured data only -- never a raw exception repr.
+    Every pre-existing caller omits it (unchanged behavior); the manual-overrides endpoint is
+    the first to populate it (docs/specs/manual-overrides.md section 16).
+    """
+
+    def __init__(
+        self,
+        *,
+        status_code: int,
+        code: str,
+        message: str,
+        correlation_id: str,
+        details: dict[str, object] | None = None,
+    ) -> None:
         self.status_code = status_code
         self.code = code
         self.message = message
         self.correlation_id = correlation_id
+        self.details = details
         super().__init__(message)
 
 
@@ -72,6 +86,68 @@ def request_too_large(*, correlation_id: str) -> ApiError:
         code="REQUEST_TOO_LARGE",
         message="request body exceeds the 5MB limit",
         correlation_id=correlation_id,
+    )
+
+
+def baseline_proposal_not_found(*, correlation_id: str, proposal_id: str) -> ApiError:
+    return ApiError(
+        status_code=404,
+        code="BASELINE_PROPOSAL_NOT_FOUND",
+        message=f"baseline proposal {proposal_id} was not found",
+        correlation_id=correlation_id,
+    )
+
+
+def baseline_proposal_mismatch(*, correlation_id: str) -> ApiError:
+    return ApiError(
+        status_code=409,
+        code="BASELINE_PROPOSAL_MISMATCH",
+        message=(
+            "baseline_proposal_fingerprint does not match the current state of the proposal; "
+            "reload and retry"
+        ),
+        correlation_id=correlation_id,
+    )
+
+
+def override_target_not_found(*, correlation_id: str, details: dict[str, object]) -> ApiError:
+    return ApiError(
+        status_code=422,
+        code="OVERRIDE_TARGET_NOT_FOUND",
+        message="one or more override targets do not exist in the baseline request",
+        correlation_id=correlation_id,
+        details=details,
+    )
+
+
+def override_invalid(*, correlation_id: str, details: dict[str, object]) -> ApiError:
+    return ApiError(
+        status_code=422,
+        code="OVERRIDE_INVALID",
+        message="the override command is structurally invalid",
+        correlation_id=correlation_id,
+        details=details,
+    )
+
+
+def override_unsupported(*, correlation_id: str) -> ApiError:
+    return ApiError(
+        status_code=422,
+        code="OVERRIDE_UNSUPPORTED",
+        message="the requested override type is not supported",
+        correlation_id=correlation_id,
+    )
+
+
+def derived_schedule_command_invalid(
+    *, correlation_id: str, details: dict[str, object]
+) -> ApiError:
+    return ApiError(
+        status_code=422,
+        code="DERIVED_SCHEDULE_COMMAND_INVALID",
+        message="the derived scheduling request failed input validation",
+        correlation_id=correlation_id,
+        details=details,
     )
 
 

@@ -21,7 +21,13 @@ from dispatch_api.api.persistence.session import build_engine
 _MIGRATIONS_DIR = Path(__file__).resolve().parents[2] / "migrations"
 _ALEMBIC_INI = Path(__file__).resolve().parents[2] / "alembic.ini"
 
-_TABLES = {"scheduling_requests", "proposals", "idempotency_records", "audit_events"}
+_TABLES = {
+    "scheduling_requests",
+    "proposals",
+    "idempotency_records",
+    "audit_events",
+    "manual_overrides",
+}
 
 
 def _config(db_url: str) -> Config:
@@ -60,9 +66,10 @@ def test_upgrade_downgrade_upgrade_reaches_expected_states(db_url: str) -> None:
     assert _current_heads(db_url) == (head_revision,)
     assert _TABLES <= _existing_tables(db_url)
 
-    command.downgrade(config, "-1")
-    # Only one migration exists (down_revision=None), so downgrading it fully returns to the
-    # pre-migration state: no head revision, and none of the four api-stage tables present.
+    command.downgrade(config, "base")
+    # Walks the full chain back down (now two migrations: 0001 initial schema, 0002
+    # manual_overrides) to the pre-migration state: no head revision, and none of the
+    # api-stage tables present.
     assert _current_heads(db_url) == ()
     tables_after_downgrade = _existing_tables(db_url)
     assert not (_TABLES & tables_after_downgrade)

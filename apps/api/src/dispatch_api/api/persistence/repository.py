@@ -18,7 +18,13 @@ from sqlalchemy.orm import Session
 from dispatch_api.models import SchedulingRequest
 from dispatch_api.services.canonical import canonicalize
 
-from .models import AuditEventRow, IdempotencyRecordRow, ProposalRow, SchedulingRequestRow
+from .models import (
+    AuditEventRow,
+    IdempotencyRecordRow,
+    ManualOverrideRow,
+    ProposalRow,
+    SchedulingRequestRow,
+)
 
 IDEMPOTENCY_RETENTION = timedelta(hours=24)
 """24h, lazy expiry -- an explicit MVP operational choice, not a permanent retention policy
@@ -110,6 +116,44 @@ def insert_proposal(
 
 def get_proposal(session: Session, proposal_id: uuid.UUID) -> ProposalRow | None:
     return session.get(ProposalRow, proposal_id)
+
+
+def get_scheduling_request(session: Session, input_fingerprint: str) -> SchedulingRequestRow | None:
+    return session.get(SchedulingRequestRow, input_fingerprint)
+
+
+# --- manual_overrides (docs/specs/manual-overrides.md section 10) --------------------------
+
+
+def insert_manual_override(
+    session: Session,
+    *,
+    override_id: uuid.UUID,
+    baseline_proposal_id: uuid.UUID,
+    baseline_proposal_fingerprint: str,
+    resulting_simulation_proposal_id: uuid.UUID,
+    correlation_id: str,
+    reason: str | None,
+    override_command_json: object,
+    outcome: str,
+    error_code: str | None,
+) -> ManualOverrideRow:
+    row = ManualOverrideRow(
+        override_id=override_id,
+        baseline_proposal_id=baseline_proposal_id,
+        baseline_proposal_fingerprint=baseline_proposal_fingerprint,
+        resulting_simulation_proposal_id=resulting_simulation_proposal_id,
+        submitted_at=now_utc(),
+        correlation_id=correlation_id,
+        actor_id=None,
+        reason=reason,
+        override_command_json=override_command_json,
+        outcome=outcome,
+        error_code=error_code,
+    )
+    session.add(row)
+    session.flush()
+    return row
 
 
 # --- audit_events --------------------------------------------------------------------------

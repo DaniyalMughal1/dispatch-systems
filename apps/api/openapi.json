@@ -431,6 +431,30 @@
         "title": "DriverDTO",
         "type": "object"
       },
+      "DriverShiftOverrideDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "change_type": {
+            "const": "driver_shift",
+            "title": "Change Type",
+            "type": "string"
+          },
+          "driver_id": {
+            "title": "Driver Id",
+            "type": "string"
+          },
+          "new_shift": {
+            "$ref": "#/components/schemas/TimeWindowDTO"
+          }
+        },
+        "required": [
+          "change_type",
+          "driver_id",
+          "new_shift"
+        ],
+        "title": "DriverShiftOverrideDTO",
+        "type": "object"
+      },
       "DriverVehiclePairingDTO": {
         "additionalProperties": false,
         "properties": {
@@ -686,6 +710,114 @@
         "title": "LocationDTO",
         "type": "object"
       },
+      "ManualOverrideRequestDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "baseline_proposal_fingerprint": {
+            "title": "Baseline Proposal Fingerprint",
+            "type": "string"
+          },
+          "changes": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "driver_shift": "#/components/schemas/DriverShiftOverrideDTO",
+                  "trip_appointment_time": "#/components/schemas/TripAppointmentTimeOverrideDTO",
+                  "trip_dropoff_window": "#/components/schemas/TripDropoffWindowOverrideDTO",
+                  "trip_exclusion": "#/components/schemas/TripExclusionOverrideDTO",
+                  "trip_passenger_count": "#/components/schemas/TripPassengerCountOverrideDTO",
+                  "trip_pickup_window": "#/components/schemas/TripPickupWindowOverrideDTO",
+                  "trip_required_vehicle_type": "#/components/schemas/TripRequiredVehicleTypeOverrideDTO",
+                  "trip_wheelchair_passenger_count": "#/components/schemas/TripWheelchairPassengerCountOverrideDTO",
+                  "vehicle_availability_window": "#/components/schemas/VehicleAvailabilityWindowOverrideDTO"
+                },
+                "propertyName": "change_type"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/TripPickupWindowOverrideDTO"
+                },
+                {
+                  "$ref": "#/components/schemas/TripDropoffWindowOverrideDTO"
+                },
+                {
+                  "$ref": "#/components/schemas/TripAppointmentTimeOverrideDTO"
+                },
+                {
+                  "$ref": "#/components/schemas/TripRequiredVehicleTypeOverrideDTO"
+                },
+                {
+                  "$ref": "#/components/schemas/TripPassengerCountOverrideDTO"
+                },
+                {
+                  "$ref": "#/components/schemas/TripWheelchairPassengerCountOverrideDTO"
+                },
+                {
+                  "$ref": "#/components/schemas/TripExclusionOverrideDTO"
+                },
+                {
+                  "$ref": "#/components/schemas/VehicleAvailabilityWindowOverrideDTO"
+                },
+                {
+                  "$ref": "#/components/schemas/DriverShiftOverrideDTO"
+                }
+              ]
+            },
+            "minItems": 1,
+            "title": "Changes",
+            "type": "array"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "baseline_proposal_fingerprint",
+          "changes"
+        ],
+        "title": "ManualOverrideRequestDTO",
+        "type": "object"
+      },
+      "ManualOverrideResponseDTO": {
+        "properties": {
+          "baseline_proposal_id": {
+            "format": "uuid",
+            "title": "Baseline Proposal Id",
+            "type": "string"
+          },
+          "change_facts": {
+            "items": {
+              "$ref": "#/components/schemas/OverrideChangeFactDTO"
+            },
+            "title": "Change Facts",
+            "type": "array"
+          },
+          "override_id": {
+            "format": "uuid",
+            "title": "Override Id",
+            "type": "string"
+          },
+          "simulation_proposal": {
+            "$ref": "#/components/schemas/ScheduleProposalResponseDTO"
+          }
+        },
+        "required": [
+          "override_id",
+          "baseline_proposal_id",
+          "simulation_proposal",
+          "change_facts"
+        ],
+        "title": "ManualOverrideResponseDTO",
+        "type": "object"
+      },
       "ObjectivePreferenceResultDTO": {
         "properties": {
           "decided_by": {
@@ -717,6 +849,46 @@
           "reasons"
         ],
         "title": "ObjectivePreferenceResultDTO",
+        "type": "object"
+      },
+      "OverrideChangeFactDTO": {
+        "properties": {
+          "change_code": {
+            "title": "Change Code",
+            "type": "string"
+          },
+          "entity_id": {
+            "title": "Entity Id",
+            "type": "string"
+          },
+          "entity_type": {
+            "title": "Entity Type",
+            "type": "string"
+          },
+          "new_value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "New Value"
+          },
+          "old_value": {
+            "title": "Old Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "change_code",
+          "entity_type",
+          "entity_id",
+          "old_value",
+          "new_value"
+        ],
+        "title": "OverrideChangeFactDTO",
         "type": "object"
       },
       "ProposalComparisonResponseDTO": {
@@ -1317,6 +1489,39 @@
         "title": "TimeWindowDTO",
         "type": "object"
       },
+      "TripAppointmentTimeOverrideDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "change_type": {
+            "const": "trip_appointment_time",
+            "title": "Change Type",
+            "type": "string"
+          },
+          "new_appointment_time": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "New Appointment Time"
+          },
+          "trip_id": {
+            "title": "Trip Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "change_type",
+          "trip_id",
+          "new_appointment_time"
+        ],
+        "title": "TripAppointmentTimeOverrideDTO",
+        "type": "object"
+      },
       "TripDTO": {
         "additionalProperties": false,
         "properties": {
@@ -1426,6 +1631,160 @@
         "title": "TripDTO",
         "type": "object"
       },
+      "TripDropoffWindowOverrideDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "change_type": {
+            "const": "trip_dropoff_window",
+            "title": "Change Type",
+            "type": "string"
+          },
+          "new_dropoff_window": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TimeWindowDTO"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "trip_id": {
+            "title": "Trip Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "change_type",
+          "trip_id",
+          "new_dropoff_window"
+        ],
+        "title": "TripDropoffWindowOverrideDTO",
+        "type": "object"
+      },
+      "TripExclusionOverrideDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "change_type": {
+            "const": "trip_exclusion",
+            "title": "Change Type",
+            "type": "string"
+          },
+          "trip_id": {
+            "title": "Trip Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "change_type",
+          "trip_id"
+        ],
+        "title": "TripExclusionOverrideDTO",
+        "type": "object"
+      },
+      "TripPassengerCountOverrideDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "change_type": {
+            "const": "trip_passenger_count",
+            "title": "Change Type",
+            "type": "string"
+          },
+          "new_passenger_count": {
+            "title": "New Passenger Count",
+            "type": "integer"
+          },
+          "trip_id": {
+            "title": "Trip Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "change_type",
+          "trip_id",
+          "new_passenger_count"
+        ],
+        "title": "TripPassengerCountOverrideDTO",
+        "type": "object"
+      },
+      "TripPickupWindowOverrideDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "change_type": {
+            "const": "trip_pickup_window",
+            "title": "Change Type",
+            "type": "string"
+          },
+          "new_pickup_window": {
+            "$ref": "#/components/schemas/TimeWindowDTO"
+          },
+          "trip_id": {
+            "title": "Trip Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "change_type",
+          "trip_id",
+          "new_pickup_window"
+        ],
+        "title": "TripPickupWindowOverrideDTO",
+        "type": "object"
+      },
+      "TripRequiredVehicleTypeOverrideDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "change_type": {
+            "const": "trip_required_vehicle_type",
+            "title": "Change Type",
+            "type": "string"
+          },
+          "new_required_vehicle_type": {
+            "enum": [
+              "ambulatory",
+              "wheelchair"
+            ],
+            "title": "New Required Vehicle Type",
+            "type": "string"
+          },
+          "trip_id": {
+            "title": "Trip Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "change_type",
+          "trip_id",
+          "new_required_vehicle_type"
+        ],
+        "title": "TripRequiredVehicleTypeOverrideDTO",
+        "type": "object"
+      },
+      "TripWheelchairPassengerCountOverrideDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "change_type": {
+            "const": "trip_wheelchair_passenger_count",
+            "title": "Change Type",
+            "type": "string"
+          },
+          "new_wheelchair_passenger_count": {
+            "title": "New Wheelchair Passenger Count",
+            "type": "integer"
+          },
+          "trip_id": {
+            "title": "Trip Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "change_type",
+          "trip_id",
+          "new_wheelchair_passenger_count"
+        ],
+        "title": "TripWheelchairPassengerCountOverrideDTO",
+        "type": "object"
+      },
       "UnscheduledTripReasonDTO": {
         "properties": {
           "candidate_driver_id": {
@@ -1517,6 +1876,30 @@
           "type"
         ],
         "title": "ValidationError",
+        "type": "object"
+      },
+      "VehicleAvailabilityWindowOverrideDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "change_type": {
+            "const": "vehicle_availability_window",
+            "title": "Change Type",
+            "type": "string"
+          },
+          "new_availability_window": {
+            "$ref": "#/components/schemas/TimeWindowDTO"
+          },
+          "vehicle_id": {
+            "title": "Vehicle Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "change_type",
+          "vehicle_id",
+          "new_availability_window"
+        ],
+        "title": "VehicleAvailabilityWindowOverrideDTO",
         "type": "object"
       },
       "VehicleDTO": {
@@ -1909,6 +2292,114 @@
           }
         },
         "summary": "Simulate Schedule Endpoint",
+        "tags": [
+          "schedules"
+        ]
+      }
+    },
+    "/v1/schedules/{proposal_id}/overrides/simulate": {
+      "post": {
+        "operationId": "simulateManualOverrideV1",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "proposal_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Proposal Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Correlation-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Correlation-Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManualOverrideRequestDTO"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManualOverrideResponseDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDTO"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDTO"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDTO"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDTO"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Simulate Manual Override Endpoint",
         "tags": [
           "schedules"
         ]

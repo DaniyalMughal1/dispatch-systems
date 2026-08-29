@@ -25,6 +25,151 @@ from dispatch_api.models import (
 
 from .common import DriverQualificationDTO, LocationDTO, TimeWindowDTO, VehicleTypeDTO
 
+# --- to-domain: canonical JSON -> real dataclasses (docs/specs/manual-overrides.md section 6) --
+#
+# Reconstructs a real SchedulingRequest from a persisted SchedulingRequestRow's own
+# canonical_request_json column -- never from a client-submitted payload. Mirrors
+# dto/schedule_result.py's schedule_result_from_json/explanation_from_json pattern exactly: a
+# hand-written canonical-JSON-to-domain reconstructor, used by the manual-overrides endpoint's
+# own trust boundary (baseline_proposal_id + baseline_proposal_fingerprint only, never a
+# client-submitted SchedulingRequest).
+
+
+def _as_dict(value: object) -> dict[str, object]:
+    assert isinstance(value, dict)
+    return value
+
+
+def _parse_datetime(value: str) -> datetime:
+    return datetime.fromisoformat(value)
+
+
+def _int_field(payload: dict[str, object], key: str) -> int:
+    value = payload[key]
+    assert isinstance(value, int)
+    return value
+
+
+def _optional_int_field(payload: dict[str, object], key: str) -> int | None:
+    value = payload.get(key)
+    assert value is None or isinstance(value, int)
+    return value
+
+
+def _float_field(payload: dict[str, object], key: str) -> float:
+    value = payload[key]
+    assert isinstance(value, (int, float))
+    return float(value)
+
+
+def _location_from_json(payload: dict[str, object]) -> Location:
+    label = payload.get("label")
+    return Location(
+        latitude=_float_field(payload, "latitude"),
+        longitude=_float_field(payload, "longitude"),
+        label=str(label) if label is not None else None,
+    )
+
+
+def _window_from_json(payload: dict[str, object]) -> TimeWindow:
+    return TimeWindow(
+        start=_parse_datetime(str(payload["start"])), end=_parse_datetime(str(payload["end"]))
+    )
+
+
+def _optional_window_from_json(payload: object) -> TimeWindow | None:
+    if payload is None:
+        return None
+    return _window_from_json(_as_dict(payload))
+
+
+def _trip_from_json(payload: dict[str, object]) -> Trip:
+    qualifications = payload["required_driver_qualifications"]
+    assert isinstance(qualifications, list)
+    appointment_time = payload.get("appointment_time")
+    return_trip_id = payload.get("return_trip_id")
+    return Trip(
+        trip_id=TripId(str(payload["trip_id"])),
+        pickup_location=_location_from_json(_as_dict(payload["pickup_location"])),
+        dropoff_location=_location_from_json(_as_dict(payload["dropoff_location"])),
+        pickup_window=_window_from_json(_as_dict(payload["pickup_window"])),
+        passenger_count=_int_field(payload, "passenger_count"),
+        wheelchair_passenger_count=_int_field(payload, "wheelchair_passenger_count"),
+        required_vehicle_type=VehicleType(payload["required_vehicle_type"]),
+        required_driver_qualifications={DriverQualification(q) for q in qualifications},
+        appointment_time=(
+            _parse_datetime(str(appointment_time)) if appointment_time is not None else None
+        ),
+        dropoff_window=_optional_window_from_json(payload.get("dropoff_window")),
+        max_ride_minutes=_optional_int_field(payload, "max_ride_minutes"),
+        dwell_time_minutes=_optional_int_field(payload, "dwell_time_minutes"),
+        return_trip_id=TripId(str(return_trip_id)) if return_trip_id is not None else None,
+    )
+
+
+def _vehicle_from_json(payload: dict[str, object]) -> Vehicle:
+    return Vehicle(
+        vehicle_id=VehicleId(str(payload["vehicle_id"])),
+        vehicle_type=VehicleType(payload["vehicle_type"]),
+        seat_capacity=_int_field(payload, "seat_capacity"),
+        wheelchair_capacity=_int_field(payload, "wheelchair_capacity"),
+        availability_window=_window_from_json(_as_dict(payload["availability_window"])),
+    )
+
+
+def _driver_from_json(payload: dict[str, object]) -> Driver:
+    qualifications = payload["qualifications"]
+    qualified_vehicle_types = payload["qualified_vehicle_types"]
+    assert isinstance(qualifications, list) and isinstance(qualified_vehicle_types, list)
+    return Driver(
+        driver_id=DriverId(str(payload["driver_id"])),
+        shift=_window_from_json(_as_dict(payload["shift"])),
+        qualifications={DriverQualification(q) for q in qualifications},
+        qualified_vehicle_types={VehicleType(v) for v in qualified_vehicle_types},
+    )
+
+
+def _pairing_from_json(payload: dict[str, object]) -> DriverVehiclePairing:
+    end_location = payload.get("end_location")
+    return DriverVehiclePairing(
+        driver_id=DriverId(str(payload["driver_id"])),
+        vehicle_id=VehicleId(str(payload["vehicle_id"])),
+        start_location=_location_from_json(_as_dict(payload["start_location"])),
+        end_location=_location_from_json(_as_dict(end_location))
+        if end_location is not None
+        else None,
+    )
+
+
+def scheduling_request_from_json(payload: dict[str, object]) -> SchedulingRequest:
+    trips = payload["trips"]
+    vehicles = payload["vehicles"]
+    drivers = payload["drivers"]
+    pairings = payload["pairings"]
+    compatibility = payload["vehicle_type_compatibility"]
+    assert isinstance(trips, list)
+    assert isinstance(vehicles, list)
+    assert isinstance(drivers, list)
+    assert isinstance(pairings, list)
+    assert isinstance(compatibility, dict)
+    return SchedulingRequest(
+        operating_day=date.fromisoformat(str(payload["operating_day"])),
+        operating_day_timezone=str(payload["operating_day_timezone"]),
+        trips=[_trip_from_json(_as_dict(t)) for t in trips],
+        vehicles=[_vehicle_from_json(_as_dict(v)) for v in vehicles],
+        drivers=[_driver_from_json(_as_dict(d)) for d in drivers],
+        pairings=[_pairing_from_json(_as_dict(p)) for p in pairings],
+        vehicle_type_compatibility={
+            VehicleType(key): {VehicleType(v) for v in _as_list(values)}
+            for key, values in compatibility.items()
+        },
+    )
+
+
+def _as_list(value: object) -> list[object]:
+    assert isinstance(value, list)
+    return value
+
 
 def _vehicle_type_from_dto(value: VehicleTypeDTO) -> VehicleType:
     return VehicleType(value)
