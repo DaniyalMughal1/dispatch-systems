@@ -8,7 +8,6 @@ idempotency settlement race.
 
 import os
 import uuid
-from collections.abc import Iterator
 
 import pytest
 from alembic import command
@@ -26,7 +25,7 @@ from dispatch_api.api.persistence.repository import (
     settle_idempotency_key,
     upsert_scheduling_request,
 )
-from dispatch_api.api.persistence.session import build_engine, build_session_factory
+from dispatch_api.api.persistence.session import build_engine
 from dispatch_api.models import SchedulingRequest
 from dispatch_api.services.fingerprint import FINGERPRINT_SCHEMA_VERSION, compute_input_fingerprint
 from dispatch_api.services.scheduling import generate_schedule, simulate_schedule
@@ -37,40 +36,14 @@ from .. import conftest
 
 pytestmark = pytest.mark.live_db
 
+# postgres_url/migrated_postgres_session_factory fixtures now live in this directory's own
+# conftest.py, shared with test_manual_overrides_postgres.py -- not duplicated here.
 _MIGRATIONS_DIR = os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(__file__)))), "migrations"
 )
 _ALEMBIC_INI = os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(__file__)))), "alembic.ini"
 )
-
-
-def _postgres_url() -> str | None:
-    return os.environ.get("DISPATCH_TEST_POSTGRES_URL")
-
-
-@pytest.fixture
-def postgres_url() -> str:
-    url = _postgres_url()
-    if not url:
-        pytest.skip("DISPATCH_TEST_POSTGRES_URL not configured -- opt-in test, not run by default")
-    return url
-
-
-@pytest.fixture
-def migrated_postgres_session_factory(postgres_url: str) -> Iterator[sessionmaker[Session]]:
-    engine = build_engine(postgres_url)
-    with engine.begin() as conn:
-        conn.execute(text("DROP SCHEMA public CASCADE"))
-        conn.execute(text("CREATE SCHEMA public"))
-
-    config = Config(_ALEMBIC_INI)
-    config.set_main_option("script_location", _MIGRATIONS_DIR)
-    config.set_main_option("sqlalchemy.url", postgres_url)
-    command.upgrade(config, "head")
-
-    yield build_session_factory(engine)
-    engine.dispose()
 
 
 def _domain_request() -> SchedulingRequest:
@@ -95,7 +68,13 @@ def test_migration_applies_cleanly_to_a_clean_postgres_database(postgres_url: st
                 text("SELECT table_name FROM information_schema.tables WHERE table_schema='public'")
             )
         }
-    assert {"scheduling_requests", "proposals", "idempotency_records", "audit_events"} <= tables
+    assert {
+        "scheduling_requests",
+        "proposals",
+        "idempotency_records",
+        "audit_events",
+        "manual_overrides",
+    } <= tables
     engine.dispose()
 
 
