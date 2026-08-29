@@ -2,9 +2,72 @@
 
 ## Status
 
-**Proposed. Not approved for implementation until this document is approved.** Written for the
-`manual-overrides` build-plan stage per its BUILD_PLAN scope: "Implement typed manual overrides
-followed by deterministic revalidation and re-simulation."
+**Approved for implementation, with the modifications recorded in "Approval decisions" below.**
+Written for the `manual-overrides` build-plan stage per its BUILD_PLAN scope: "Implement typed
+manual overrides followed by deterministic revalidation and re-simulation."
+
+## Approval decisions
+
+The proposal below (sections 1-21) was approved as drafted **except** for the following explicit
+modifications, which take precedence over the corresponding section wherever they conflict:
+
+- **Q1 (V1 override-type completeness) — confirmed.** The nine change types in section 2 are the
+  complete V1 set; section 1's "deliberately excluded" list stays deferred, none pulled in.
+- **Q2 (inline vs. separate comparison) — confirmed.** The override endpoint returns only the
+  override result; the frontend makes the existing, separate `/compare` call (section 9/15).
+- **Q3 (audit schema) — confirmed, `audit_events` unchanged**, plus one narrowing beyond the
+  original draft: see "Failed-override traceability" below, which changes what section 10
+  proposed.
+- **Q4 (stale-baseline mechanism) — confirmed.** A required `baseline_proposal_fingerprint` body
+  field (section 14), not a real HTTP `If-Match` header.
+- **Q5 (persistence, confirmed necessary) — confirmed.** One new `manual_overrides` table, with
+  the narrowed write condition below.
+- **Q6 (Idempotency-Key requirement) — MODIFIED, not confirmed as drafted.** Section 12's original
+  recommendation ("stay optional, matching `/generate`/`/simulate`") is **overridden**: the
+  `Idempotency-Key` header is **required** on `POST /v1/schedules/{proposal_id}/overrides/
+  simulate`. Reason: this operation creates a durable `manual_overrides` trace, a persisted
+  simulation proposal, and a success audit record in one call — a client/network retry without a
+  supplied key must not be allowed to silently create a second override trace and a second
+  simulation proposal for what was one operator action. A missing header is rejected at the HTTP
+  boundary (`422 REQUEST_SCHEMA_INVALID`, FastAPI's own required-header validation — no new error
+  code needed for the missing-header case itself). The frontend generates one idempotency key per
+  distinct operator submission, reuses it verbatim for a retry of that exact submission, and
+  replaces it only when the operator changes the command and intentionally resubmits (section 15).
+
+**Failed-override traceability — narrows section 10.** Section 10 as drafted proposed inserting a
+`manual_overrides` row for *every* override attempt, successful or not (`resulting_simulation_
+proposal_id` nullable, `outcome` recording the failure kind). That is replaced by the smallest
+truthful model: a `manual_overrides` row is written **only for a successful** override (structural
+pass clean, `simulate_schedule()` succeeds, persistence commits) — `resulting_simulation_
+proposal_id` is therefore **NOT NULL**, and `outcome`/`error_code` are always `"success"`/`NULL`
+today (the columns stay, nullable, for forward compatibility only — not fabricated data). A
+rejected attempt (structural error, stale baseline, IV1-IV9 rejection, optimizer/validation/
+explanation failure, or a persistence failure) is recorded only via a best-effort `audit_events`
+row (`event_type="manual_override_failed"`, `outcome="failure"`, the mapped `error_code`) —
+exactly the existing best-effort failure-audit pattern `/generate`/`/simulate` already use. No
+durable `manual_overrides` row is required for every invalid user typo.
+
+**Error code naming — narrows/replaces section 16.** The approved error contract uses these exact
+codes (not the placeholder names section 16 originally drafted):
+
+| Failure | Status | Code |
+|---|---|---|
+| Baseline proposal not found | 404 | `BASELINE_PROPOSAL_NOT_FOUND` |
+| Baseline fingerprint mismatch | 409 | `BASELINE_PROPOSAL_MISMATCH` |
+| Idempotency key reused with a materially different request | 409 | `IDEMPOTENCY_KEY_CONFLICT` (existing, unchanged) |
+| Override target does not exist | 422 | `OVERRIDE_TARGET_NOT_FOUND` |
+| Conflicting/otherwise structurally invalid override command | 422 | `OVERRIDE_INVALID` |
+| Unsupported override type (unrecognized `change_type` discriminator) | 422 | `OVERRIDE_UNSUPPORTED` |
+| Malformed HTTP body (including a missing required `Idempotency-Key` header) | 422 | `REQUEST_SCHEMA_INVALID` (existing, unchanged) |
+| Derived request fails IV1-IV9 | 422 | `DERIVED_SCHEDULE_COMMAND_INVALID` (distinct from `/generate`'s `SCHEDULE_COMMAND_INVALID`, so a caller can tell "your override produced an invalid request" apart from "you submitted an invalid request directly") |
+| Optimizer/validation/explanation internal failure | 500 | `SCHEDULE_GENERATION_FAILED` / `SCHEDULE_VALIDATION_FAILED` / `EXPLANATION_GENERATION_FAILED` (existing, unchanged) |
+| Persistence failure after a successful simulation | 500 | `PERSISTENCE_FAILED` (existing, unchanged) |
+| Anything else unexpected | 500 | `INTERNAL_ERROR` (existing, unchanged) |
+
+`OVERRIDE_TARGET_NOT_FOUND`/`OVERRIDE_INVALID`/`DERIVED_SCHEDULE_COMMAND_INVALID` all populate the
+existing `ErrorDetailDTO.details` field (previously unused by every other endpoint) with the
+specific structural-error/IV-violation list — additive: `ApiError` gained an optional `details`
+field, threaded through the existing error envelope unchanged in shape.
 
 ## Goal
 
@@ -101,7 +164,7 @@ No pairing "availability" (Category C). No new trip creation (Category C).
 
 ## 3. Explicit unsupported override types
 
-Returned as a typed, stable `OVERRIDE_COMMAND_INVALID` error (section 16), never partially applied,
+Returned as a typed, stable `OVERRIDE_UNSUPPORTED` error (section 16), never partially applied,
 never silently ignored:
 
 - Forced driver/vehicle assignment, forced exact pickup time, locked assignment (Category B —
@@ -339,7 +402,11 @@ structured storage, not just an in-memory response the operator's browser tab ha
 (the frontend stage's own workspace state is explicitly ephemeral — `docs/PROJECT_DECISIONS.md`'s
 `frontend-state-is-ephemeral` decision — so nothing else preserves this fact once the tab closes).
 This mirrors the existing four-table schema's own portable-column-types discipline exactly (no
-event-sourcing system, no generic audit-log framework):
+event-sourcing system, no generic audit-log framework).
+
+**Approved schema (narrowed from the original draft — see "Approval decisions" above,
+"Failed-override traceability"): a row is written only for a successful override**, so
+`resulting_simulation_proposal_id` is `NOT NULL`, not nullable as first drafted:
 
 ```python
 class ManualOverrideRow(Base):
@@ -348,21 +415,24 @@ class ManualOverrideRow(Base):
     override_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
     baseline_proposal_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("proposals.proposal_id"), nullable=False)
     baseline_proposal_fingerprint: Mapped[str] = mapped_column(Text, nullable=False)
-    resulting_simulation_proposal_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("proposals.proposal_id"), nullable=True)
+    resulting_simulation_proposal_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("proposals.proposal_id"), nullable=False)
     submitted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     correlation_id: Mapped[str] = mapped_column(Text, nullable=False)
     actor_id: Mapped[str | None] = mapped_column(Text, nullable=True)   # always NULL, no auth yet
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     override_command_json: Mapped[object] = mapped_column(JSON, nullable=False)  # canonicalize(changes)
-    outcome: Mapped[str] = mapped_column(Text, nullable=False)  # "success" | "structural_error" | "simulation_failed" | "persistence_failed"
-    error_code: Mapped[str | None] = mapped_column(Text, nullable=True)
+    outcome: Mapped[str] = mapped_column(Text, nullable=False)  # always "success" today -- see below
+    error_code: Mapped[str | None] = mapped_column(Text, nullable=True)  # always NULL today -- see below
 ```
 
-`resulting_simulation_proposal_id` is nullable because a failed override (stale baseline, structural
-error, IV1-IV9 rejection, optimizer failure) still deserves a durable trace of the *attempt* — the
-row is inserted regardless of outcome, matching `audit_events`' own "one row per outcome, success or
-failure" precedent. No event-sourcing, no versioned command log — one row per override attempt,
-exactly like `audit_events` is one row per request outcome.
+A rejected attempt (stale baseline, structural error, IV1-IV9 rejection, optimizer/validation/
+explanation failure, or a persistence failure) does **not** get a `manual_overrides` row — only a
+best-effort `audit_events` row (section 11), matching how `/generate`/`/simulate` already record a
+failed *attempt* without a `proposals` row for it. `outcome`/`error_code` stay on this table only
+for forward compatibility (a future stage recording rejected attempts here would not need a schema
+migration to add them) — populating them with anything but `"success"`/`NULL` today would be
+fabricated data, so they never are. No event-sourcing, no versioned command log — at most one row
+per successful override.
 
 ## 11. Audit decision
 
@@ -378,13 +448,17 @@ question Q3 for the alternative (adding `baseline_proposal_id`/`override_id` col
 
 ## 12. Idempotency decision
 
-**Reuse the existing `Idempotency-Key` mechanism unchanged — no second idempotency system.** The
-override endpoint accepts the same `Idempotency-Key` header `/generate`/`/simulate` already accept,
-and calls the *existing* `claim_idempotency_key`/`settle_idempotency_key` repository functions
-identically. The idempotency fingerprint is `sha256_hex(canonicalize(override_request))` (the
-*existing* `canonicalize`/`sha256_hex` utilities, already fully generic — no new hashing logic).
-Same key + identical override request → replay the stored response. Same key + a materially
-different override request → `409 IDEMPOTENCY_KEY_CONFLICT` (the existing code, unchanged).
+**Reuse the existing `Idempotency-Key` mechanism unchanged — no second idempotency system —
+but require the header on this endpoint (Q6, MODIFIED, see "Approval decisions" above).** The
+override endpoint accepts the same `Idempotency-Key` header `/generate`/`/simulate` already accept
+(they leave it optional; this endpoint requires it), and calls the *existing* `claim_idempotency_
+key`/`settle_idempotency_key` repository functions identically. The idempotency fingerprint is
+`sha256_hex(...)` over a payload of the baseline proposal id, baseline proposal fingerprint,
+canonical override changes, and reason (the *existing* `canonicalize`/`sha256_hex` utilities,
+already fully generic — no new hashing logic). Same key + identical override request → replay the
+stored response. Same key + a materially different override request → `409
+IDEMPOTENCY_KEY_CONFLICT` (the existing code, unchanged). A missing header is rejected structurally
+(`422 REQUEST_SCHEMA_INVALID`) before any of this runs.
 
 ## 13. API endpoint decision
 
@@ -414,6 +488,9 @@ class ManualOverrideResponseDTO(BaseModel):
     change_facts: list[OverrideChangeFactDTO]
 ```
 
+**`Idempotency-Key` is a required header on this endpoint** (Q6, MODIFIED — section 12/"Approval
+decisions"), unlike `/generate`/`/simulate` where it stays optional.
+
 `OverrideChangeDTO` is a Pydantic discriminated union over the 9 V1 change types (a `change_type:
 Literal[...]` tag per variant, e.g. `"trip_pickup_window"`, `"trip_exclusion"`), each with a
 `to_domain()` mirroring the existing `TripDTO.to_domain()` pattern exactly — not a generic JSON
@@ -429,15 +506,16 @@ instruction.
 ## 14. Stale-baseline protection
 
 `baseline_proposal_fingerprint` is **required** in the request body. The router loads the
-`ProposalRow` by the path's `proposal_id`; if not found, `404 PROPOSAL_NOT_FOUND` (the *existing*
-error helper, unchanged). If found, the row's own `proposal_fingerprint` is compared against the
-request's `baseline_proposal_fingerprint`; a mismatch is a new `409 PROPOSAL_FINGERPRINT_MISMATCH`
-— the operator's UI held a stale view of the proposal (e.g. it changed identity in a way the
-client's cached copy didn't reflect) and must reload before overriding. Never silently substitutes
-a different proposal. This is a body-field comparison, matching this project's existing
-body-centric DTO style (`/compare`'s `baseline_proposal_id`/`candidate_proposal_id` are body
-fields, not headers) rather than introducing a real HTTP `If-Match`/ETag mechanism — flagged as
-approval question Q4 in case the reviewer prefers a real `If-Match` header instead.
+`ProposalRow` by the path's `proposal_id`; if not found, `404 BASELINE_PROPOSAL_NOT_FOUND` (a
+new, endpoint-specific error helper alongside the existing generic `proposal_not_found()` helper
+`/compare` uses — see "Approval decisions" above for the approved code naming). If found, the
+row's own `proposal_fingerprint` is compared against the request's `baseline_proposal_fingerprint`;
+a mismatch is `409 BASELINE_PROPOSAL_MISMATCH` — the operator's UI held a stale view of the
+proposal (e.g. it changed identity in a way the client's cached copy didn't reflect) and must
+reload before overriding. Never silently substitutes a different proposal. This is a body-field
+comparison, matching this project's existing body-centric DTO style (`/compare`'s `baseline_
+proposal_id`/`candidate_proposal_id` are body fields, not headers) rather than a real HTTP
+`If-Match`/ETag mechanism (Q4, confirmed as drafted).
 
 ## 15. Frontend UX
 
@@ -457,27 +535,40 @@ this turn:
   call the *existing* `compareSchedules()` against `(baseline_proposal_id, new proposal_id)` and
   render with the *existing* `ComparisonView` — no new comparison UI.
 - On an unsupported-override or structural error: render the existing typed-`ApiError` `Alert`
-  pattern with the specific `OVERRIDE_COMMAND_INVALID` details (section 16), not a generic message.
+  pattern with the specific `OVERRIDE_UNSUPPORTED`/`OVERRIDE_TARGET_NOT_FOUND`/`OVERRIDE_INVALID`
+  details (section 16, "Error code naming" in "Approval decisions"), not a generic message.
+- The operator's browser generates the required `Idempotency-Key` (Q6, MODIFIED) — one key per
+  distinct submitted command, reused verbatim across a retry of that same command, replaced when
+  the operator changes a field and resubmits.
 - No spreadsheet-style inline editing across the whole schedule table. No drag/drop.
 
 ## 16. Error model
 
 Reuses the existing `ErrorResponseDTO`/`ApiError` envelope (`code`/`message`/`correlation_id`/
-`details`) throughout — no raw internal exception is ever exposed.
+`details`) throughout — no raw internal exception is ever exposed. `ApiError` gained an optional
+`details: dict[str, object] | None` field (additive; every pre-existing caller still omits it) so
+this endpoint can populate structured detail the way `/generate`/`/simulate` never needed to.
+
+**Table below reflects the approved codes ("Error code naming" in "Approval decisions" above) —
+not the placeholder names originally drafted in this section.**
 
 | Failure | Status | Code | Source |
 |---|---|---|---|
-| Baseline proposal not found | 404 | `PROPOSAL_NOT_FOUND` | Existing `proposal_not_found()` helper, unchanged. |
-| Baseline fingerprint mismatch | 409 | `PROPOSAL_FINGERPRINT_MISMATCH` | New — section 14. |
-| Override target not found / conflicting changes in one command / unsupported override type | 422 | `OVERRIDE_COMMAND_INVALID` | New — `details` populated with the structured `OverrideStructuralError` list (unlike `/generate`'s `SCHEDULE_COMMAND_INVALID`, this endpoint has no fingerprint-computation-ordering constraint blocking detail population, so the specific target/conflict facts are included). |
-| Malformed HTTP request body (wrong types, missing required field) | 422 | `REQUEST_SCHEMA_INVALID` | Existing `RequestValidationError` handler, unchanged. |
-| Derived request fails IV1-IV9 | 422 | `SCHEDULE_COMMAND_INVALID` | Existing `map_application_service_error`, unchanged — `simulate_schedule` raises the same `InvalidScheduleCommandError` any other caller would trigger. |
+| Baseline proposal not found | 404 | `BASELINE_PROPOSAL_NOT_FOUND` | New helper, alongside (not replacing) the existing `proposal_not_found()`/`PROPOSAL_NOT_FOUND` `/compare` uses. |
+| Baseline fingerprint mismatch | 409 | `BASELINE_PROPOSAL_MISMATCH` | New — section 14. |
+| Override target does not exist | 422 | `OVERRIDE_TARGET_NOT_FOUND` | New — `details` populated with the structured `OverrideStructuralError` list. |
+| Conflicting changes (or any other structural error mixed with a target-not-found error) | 422 | `OVERRIDE_INVALID` | New — same `details` shape. |
+| Unrecognized `change_type` discriminator (a Category B/C override, or any value outside the 9 supported types) | 422 | `OVERRIDE_UNSUPPORTED` | New — detected via the Pydantic discriminated union's own `union_tag_invalid`/`union_tag_not_found` validation-error type. |
+| Malformed HTTP request body (wrong types, missing required field, **or a missing required `Idempotency-Key` header**) | 422 | `REQUEST_SCHEMA_INVALID` | Existing `RequestValidationError` handler, unchanged. |
+| Derived request fails IV1-IV9 | 422 | `DERIVED_SCHEDULE_COMMAND_INVALID` | New — deliberately distinct from `/generate`'s `SCHEDULE_COMMAND_INVALID`, since this endpoint (unlike `/generate`) has no fingerprint-ordering constraint blocking detail population, so the specific `InputValidationError` list is included in `details`. |
 | Optimizer/validation/explanation internal failure | 500 | `SCHEDULE_GENERATION_FAILED` / `SCHEDULE_VALIDATION_FAILED` / `EXPLANATION_GENERATION_FAILED` | Existing mapping, unchanged. |
 | Idempotency key reused with a different request | 409 | `IDEMPOTENCY_KEY_CONFLICT` | Existing, unchanged. |
 | Persistence failure after a successful simulation | 500 | `PERSISTENCE_FAILED` | Existing `persistence_failed()` helper, unchanged. |
 
-Two new codes total (`PROPOSAL_FINGERPRINT_MISMATCH`, `OVERRIDE_COMMAND_INVALID`); every other case
-reuses an existing, unmodified helper or mapping.
+Six new codes total (`BASELINE_PROPOSAL_NOT_FOUND`, `BASELINE_PROPOSAL_MISMATCH`,
+`OVERRIDE_TARGET_NOT_FOUND`, `OVERRIDE_INVALID`, `OVERRIDE_UNSUPPORTED`,
+`DERIVED_SCHEDULE_COMMAND_INVALID`); every other case reuses an existing, unmodified helper or
+mapping.
 
 ## 17. Testing plan
 
@@ -498,8 +589,8 @@ suite. All synthetic data only.
 5. `TripExclusionOverride` combined with another change to the same trip → conflict, per section 5.
 6. Malformed values (e.g. a negative `passenger_count`) — accepted structurally (structural pass
    does not duplicate IV1), rejected canonically by `simulate_schedule`'s existing IV1 check.
-7. Baseline proposal not found → `404`.
-8. Stale `baseline_proposal_fingerprint` → `409 PROPOSAL_FINGERPRINT_MISMATCH`.
+7. Baseline proposal not found → `404 BASELINE_PROPOSAL_NOT_FOUND`.
+8. Stale `baseline_proposal_fingerprint` → `409 BASELINE_PROPOSAL_MISMATCH`.
 9. Baseline request correctly reconstructed: a round-trip test proves
    `scheduling_request_from_json(canonicalize(original)) == original` field-for-field, for a
    request exercising every field type (sets, optional fields, nested `Location`/`TimeWindow`).
@@ -516,10 +607,13 @@ suite. All synthetic data only.
     section 9's analysis empirically, not just asserting it in prose.
 15. `OverrideChangeFact` old/new values are exactly correct for each change type (explicit
     assertions, not just "some fact exists").
-16. `ManualOverrideRow` is inserted with the correct `outcome`/`error_code` for both a successful
-    and a failed override attempt (structural error, stale baseline, and IV1-IV9 rejection cases).
+16. `ManualOverrideRow` is inserted (`outcome="success"`, `error_code=NULL`) for a successful
+    override; a failed attempt (structural error, stale baseline, IV1-IV9 rejection) inserts **no**
+    `manual_overrides` row at all, only a best-effort `audit_events` row with the mapped
+    `error_code` (the approved "smallest truthful model" — see "Approval decisions" above).
 17. `Idempotency-Key` replay returns the identical stored response; a reused key with a materially
-    different override request returns `409 IDEMPOTENCY_KEY_CONFLICT`.
+    different override request returns `409 IDEMPOTENCY_KEY_CONFLICT`; a request with the header
+    omitted entirely returns `422` (Q6, MODIFIED — the header is required on this endpoint).
 18. Frontend: `OverrideForm` renders the 9 supported change types, submits the correct DTO shape,
     and renders `change_facts` and the resulting comparison via the existing `ComparisonView`.
 19. Frontend: an unsupported-override/structural-error response renders the existing typed-error
@@ -580,15 +674,24 @@ apps/web/
   `apps/api/src/dispatch_api/api/routers/overrides.py`,
   `apps/api/migrations/versions/<new>_add_manual_overrides.py`,
   `apps/api/tests/test_overrides.py`, `apps/api/tests/api/test_overrides_router.py`.
-- Edited (additive only): `apps/api/src/dispatch_api/api/dto/scheduling_request.py` (new function),
+- Edited (additive only): `apps/api/src/dispatch_api/api/dto/scheduling_request.py` (new
+  `scheduling_request_from_json()` reconstructor, section 6),
   `apps/api/src/dispatch_api/api/persistence/models.py` (new `ManualOverrideRow` class only),
-  `apps/api/src/dispatch_api/api/persistence/repository.py` (two new functions),
-  `apps/api/src/dispatch_api/api/app.py` (one `include_router` line),
+  `apps/api/src/dispatch_api/api/persistence/repository.py` (two new functions:
+  `get_scheduling_request()`, `insert_manual_override()`),
+  `apps/api/src/dispatch_api/api/errors.py` (additive: `ApiError.details` field, six new error
+  helpers — "Error code naming" in "Approval decisions"),
+  `apps/api/src/dispatch_api/api/app.py` (the new `include_router` line, `_error_response()`
+  threading `details` through, and the `OVERRIDE_UNSUPPORTED` discriminated-union special case in
+  the existing `RequestValidationError` handler),
   `apps/api/tests/api/test_migrations.py` (extend table-count assertions to five).
 - New under `apps/web/`: `src/lib/api/overrides.ts`, `src/components/workspace/OverrideForm.tsx`,
   `src/components/workspace/OverrideChangeFacts.tsx`, `tests/components/OverrideForm.test.tsx`.
 - Edited under `apps/web/`: `src/components/workspace/Workspace.tsx`, `src/lib/state/
-  WorkspaceContext.tsx`, `src/lib/state/useWorkspace.ts`, `src/lib/api/types.ts` (regenerated).
+  WorkspaceContext.tsx`, `src/lib/state/useWorkspace.ts`, `src/lib/api/types.ts` (regenerated),
+  `src/types/workspace.ts` (additive: `lastOverrideResult`, `requestStatus.override`),
+  `tests/components/Workspace.test.tsx` (additive: one new integration test for the override →
+  automatic-comparison flow).
 - This file: `docs/specs/manual-overrides.md`.
 - **No changes** to `dispatch_api/models.py`, `validation.py`, `optimizer.py`, `constraints.py`,
   `independent_validator.py`, `explanations.py`, `services/scheduling.py`, `services/comparison.py`,
@@ -614,32 +717,26 @@ cd apps/web && pnpm build
 
 ## 22. Every architecture/product/schema decision requiring approval
 
-- **Q1 — V1 override-type completeness.** The nine change types in section 2 are recommended as
-  the complete V1 set. Section 1's "technically expressible but deliberately excluded" list
-  (`required_driver_qualifications`, `max_ride_minutes`, `dwell_time_minutes`, `return_trip_id`,
-  vehicle capacities, driver qualification sets, re-pairing) is mechanically identical in kind to
-  an included override — confirm exclusion, or name any that should be pulled into V1 now.
-- **Q2 — Inline vs. separate comparison.** Recommend the override-simulate endpoint return only the
-  override result (change facts + new proposal), with the frontend making a *separate*,
-  already-existing `/compare` call — zero new comparison code (section 9). Alternative: inline a
-  full `ProposalComparisonResponseDTO` in the override response, saving one round trip at the cost
-  of duplicating an existing response shape.
-- **Q3 — Audit schema.** Recommend reusing `audit_events` completely unchanged, joining back to the
-  fuller `manual_overrides` row via `correlation_id` when needed (section 11). Alternative: add
-  `baseline_proposal_id`/`override_id` nullable columns directly to `audit_events` for join-free
-  querying — a small schema change this spec does not currently propose.
-- **Q4 — Stale-baseline mechanism.** Recommend a required `baseline_proposal_fingerprint` body
-  field (section 14), matching this project's existing body-centric DTO style. Alternative: a real
-  HTTP `If-Match` header — more idiomatic REST, but a new pattern not used anywhere else in this
-  API today.
-- **Q5 — Persistence, confirmed necessary.** Recommend adding the one new `manual_overrides` table
-  (section 10/18) rather than treating "traceable" as satisfied by the response body alone — the
-  frontend's own workspace state is explicitly ephemeral (`docs/PROJECT_DECISIONS.md`'s
-  `frontend-state-is-ephemeral` decision), so nothing else would durably record that an override
-  ever happened. Confirm, or state a different traceability bar this stage should meet instead.
-- **Q6 — Idempotency-Key requirement.** Recommend the header stay optional, exactly matching
-  `/generate`/`/simulate`'s existing (not required) treatment — confirm, or require it for this
-  endpoint specifically given it's a lower-frequency, higher-intent action.
+**All six resolved — see "Approval decisions" at the top of this document for the authoritative
+outcome of each. Summary:**
+
+- **Q1 — V1 override-type completeness — RESOLVED: confirmed as drafted.** The nine change types
+  in section 2 are the complete V1 set; section 1's "deliberately excluded" list stays deferred.
+- **Q2 — Inline vs. separate comparison — RESOLVED: confirmed as drafted.** The override-simulate
+  endpoint returns only the override result; the frontend makes a *separate*, already-existing
+  `/compare` call — zero new comparison code (section 9).
+- **Q3 — Audit schema — RESOLVED: confirmed as drafted** (`audit_events` completely unchanged,
+  section 11), **with one additional narrowing beyond the original Q3 scope**: see
+  "Failed-override traceability" in "Approval decisions" — a `manual_overrides` row is now written
+  only on success, not for every attempt as section 10 originally proposed.
+- **Q4 — Stale-baseline mechanism — RESOLVED: confirmed as drafted.** A required `baseline_
+  proposal_fingerprint` body field (section 14), not a real HTTP `If-Match` header.
+- **Q5 — Persistence, confirmed necessary — RESOLVED: confirmed as drafted**, with the same
+  narrowing as Q3 above (write on success only).
+- **Q6 — Idempotency-Key requirement — RESOLVED: MODIFIED, not confirmed as drafted.** The header
+  is **required** on this endpoint (not optional as `/generate`/`/simulate` leave it) — see
+  "Approval decisions" for the full reasoning and the frontend/idempotency-fingerprint
+  consequences.
 
 ## 23. What would over-engineer this stage (explicitly not built)
 
