@@ -672,6 +672,90 @@ planning. These decisions are binding unless a human explicitly changes this fil
       "section": "Operator frontend",
       "decision": "The frontend stage added only the backend capability required to expose the already-approved CSV connector to a browser: POST /v1/imports/csv, its DTO/mapping (csv_import.py, the additive scheduling_request_dto() function), OpenAPI support, and the path-aware request-size change to PayloadSizeLimitMiddleware. It did not add a GET proposal endpoint, mutable schedules, authentication, an approval workflow, exports, or any vendor connector -- every one of those remains owned by its own future stage.",
       "rationale": "Mirrors the same minimal-footprint discipline already established at the csv-import stage (docs/PROJECT_DECISIONS.md's csv-import-stage-closes-on-connector-boundary-only decision) -- a UI-enabling stage adds exactly the one bridge its own UI needs, not speculative capability for stages that have not been scoped yet."
+    },
+    {
+      "id": "manual-overrides-derived-request-not-result",
+      "section": "Manual overrides",
+      "decision": "A manual override always modifies a DERIVED SchedulingRequest, never a SchedulingResult. Flow: baseline persisted proposal/input -> typed override command -> pure immutable apply_manual_overrides() -> existing canonical validation (validate_scheduling_request, via simulate_schedule) -> simulate_schedule() -> new persisted simulation proposal -> the existing, separate /compare endpoint. The original baseline proposal and its input row are never mutated -- directly regression-tested (byte-identical before/after a successful override).",
+      "rationale": "Patching a SchedulingResult directly would let an operator override the deterministic core's own output by hand, defeating the entire point of a re-validated, re-simulated, independently-checked schedule; re-deriving the input and re-running the full existing pipeline keeps the deterministic core the sole scheduling decision authority (CLAUDE.md's non-negotiable boundary)."
+    },
+    {
+      "id": "manual-overrides-v1-supported-types",
+      "section": "Manual overrides",
+      "decision": "Exactly nine V1 override types, each a deterministic modification to an existing SchedulingRequest field: TripPickupWindowOverride, TripDropoffWindowOverride, TripAppointmentTimeOverride, TripRequiredVehicleTypeOverride, TripPassengerCountOverride, TripWheelchairPassengerCountOverride, TripExclusionOverride, VehicleAvailabilityWindowOverride, DriverShiftOverride. Explicitly unsupported (422 OVERRIDE_UNSUPPORTED): forced driver assignment, forced vehicle assignment, locked assignment, exact-pickup-time lock, location editing, pairing-level overrides, new-trip creation, and any new hard constraint/optimizer objective.",
+      "rationale": "The unsupported set (Category B/C in the approved spec) needs new solver-side logic (a locked assignment or fixed pickup time) or does not correspond to any real domain-model field (pairing-level availability) -- neither is a SchedulingRequest field change, so neither belongs in a stage scoped to exactly that mechanism."
+    },
+    {
+      "id": "manual-overrides-pure-apply-function",
+      "section": "Manual overrides",
+      "decision": "dispatch_api.overrides.apply_manual_overrides(baseline, changes) -> OverrideApplicationResult performs no I/O, no optimization, and no call into dispatch_api.services; it applies changes via dataclasses.replace only (never in-place mutation); it checks target existence and intra-command conflicts (two changes of the identical type on one entity, or an exclusion combined with any other change to that trip) but does not duplicate IV1-IV9; any structural error means the whole command is atomic -- derived_request is None and zero changes apply.",
+      "rationale": "Mirrors the CSV connector's already-approved two-pass structural-then-canonical design (docs/specs/csv-import.md section 10): a pure structural pass here, canonical (IV1-IV9) validation staying exactly where it already lives in validate_scheduling_request(), reached downstream via the existing, unmodified simulate_schedule()."
+    },
+    {
+      "id": "manual-overrides-trip-exclusion-semantics",
+      "section": "Manual overrides",
+      "decision": "TripExclusionOverride removes the targeted trip only from the DERIVED candidate request. No active/excluded field was added to the canonical Trip model. A dangling relationship left behind by an exclusion (e.g. another retained trip's return_trip_id referencing the excluded trip) is left for the existing, unmodified validate_scheduling_request() (IV5) to reject -- never silently repaired.",
+      "rationale": "Inventing a Trip-level active flag would be a new canonical concept the domain model does not have and no other approved stage needs; silently repairing a dangling reference would hide a real data-consistency problem from the operator instead of surfacing it through the existing, already-trusted validation path."
+    },
+    {
+      "id": "manual-overrides-baseline-reconstruction",
+      "section": "Manual overrides",
+      "decision": "The baseline SchedulingRequest is reconstructed only from the server's own persisted SchedulingRequestRow.canonical_request_json (via a new scheduling_request_from_json() reconstructor, mirroring dto/schedule_result.py's existing schedule_result_from_json/explanation_from_json pattern) -- never from a client-submitted payload. Proven lossless by a round-trip regression test: scheduling_request_from_json(canonicalize(x)) == x for a request exercising every optional field, set, and nested Location/TimeWindow type.",
+      "rationale": "Matches /compare's already-approved trust boundary (D1) applied to a second reconstruction need (input, not just result) -- a client could otherwise submit a SchedulingRequest the server never actually validated/persisted, silently bypassing every prior stage's validation guarantees."
+    },
+    {
+      "id": "manual-overrides-comparison-stays-separate",
+      "section": "Manual overrides",
+      "decision": "The override endpoint returns only the override result (change facts + new simulation proposal); it does not inline a ProposalComparisonResponseDTO. The frontend makes a separate, already-existing POST /v1/schedules/compare call itself. Because the derived request's content differs from the baseline's, compare_proposals correctly returns NOT_COMPARABLE for objective (SO1/SO2) preference while still returning factual metric/assignment/exception deltas -- proven by a live HTTP test, not just asserted. The existing comparison safety rule (comparison-comparability-gate) was not weakened to accommodate this.",
+      "rationale": "compare_proposals already has its own approved, tested contract; inlining a second copy of its response shape into the override endpoint would duplicate an already-well-tested response shape for the sole benefit of saving one HTTP round trip."
+    },
+    {
+      "id": "manual-overrides-persistence-success-only",
+      "section": "Manual overrides",
+      "decision": "One new manual_overrides table (override_id, baseline_proposal_id, baseline_proposal_fingerprint, resulting_simulation_proposal_id NOT NULL, submitted_at, correlation_id, actor_id always NULL, reason, override_command_json, outcome, error_code). A row is written ONLY for a successful override (structural pass clean, simulate_schedule() succeeds, persistence commits) -- narrower than the originally drafted spec, which proposed tracing every attempt with a nullable resulting_simulation_proposal_id. A rejected attempt (structural error, stale baseline, IV1-IV9 rejection, optimizer/validation/explanation failure, persistence failure) gets no manual_overrides row, only a best-effort manual_override_failed audit_events row.",
+      "rationale": "The smallest truthful model: BUILD_PLAN's 'typed, traceable operator changes' requirement is satisfied by durably tracing what actually happened (a successful override), without inventing a partial-attempt trace concept nothing else in this schema has (audit_events already exists precisely for recording that a failed attempt occurred)."
+    },
+    {
+      "id": "manual-overrides-audit-reuse",
+      "section": "Manual overrides",
+      "decision": "audit_events' existing schema is unchanged -- no new column. Two new event_type values only: manual_override_simulated (success) and manual_override_failed (any failure), using the existing insert_audit_event() function and existing columns exactly as /generate/simulate/compare already populate them. actor_id remains NULL (no authenticated caller identity exists yet).",
+      "rationale": "Confirmed as originally recommended (Q3): joining back to the fuller manual_overrides row via correlation_id when needed avoids adding baseline_proposal_id/override_id columns to audit_events for a join-free-querying convenience that was not demonstrated to be needed yet."
+    },
+    {
+      "id": "manual-overrides-idempotency-required",
+      "section": "Manual overrides",
+      "decision": "Idempotency-Key is REQUIRED on POST /v1/schedules/{proposal_id}/overrides/simulate -- modified from the originally drafted spec's recommendation that it stay optional like /generate/simulate. A missing header returns 422 REQUEST_SCHEMA_INVALID (FastAPI's own required-header validation). The idempotency fingerprint covers baseline proposal id, baseline proposal fingerprint, canonical override changes, and reason. Same key + identical command replays the stored response with no duplicate manual_overrides row or simulation proposal; same key + a materially different command returns 409 IDEMPOTENCY_KEY_CONFLICT. Uses the existing database-authoritative claim_idempotency_key/settle_idempotency_key mechanism unchanged -- no second idempotency system.",
+      "rationale": "This operation creates a durable manual_overrides trace, a persisted simulation proposal, and a success audit record in one call -- a client/network retry without a supplied key could otherwise silently create a second override trace and a second simulation proposal for what was one operator action, unlike /generate/simulate which have no comparable durable-trace side effect tied to caller-omitted retries."
+    },
+    {
+      "id": "manual-overrides-stale-baseline-fingerprint",
+      "section": "Manual overrides",
+      "decision": "baseline_proposal_fingerprint is a required request-body field, compared against the stored ProposalRow.proposal_fingerprint for the path's proposal_id. A missing baseline proposal returns 404 BASELINE_PROPOSAL_NOT_FOUND; a fingerprint mismatch returns 409 BASELINE_PROPOSAL_MISMATCH. No HTTP ETag/If-Match mechanism was introduced.",
+      "rationale": "Matches this project's existing body-centric DTO style (/compare's baseline_proposal_id/candidate_proposal_id are body fields, not headers) rather than introducing a new HTTP semantics pattern (If-Match) not used anywhere else in this API."
+    },
+    {
+      "id": "manual-overrides-error-code-contract",
+      "section": "Manual overrides",
+      "decision": "Six new error codes: BASELINE_PROPOSAL_NOT_FOUND (404), BASELINE_PROPOSAL_MISMATCH (409), OVERRIDE_TARGET_NOT_FOUND (422), OVERRIDE_INVALID (422, conflicting/other structural errors), OVERRIDE_UNSUPPORTED (422, unrecognized change_type discriminator), DERIVED_SCHEDULE_COMMAND_INVALID (422, distinct from /generate's SCHEDULE_COMMAND_INVALID). ApiError gained an optional details field (additive; every pre-existing caller still omits it) so structural-error/IV-violation lists can be returned in the response envelope.",
+      "rationale": "Distinct codes let a caller (frontend or future agent/tool) programmatically distinguish 'your override command was structurally invalid' from 'your override, once applied, produced a request that fails canonical validation' from 'the override type you asked for isn't supported' -- collapsing all three into one generic code would lose information the typed union already has available."
+    },
+    {
+      "id": "manual-overrides-frontend-ux",
+      "section": "Manual overrides",
+      "decision": "A small 'Simulate change' form next to the inspected proposal: pick one of the 9 supported types, pick the target entity from the frontend's own known SchedulingRequestDTO (never free-typed against an unknown id), enter the new value, an optional reason, submit. The V1 form submits one change at a time even though the backend union supports multiple changes per command. A client-generated idempotency key is stable across retries of an unchanged command, replaced only when the operator edits a field. On success: the new simulation proposal is added to the workspace with the existing 'Simulation -- not executed' badge, and the existing, separate compareSchedules() call is triggered automatically, rendered by the existing, unmodified ComparisonView. No spreadsheet-style inline editing across the whole schedule table, no drag/drop.",
+      "rationale": "Matches the frontend stage's own established minimalism discipline (frontend-simulation-semantics) -- reusing every existing UI primitive (badge, ComparisonView, typed-error Alert) rather than building a new editor surface for a V1 capability."
+    },
+    {
+      "id": "manual-overrides-postgres-verified",
+      "section": "Manual overrides",
+      "decision": "Verified against a real local PostgreSQL 17 instance (temporary, spun up for verification then torn down), not just SQLite: the 0001 -> 0002 -> downgrade -> 0002 migration cycle; manual_overrides' two foreign keys to proposals are actually enforced (a dangling reference raises IntegrityError, which SQLite's default-off FK enforcement cannot prove); a successful override atomically persists the simulation proposal, manual_overrides row, audit event, and settled idempotency record together; same-key/same-command replay creates no duplicate row; same-key/different-command returns 409 IDEMPOTENCY_KEY_CONFLICT; a forced mid-persistence failure rolls back with no orphan proposal or manual_overrides row, and the idempotency claim itself correctly remains unsettled, allowing a clean retry. 11/11 opt-in live_db tests pass (5 pre-existing + 6 new, narrowly scoped to this verification, sharing the existing schema-reset/migrate harness via a new tests/api/live_db/conftest.py rather than a second integration harness).",
+      "rationale": "SQLite (the default fast-test database) does not enforce foreign keys by default and cannot prove real transactional atomicity/rollback semantics the same way a real PostgreSQL instance can -- this verification was explicitly requested before closing the stage, matching the same live_db discipline already established at the api/database stages."
+    },
+    {
+      "id": "manual-overrides-benchmark-flake-not-a-blocker",
+      "section": "Manual overrides",
+      "decision": "The existing opt-in large-tier (60-trip) optimizer benchmark was flaky during this stage's verification -- two separate runs each failed a different test at the existing solve-time/OPTIMAL ceiling (one a timing miss at 33.12s vs. a 25.0s ceiling, one a non-OPTIMAL CP-SAT status on the identical 60-trip case). This stage changed zero lines of optimizer.py, constraints.py, travel.py, or any sample_data/sample-data file (confirmed by git diff against the pre-stage commit) -- this is the project's already-documented steep/non-linear solver-scaling and machine-load sensitivity at this tier (sample-data-stress-sizing, travel-provider-rate-scale), not a manual-overrides regression. Small/medium benchmark tiers and both deterministic-generation checks were run and pass. This is not described as '8/8 benchmark tests passed' -- it was not run to a clean pass this stage.",
+      "rationale": "CLAUDE.md's E2E/benchmark failure blame protocol requires proof, not assertion, that a failure is pre-existing; the proof here is that this stage's diff touches none of the files whose behavior the failing tests exercise, and the failure mode (a different specific test failing each run, at the same known ceiling) matches solver-timing flakiness rather than a functional regression a diff could cause."
     }
   ]
 }
@@ -1521,4 +1605,197 @@ explicitly unchecked requirement in `docs/BUILD_PLAN.md`'s MVP pilot gate.
 - Backend: full suite 410 passed, 14 deselected (up from 399); CSV/API frontend-enabling regression
   coverage (18 new tests) passes; existing opt-in `benchmark` suite unaffected (8/8 passed); `ruff
   format --check`/`ruff check`/`mypy`: all clean across 95 source files.
+- No bug was found in any other, previously-closed stage.
+
+## Manual overrides
+
+- The `manual-overrides` stage closes on a typed, traceable operator-override capability that
+  modifies a **derived** `SchedulingRequest`, never a `SchedulingResult` directly, and never mutates
+  the baseline persisted proposal/input. It does **not** claim approval, execution, authenticated
+  actor identity, or override history/retrieval exist -- none were added, and none are claimed.
+
+### Flow
+
+```text
+baseline persisted proposal/input (immutable)
+      |
+typed ManualOverrideRequest (baseline_proposal_id + baseline_proposal_fingerprint + changes)
+      |
+apply_manual_overrides()  -- pure, deterministic, structural only, no I/O, no optimizer call
+      |
+derived SchedulingRequest
+      |
+simulate_schedule()  -- existing, unmodified: IV1-IV9 -> optimizer -> independent_validator ->
+      |                  explanations
+new SimulationResult
+      |
+persisted as a new "simulated" proposal, plus a manual_overrides trace row, on success only
+      |
+frontend calls the existing, separate POST /v1/schedules/compare
+```
+
+### Supported V1 overrides
+
+- Trip pickup window, trip dropoff window, trip appointment time, trip required vehicle type, trip
+  passenger count, trip wheelchair passenger count, trip exclusion, vehicle availability window,
+  driver shift -- nine types total, each a deterministic replacement of an existing
+  `SchedulingRequest` field.
+- Explicitly unsupported (`422 OVERRIDE_UNSUPPORTED`): forced driver assignment, forced vehicle
+  assignment, locked assignment, exact pickup-time lock, location editing, pairing-level overrides,
+  new-trip creation, and any new hard constraint or optimizer objective. The first three need new
+  solver-side logic (not a `SchedulingRequest` field change); pairing-level "availability" is not a
+  real field anywhere in the domain model; new-trip creation is a data-entry capability the existing
+  CSV re-import flow already covers.
+
+### Pure application
+
+- `dispatch_api.overrides.apply_manual_overrides(baseline, changes) -> OverrideApplicationResult`
+  performs no I/O, no optimization, and never calls `dispatch_api.services`. Every changed entity is
+  produced via `dataclasses.replace()`; the baseline and its nested dataclasses are never mutated in
+  place -- directly regression-tested. A structural pass checks target existence and intra-command
+  conflicts (two changes of the identical type on one entity, or an exclusion combined with any
+  other change to that trip) but never duplicates IV1-IV9 -- those remain exactly where they already
+  live, in `validate_scheduling_request()`, reached downstream via the existing, unmodified
+  `simulate_schedule()`. Any structural error means the whole command is atomic: no partial
+  application, `derived_request is None`.
+
+### Trip exclusion
+
+- Removes the targeted trip only from the **derived** candidate request. No `active`/`excluded`
+  field was added to the canonical `Trip` model -- the domain model has no such concept and none was
+  invented. A dangling relationship left behind by an exclusion (e.g. another retained trip's
+  `return_trip_id` referencing the excluded trip) is left for the existing, unmodified
+  `validate_scheduling_request()` (IV5) to reject, never silently repaired.
+
+### Baseline reconstruction
+
+- The baseline `SchedulingRequest` is reconstructed only from the server's own persisted
+  `SchedulingRequestRow.canonical_request_json` (a new `scheduling_request_from_json()`
+  reconstructor, mirroring `dto/schedule_result.py`'s existing `schedule_result_from_json`/
+  `explanation_from_json` pattern) -- never from client-submitted input. Proven lossless by a
+  round-trip regression test exercising every optional field, set, and nested `Location`/
+  `TimeWindow` type: `scheduling_request_from_json(canonicalize(x)) == x`.
+
+### Stale-baseline protection
+
+- `POST /v1/schedules/{proposal_id}/overrides/simulate` requires the request body's
+  `baseline_proposal_fingerprint` to match the stored proposal's own `proposal_fingerprint`. A
+  missing baseline returns `404 BASELINE_PROPOSAL_NOT_FOUND`; a mismatch returns
+  `409 BASELINE_PROPOSAL_MISMATCH`. No HTTP ETag/`If-Match` mechanism exists yet -- a body-field
+  comparison matches this project's existing body-centric DTO style.
+
+### Persistence
+
+- One new `manual_overrides` table: `override_id`, `baseline_proposal_id`,
+  `baseline_proposal_fingerprint`, `resulting_simulation_proposal_id` (`NOT NULL`, FK to
+  `proposals`), `submitted_at`, `correlation_id`, `actor_id` (always `NULL`), `reason` (optional),
+  `override_command_json` (canonical override changes), `outcome`, `error_code`. Its minimal
+  purpose: durable traceability of an operator-submitted override -- baseline proposal identity,
+  resulting simulation proposal identity, the canonical command, and an optional reason. A row is
+  written **only for a successful** override (structural pass clean, `simulate_schedule()`
+  succeeds, persistence commits) -- narrower than the originally drafted spec, which proposed
+  tracing every attempt with a nullable `resulting_simulation_proposal_id`. A rejected attempt gets
+  no `manual_overrides` row, only a best-effort `manual_override_failed` `audit_events` row. Does
+  not imply approval exists, execution exists, or authenticated actor identity exists.
+
+### Audit
+
+- `audit_events`' existing schema is unchanged -- no new column. Two new `event_type` values only:
+  `manual_override_simulated` (success) and `manual_override_failed` (any failure), using the
+  existing `insert_audit_event()` function and columns exactly as `/generate`/`/simulate`/`/compare`
+  already populate them. `actor_id` remains `NULL` until the `access-control` stage exists.
+
+### Idempotency
+
+- `Idempotency-Key` is **required** on this endpoint -- modified from the originally drafted spec's
+  recommendation that it stay optional like `/generate`/`/simulate`. A missing header returns
+  `422 REQUEST_SCHEMA_INVALID`. The idempotency fingerprint covers the baseline proposal id,
+  baseline proposal fingerprint, canonical override changes, and reason. Same key + identical
+  command replays the stored response with no duplicate `manual_overrides` row or simulation
+  proposal; same key + a materially different command returns `409 IDEMPOTENCY_KEY_CONFLICT`. Uses
+  the existing database-authoritative `claim_idempotency_key`/`settle_idempotency_key` mechanism
+  unchanged -- no second idempotency system. Correlation ID remains separate from idempotency key.
+
+### Simulation
+
+- Manual overrides always invoke `simulate_schedule()`, never `generate_schedule()` -- an override
+  is always exploratory. The result remains labelled "Simulation -- not executed," identical in
+  kind to any other simulation.
+
+### Comparison
+
+- The override endpoint returns only the override result; the frontend then calls the existing,
+  separate `POST /v1/schedules/compare` itself -- no inline comparison, no new comparison logic.
+  Because the derived request's content differs from the baseline's, `compare_proposals` correctly
+  returns `NOT_COMPARABLE` for objective (SO1/SO2) preference while still returning factual
+  metric/assignment/exception deltas -- proven by a live HTTP test, not just asserted. The existing
+  comparison safety rule was not weakened to accommodate this.
+
+### Frontend
+
+- A small "Simulate change" form next to the inspected proposal: pick one of the 9 supported types,
+  pick the target entity from the frontend's own known `SchedulingRequestDTO` (never free-typed
+  against an unknown id), enter the new value, an optional reason, submit. The V1 form submits one
+  change at a time even though the backend union supports multiple changes per command. A
+  client-generated idempotency key is stable across retries of an unchanged command, replaced only
+  when the operator edits a field. On success: the new simulation proposal is added to the workspace
+  with the existing "Simulation -- not executed" badge, and the existing, separate
+  `compareSchedules()` call is triggered automatically, rendered by the existing, unmodified
+  `ComparisonView`. No spreadsheet-style inline editing across the whole schedule table, no
+  drag/drop.
+
+### PostgreSQL verification
+
+- Run specifically before closing this stage, against a real, temporary local PostgreSQL 17
+  instance (spun up for verification, then torn down) -- not just SQLite. Proved: the `0001` ->
+  `0002` -> downgrade -> `0002` migration cycle; `manual_overrides`' two foreign keys to `proposals`
+  are actually enforced (a dangling reference raises `IntegrityError`, which SQLite's default-off FK
+  enforcement cannot prove); a successful override atomically persists the simulation proposal,
+  `manual_overrides` row, audit event, and settled idempotency record together; same-key/same-command
+  replay creates no duplicate row; same-key/different-command returns `409
+  IDEMPOTENCY_KEY_CONFLICT`; a forced mid-persistence failure rolls back with no orphan proposal or
+  `manual_overrides` row, and the idempotency claim itself correctly remains unsettled, allowing a
+  clean retry. 11/11 opt-in `live_db` tests pass (5 pre-existing + 6 new, narrowly scoped, sharing
+  the existing schema-reset/migrate harness via a new `tests/api/live_db/conftest.py` rather than a
+  second integration harness).
+
+### Benchmark status (recorded truthfully, not glossed over)
+
+- The existing opt-in large-tier (60-trip) optimizer benchmark was flaky during this stage's
+  verification: two separate runs each failed a different test at the existing solve-time/`OPTIMAL`
+  ceiling (one a timing miss at 33.12s vs. a 25.0s ceiling, one a non-`OPTIMAL` CP-SAT status on the
+  identical 60-trip case). This stage changed zero lines of `optimizer.py`, `constraints.py`,
+  `travel.py`, or any `sample_data`/`sample-data` file (confirmed by `git diff` against the pre-stage
+  commit). This is the project's already-documented steep/non-linear solver-scaling and
+  machine-load sensitivity at this tier (see "Sample datasets"/"Travel provider" sections above),
+  not a manual-overrides regression. Small/medium benchmark tiers and both deterministic-generation
+  checks were run and pass. **This is not described as "8/8 benchmark tests passed" -- it was not
+  run to a clean pass this stage.**
+
+### Live browser / live provider status
+
+- No real browser click-through was performed -- the Chrome browser-extension connection was not
+  available in this environment. The live Next.js rewrite proxy was smoke-tested against a real
+  running FastAPI backend (`/healthz` and a real CSV import, both correctly forwarded). A real
+  browser `/generate` call against the live Google Routes provider was **not** performed, for the
+  same pre-existing reason recorded at the travel-provider/frontend stages (no authorized
+  `DISPATCH_GOOGLE_ROUTES_API_KEY`) -- this is not described as full live end-to-end verification.
+  The pre-existing live-provider MVP-pilot-gate requirement remains unchecked, unchanged by this
+  stage.
+
+### Measured evidence
+
+- Original spec commit `4f784f5`; approved-decisions spec revision commit `b37060e`; backend
+  implementation commit `72c1d13`; frontend implementation commit `19f490c`; PostgreSQL verification
+  test commit `d1a99fe`.
+- Backend: 24 pure `apply_manual_overrides` tests pass; 21 HTTP integration tests pass; full default
+  suite 455 passed, 20 deselected (`benchmark`/`live_provider`/`live_db`, up from 14 deselected --
+  6 new opt-in `live_db` tests added); `ruff format --check`/`ruff check`/`mypy`: all clean across
+  102 source files.
+- PostgreSQL (`live_db`, opt-in): 11/11 passed (5 pre-existing + 6 new) against a real temporary
+  local PostgreSQL 17 instance.
+- Frontend: 40/40 tests passed across 11 files (Vitest/React Testing Library); ESLint clean; `tsc
+  --noEmit` clean; `next build` clean.
+- Benchmark: large-tier (60-trip) flaky across two runs (see "Benchmark status" above, not a clean
+  pass); small/medium tiers and both deterministic-generation checks pass.
 - No bug was found in any other, previously-closed stage.

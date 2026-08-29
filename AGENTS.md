@@ -101,8 +101,22 @@ mismatch is recorded, not silently resolved: the connector's own theoretical max
 trips/vehicles/drivers simultaneously) can produce a `SchedulingRequest` JSON body marginally over
 the unwidened 5MB `/generate`/`/simulate` limit; every realistic tested scale has no mismatch, and
 neither existing limit was widened. See `docs/PROJECT_DECISIONS.md`'s "Operator frontend" section
-for the complete settled design. `docs/BUILD_PLAN.md`'s active build-plan stage is now
-`manual-overrides`. Do not begin that stage or any later one without its own approved spec.
+for the complete settled design. The `manual-overrides` stage is also complete:
+`dispatch_api.overrides.apply_manual_overrides` is a pure, no-I/O function applying one of nine
+approved typed override changes (trip pickup window, dropoff window, appointment time, required
+vehicle type, passenger count, wheelchair passenger count, trip exclusion, vehicle availability
+window, driver shift) to a baseline's reconstructed `SchedulingRequest`, producing a derived request
+-- never mutating the baseline or any `SchedulingResult`. `POST /v1/schedules/{proposal_id}/
+overrides/simulate` reconstructs the trusted baseline from persisted canonical JSON, applies the
+override, and re-simulates via the existing, unmodified `simulate_schedule()` (never
+`generate_schedule()`); a successful override atomically persists the new simulation proposal, a
+`manual_overrides` trace row, and an audit event -- a rejected attempt gets only a best-effort audit
+row, never a `manual_overrides` row. `Idempotency-Key` is required on this endpoint. Comparison
+against the baseline stays a separate, already-existing `/compare` call the frontend makes itself.
+Forced assignment, locked pairings, exact-pickup-time locks, and new-trip creation remain explicitly
+unsupported. See `docs/PROJECT_DECISIONS.md`'s "Manual overrides" section for the complete settled
+design. `docs/BUILD_PLAN.md`'s active build-plan stage is now `approval-workflow`. Do not begin that
+stage or any later one without its own approved spec.
 
 Relevant scheduling code is under `apps/api/src/dispatch_api/` (`models.py`, `validation.py`,
 `travel.py`, `constraints.py`, `optimizer.py`, and `explanations.py`) with tests under

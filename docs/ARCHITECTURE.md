@@ -67,14 +67,23 @@ existing, unmodified `dispatch_api.api` -- no route-per-step navigation, no prop
 history/retrieval, fully ephemeral workspace state (no browser storage of scheduling data). The
 only backend addition is `POST /v1/imports/csv`, a thin adapter over the CSV connector with its own
 path-aware request-size limit (existing `/v1/schedules/*` routes unchanged at 5MB); see
-`docs/PROJECT_DECISIONS.md`'s "Operator frontend" section. `docs/BUILD_PLAN.md`'s active stage is
-now `manual-overrides`.
+`docs/PROJECT_DECISIONS.md`'s "Operator frontend" section. The manual-overrides stage is also
+complete: `dispatch_api.overrides.apply_manual_overrides` is a pure, no-I/O function applying one of
+nine approved typed override changes to a baseline's reconstructed `SchedulingRequest` -- never
+mutating the baseline or any `SchedulingResult` -- reached via `POST /v1/schedules/{proposal_id}/
+overrides/simulate`, which re-simulates via the existing, unmodified `simulate_schedule()` and
+atomically persists the new simulation proposal, a `manual_overrides` trace row, and an audit event
+on success only; `Idempotency-Key` is required on this endpoint; comparison against the baseline
+stays the existing, separate `/compare` call. Forced assignment, locked pairings, exact-pickup-time
+locks, and new-trip creation remain explicitly unsupported. See `docs/PROJECT_DECISIONS.md`'s
+"Manual overrides" section. `docs/BUILD_PLAN.md`'s active stage is now `approval-workflow`.
 
-A production vendor connector, manual-override/editing capability, approval store, agent tool
-interface, or MCP server does not exist yet, and no authenticated caller identity exists (every
-audit record's `actor_id` is `NULL`). The operator frontend (`apps/web`) exists but is
-intentionally minimal: no route-per-step navigation, no proposal history/retrieval, no in-app
-editing. The approved architecture below defines how those later stages fit around the implemented
+A production vendor connector, approval store, agent tool interface, or MCP server does not exist
+yet, and no authenticated caller identity exists (every audit record's, including `manual_overrides`
+rows', `actor_id` is `NULL`). The operator frontend (`apps/web`) exists but is intentionally
+minimal: no route-per-step navigation, no proposal history/retrieval, and no general in-app editing
+capability beyond the now-complete nine-type manual-overrides workflow. The approved architecture
+below defines how those later stages fit around the implemented
 core; it does not authorize implementing them out of checklist order.
 
 ## Implemented architecture

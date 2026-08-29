@@ -62,8 +62,23 @@ must be read when relevant. Never copy their contents here or create a competing
   mismatch is recorded, not resolved: the connector's own theoretical maximum can produce a
   `SchedulingRequest` JSON marginally over the unwidened 5MB `/generate`/`/simulate` limit; every
   realistic tested scale has no mismatch, and neither limit was widened. No approval, execution, or
-  actor-identity persistence exists; those remain owned by later stages. Active stage is now
-  `manual-overrides`; no work on it or any later stage is authorized without a new approved spec.
+  actor-identity persistence exists; those remain owned by later stages -- and the `manual-overrides`
+  stage is also now complete: `dispatch_api.overrides.apply_manual_overrides` is a pure, no-I/O
+  function applying one of nine approved typed override changes (trip pickup window, dropoff window,
+  appointment time, required vehicle type, passenger count, wheelchair passenger count, trip
+  exclusion, vehicle availability window, driver shift) to a baseline's reconstructed
+  `SchedulingRequest`, never mutating the baseline or any `SchedulingResult`. `POST
+  /v1/schedules/{proposal_id}/overrides/simulate` reconstructs the trusted baseline from persisted
+  canonical JSON, applies the override, and re-simulates via the existing, unmodified
+  `simulate_schedule()` (never `generate_schedule()`); a successful override atomically persists the
+  new simulation proposal, a `manual_overrides` trace row, and an audit event -- a rejected attempt
+  gets only a best-effort audit row, never a `manual_overrides` row. `Idempotency-Key` is required on
+  this endpoint. Comparison against the baseline stays the existing, separate `/compare` call the
+  frontend makes itself. Forced assignment, locked pairings, exact-pickup-time locks, and new-trip
+  creation remain explicitly unsupported. Verified against a real local PostgreSQL instance (migration
+  cycle, foreign-key enforcement, atomic persistence, idempotency replay/conflict, rollback-orphan
+  behavior). Active stage is now `approval-workflow`; no work on it or any later stage is authorized
+  without a new approved spec.
 - Existing scheduling foundation: typed models, IV1-IV9 validation, travel abstraction,
   HC1-HC13, `evaluate_pairing_sequence`, the deterministic CP-SAT optimizer, and the explanations
   layer.

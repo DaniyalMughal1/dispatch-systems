@@ -185,8 +185,15 @@ via a two-pass structural-then-canonical design, returning typed `ImportProvenan
 that is not yet durably persisted; the frontend stage is also complete: `apps/web` is a single-page
 operator workspace over the existing `dispatch_api.api`, with one new thin adapter endpoint
 (`POST /v1/imports/csv`, its own path-aware request-size limit, existing scheduling routes
-unchanged at 5MB) and fully ephemeral workspace state -- no proposal history/retrieval UI). The
-active marker is now `manual-overrides`, but that stage — or any agent-ready service, connector, or
+unchanged at 5MB) and fully ephemeral workspace state -- no proposal history/retrieval UI); the
+manual-overrides stage is also complete: `dispatch_api.overrides.apply_manual_overrides` is a pure,
+no-I/O function applying one of nine approved typed override changes to a baseline's reconstructed
+`SchedulingRequest` (never mutating the baseline or any `SchedulingResult`), reached via `POST
+/v1/schedules/{proposal_id}/overrides/simulate`, which re-simulates via the existing, unmodified
+`simulate_schedule()` and atomically persists the new simulation proposal, a `manual_overrides`
+trace row, and an audit event on success only -- `Idempotency-Key` is required on this endpoint;
+comparison against the baseline stays the existing, separate `/compare` call. The
+active marker is now `approval-workflow`, but that stage — or any agent-ready service, connector, or
 later stage — is not authorized without its own approved spec.
 
 Planning reads `docs/PROJECT_DECISIONS.md` alongside the active `docs/BUILD_PLAN.md` stage and
