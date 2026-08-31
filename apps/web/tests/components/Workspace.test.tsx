@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { Workspace } from "@/components/workspace/Workspace";
+import { approveProposal } from "@/lib/api/approval";
 import { ApiError, NetworkUnavailableError } from "@/lib/api/errors";
 import { importCsvBundle } from "@/lib/api/imports";
 import { simulateManualOverride } from "@/lib/api/overrides";
@@ -12,6 +13,9 @@ import { WorkspaceProvider } from "@/lib/state/WorkspaceContext";
 
 import { comparison, csvImportFailure, csvImportSuccess, proposal } from "../fixtures";
 
+vi.mock("@/lib/api/approval", () => ({
+  approveProposal: vi.fn(),
+}));
 vi.mock("@/lib/api/imports", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api/imports")>();
   return { ...actual, importCsvBundle: vi.fn() };
@@ -218,6 +222,43 @@ describe("Workspace integration (docs/specs/frontend.md section 18, 32-item list
       expect(compareSchedules).toHaveBeenCalledWith(baseline.proposal_id, simulated.proposal_id),
     );
     expect(await screen.findByText(/not directly comparable/i)).toBeInTheDocument();
+  });
+
+  it("approval-workflow: approving a proposal shows Approved alongside the Generated badge, never replacing it", async () => {
+    const baseline = proposal({ kind: "generated", proposal_id: "aaaaaaaa-0000-0000-0000-000000000000" });
+    vi.mocked(importCsvBundle).mockResolvedValue(csvImportSuccess());
+    vi.mocked(generateSchedule).mockResolvedValue(baseline);
+    vi.mocked(approveProposal).mockResolvedValue({
+      approval_id: "dddddddd-0000-0000-0000-000000000000",
+      proposal_id: baseline.proposal_id,
+      proposal_version: 1,
+      proposal_fingerprint: baseline.metadata.proposal_fingerprint,
+      input_fingerprint: baseline.metadata.input_fingerprint,
+      kind: "generated",
+      approved_at: "2026-08-31T12:00:00+00:00",
+      note: null,
+    });
+
+    const user = renderWorkspace() && (await fillRequiredSlotsAndImport());
+    await user.click(await screen.findByRole("button", { name: /generate schedule/i }));
+    await screen.findByText("Generated");
+
+    await user.click(screen.getByRole("button", { name: /approve this proposal/i }));
+    await user.click(screen.getByRole("button", { name: /confirm approval/i }));
+
+    // Approval is additive -- the existing "Generated" kind badge never disappears. Both the
+    // ApprovedBadge and the ApprovalPanel's own status box render the word "Approved".
+    await waitFor(() => expect(screen.getAllByText(/^approved$/i).length).toBeGreaterThanOrEqual(1));
+    expect(screen.getByText("Generated")).toBeInTheDocument();
+    expect(approveProposal).toHaveBeenCalledWith(
+      baseline.proposal_id,
+      {
+        expected_proposal_fingerprint: baseline.metadata.proposal_fingerprint,
+        expected_input_fingerprint: baseline.metadata.input_fingerprint,
+        note: null,
+      },
+      expect.any(String),
+    );
   });
 
   it("21. correlation-id error rendering appears in the support-detail disclosure", async () => {

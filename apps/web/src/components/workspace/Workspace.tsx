@@ -4,6 +4,7 @@ import { Alert } from "@/components/ui/Alert";
 import { Card } from "@/components/ui/Card";
 import { useWorkspace } from "@/lib/state/useWorkspace";
 
+import { ApprovalPanel } from "./ApprovalPanel";
 import { ComparisonPicker } from "./ComparisonPicker";
 import { ComparisonView } from "./ComparisonView";
 import { ImportErrorTable } from "./ImportErrorTable";
@@ -12,7 +13,7 @@ import { ImportSummary } from "./ImportSummary";
 import { OverrideChangeFacts } from "./OverrideChangeFacts";
 import { OverrideForm } from "./OverrideForm";
 import { ProposalActions } from "./ProposalActions";
-import { ProposalBadge, ProposalIdentity } from "./ProposalBadge";
+import { ApprovedBadge, ProposalBadge, ProposalIdentity } from "./ProposalBadge";
 import { ProposalTabs } from "./ProposalTabs";
 import { ScheduleView } from "./ScheduleView";
 import { UnscheduledView } from "./UnscheduledView";
@@ -87,8 +88,9 @@ export function Workspace() {
           ) : null}
           {inspectedProposal ? (
             <div className="flex flex-col gap-4">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <ProposalBadge proposal={inspectedProposal} />
+                {state.approvals[inspectedProposal.proposal_id] ? <ApprovedBadge /> : null}
               </div>
               <ProposalIdentity proposal={inspectedProposal} />
               <div>
@@ -98,6 +100,19 @@ export function Workspace() {
               <div>
                 <h3 className="mb-2 text-sm font-semibold text-ink-900">Unscheduled trips</h3>
                 <UnscheduledView proposal={inspectedProposal} />
+              </div>
+              <div>
+                <ApprovalPanel
+                  proposal={inspectedProposal}
+                  approval={state.approvals[inspectedProposal.proposal_id] ?? null}
+                  status={state.requestStatus.approve}
+                  onSubmit={workspace.submitApproval}
+                />
+                {state.requestStatus.approve === "error" && state.lastError ? (
+                  <div className="mt-3">
+                    <ErrorAlert error={state.lastError} />
+                  </div>
+                ) : null}
               </div>
               <div>
                 <OverrideForm

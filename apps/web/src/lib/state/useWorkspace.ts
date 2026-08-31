@@ -3,6 +3,7 @@
 import { useMutation } from "@tanstack/react-query";
 import { useContext, useMemo } from "react";
 
+import { approveProposal, type ApproveProposalRequestDTO } from "@/lib/api/approval";
 import { ApiError, NetworkUnavailableError } from "@/lib/api/errors";
 import { compareSchedules, generateSchedule, simulateSchedule } from "@/lib/api/schedules";
 import { importCsvBundle, type CsvFileSelection } from "@/lib/api/imports";
@@ -96,6 +97,17 @@ export function useWorkspace() {
     onError: (error) => dispatch({ type: "OVERRIDE_ERROR", error: toErrorInfo(error) }),
   });
 
+  const approveMutation = useMutation({
+    mutationFn: (args: {
+      proposalId: string;
+      request: ApproveProposalRequestDTO;
+      idempotencyKey: string;
+    }) => approveProposal(args.proposalId, args.request, args.idempotencyKey),
+    onMutate: () => dispatch({ type: "APPROVE_START" }),
+    onSuccess: (approval) => dispatch({ type: "APPROVE_SUCCESS", approval }),
+    onError: (error) => dispatch({ type: "APPROVE_ERROR", error: toErrorInfo(error) }),
+  });
+
   return useMemo(
     () => ({
       state,
@@ -105,10 +117,21 @@ export function useWorkspace() {
       compare: () => compareMutation.mutate(undefined),
       submitOverride: (proposalId: string, request: ManualOverrideRequestDTO, idempotencyKey: string) =>
         overrideMutation.mutate({ proposalId, request, idempotencyKey }),
+      submitApproval: (proposalId: string, request: ApproveProposalRequestDTO, idempotencyKey: string) =>
+        approveMutation.mutate({ proposalId, request, idempotencyKey }),
       selectInspected: (proposalId: string) => dispatch({ type: "SELECT_INSPECTED", proposalId }),
       selectBaseline: (proposalId: string | null) => dispatch({ type: "SELECT_BASELINE", proposalId }),
       selectCandidate: (proposalId: string | null) => dispatch({ type: "SELECT_CANDIDATE", proposalId }),
     }),
-    [state, importMutation, generateMutation, simulateMutation, compareMutation, overrideMutation, dispatch],
+    [
+      state,
+      importMutation,
+      generateMutation,
+      simulateMutation,
+      compareMutation,
+      overrideMutation,
+      approveMutation,
+      dispatch,
+    ],
   );
 }

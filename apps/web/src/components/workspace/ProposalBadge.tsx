@@ -1,6 +1,14 @@
 import { Badge } from "@/components/ui/Badge";
 import type { ScheduleProposalResponseDTO } from "@/lib/api/schedules";
 
+/** Renders alongside, never replacing, ProposalBadge -- approval is a separate fact layered on
+ * top of a proposal's kind (docs/specs/approval-workflow.md section 7). A simulated-and-approved
+ * proposal shows both "Simulation — not executed" and "Approved" at once. Approval != execution,
+ * so this never says "Executed"/"Dispatched"/"Live"/"Sent". */
+export function ApprovedBadge() {
+  return <Badge tone="ok">Approved</Badge>;
+}
+
 /** Truthful labels only -- never "Approved"/"Live"/"Dispatched"/"Executed", since those
  * workflows do not exist (docs/specs/frontend.md, "Proposal model in UI"). */
 export function ProposalBadge({ proposal }: { proposal: ScheduleProposalResponseDTO }) {

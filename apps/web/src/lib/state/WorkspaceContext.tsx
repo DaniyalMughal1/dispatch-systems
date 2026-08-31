@@ -3,6 +3,7 @@
 import { createContext, useReducer, type Dispatch, type ReactNode } from "react";
 
 import { INITIAL_WORKSPACE_STATE, type ApiErrorInfo, type RequestStatus, type WorkspaceState } from "@/types/workspace";
+import type { ApprovalResponseDTO } from "@/lib/api/approval";
 import type { CsvImportResponseDTO } from "@/lib/api/imports";
 import type { ManualOverrideResponseDTO } from "@/lib/api/overrides";
 import type { ProposalComparisonResponseDTO, ScheduleProposalResponseDTO } from "@/lib/api/schedules";
@@ -23,6 +24,9 @@ export type WorkspaceAction =
   | { type: "OVERRIDE_START" }
   | { type: "OVERRIDE_SUCCESS"; result: ManualOverrideResponseDTO }
   | { type: "OVERRIDE_ERROR"; error: ApiErrorInfo }
+  | { type: "APPROVE_START" }
+  | { type: "APPROVE_SUCCESS"; approval: ApprovalResponseDTO }
+  | { type: "APPROVE_ERROR"; error: ApiErrorInfo }
   | { type: "SELECT_INSPECTED"; proposalId: string }
   | { type: "SELECT_BASELINE"; proposalId: string | null }
   | { type: "SELECT_CANDIDATE"; proposalId: string | null };
@@ -90,6 +94,16 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
       };
     case "OVERRIDE_ERROR":
       return { ...setStatus(state, "override", "error"), lastError: action.error };
+
+    case "APPROVE_START":
+      return setStatus(state, "approve", "loading");
+    case "APPROVE_SUCCESS":
+      return {
+        ...setStatus(state, "approve", "success"),
+        approvals: { ...state.approvals, [action.approval.proposal_id]: action.approval },
+      };
+    case "APPROVE_ERROR":
+      return { ...setStatus(state, "approve", "error"), lastError: action.error };
 
     case "SELECT_INSPECTED":
       return { ...state, inspectedProposalId: action.proposalId };
