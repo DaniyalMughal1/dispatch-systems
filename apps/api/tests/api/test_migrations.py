@@ -28,6 +28,7 @@ _TABLES = {
     "audit_events",
     "manual_overrides",
     "approvals",
+    "exports",
 }
 
 

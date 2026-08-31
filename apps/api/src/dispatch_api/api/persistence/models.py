@@ -148,6 +148,32 @@ class ApprovalRow(Base):
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
+class ExportRow(Base):
+    """One record per generated export (docs/specs/exports.md section 10). No file bytes are
+    persisted here or anywhere -- the bundle is regenerated deterministically on demand from
+    generated_at plus already-immutable persisted proposal/approval data (an idempotent replay
+    reuses THIS row's own generated_at, never datetime.now(UTC) again, so regeneration is
+    byte-identical). No UNIQUE(proposal_id) -- an operator may export the same approved proposal
+    more than once, each with its own export_id/Idempotency-Key.
+    """
+
+    __tablename__ = "exports"
+
+    export_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    proposal_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("proposals.proposal_id"), nullable=False
+    )
+    approval_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("approvals.approval_id"), nullable=False
+    )
+    export_type: Mapped[str] = mapped_column(Text, nullable=False)
+    export_schema_version: Mapped[str] = mapped_column(Text, nullable=False)
+    generated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    correlation_id: Mapped[str] = mapped_column(Text, nullable=False)
+    content_sha256: Mapped[str] = mapped_column(Text, nullable=False)
+    outcome: Mapped[str] = mapped_column(Text, nullable=False)  # "success" | "failure"
+
+
 class AuditEventRow(Base):
     """One row per request outcome (docs/specs/scheduling-api.md section 10). caller_type is
     always "http_api" and actor_id is always NULL this stage -- no authenticated identity is

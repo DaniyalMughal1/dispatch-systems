@@ -21,6 +21,7 @@ from dispatch_api.services.canonical import canonicalize
 from .models import (
     ApprovalRow,
     AuditEventRow,
+    ExportRow,
     IdempotencyRecordRow,
     ManualOverrideRow,
     ProposalRow,
@@ -193,6 +194,42 @@ def get_approval_by_proposal_id(session: Session, proposal_id: uuid.UUID) -> App
     return session.execute(
         select(ApprovalRow).where(ApprovalRow.proposal_id == proposal_id)
     ).scalar_one_or_none()
+
+
+# --- exports (docs/specs/exports.md section 10) --------------------------------------------
+
+
+def insert_export(
+    session: Session,
+    *,
+    export_id: uuid.UUID,
+    proposal_id: uuid.UUID,
+    approval_id: uuid.UUID,
+    export_type: str,
+    export_schema_version: str,
+    generated_at: datetime,
+    correlation_id: str,
+    content_sha256: str,
+    outcome: str,
+) -> ExportRow:
+    row = ExportRow(
+        export_id=export_id,
+        proposal_id=proposal_id,
+        approval_id=approval_id,
+        export_type=export_type,
+        export_schema_version=export_schema_version,
+        generated_at=generated_at,
+        correlation_id=correlation_id,
+        content_sha256=content_sha256,
+        outcome=outcome,
+    )
+    session.add(row)
+    session.flush()
+    return row
+
+
+def get_export(session: Session, export_id: uuid.UUID) -> ExportRow | None:
+    return session.get(ExportRow, export_id)
 
 
 # --- audit_events --------------------------------------------------------------------------

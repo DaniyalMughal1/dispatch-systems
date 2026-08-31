@@ -199,6 +199,42 @@ def approval_persistence_failed(*, correlation_id: str) -> ApiError:
     )
 
 
+def proposal_not_approved(*, correlation_id: str) -> ApiError:
+    return ApiError(
+        status_code=409,
+        code="PROPOSAL_NOT_APPROVED",
+        message="this proposal has not been approved -- exact approval is required before export",
+        correlation_id=correlation_id,
+    )
+
+
+def export_invalid_approval_state(*, correlation_id: str) -> ApiError:
+    return ApiError(
+        status_code=500,
+        code="EXPORT_INVALID_APPROVAL_STATE",
+        message="the persisted approval did not match the persisted proposal's own identity",
+        correlation_id=correlation_id,
+    )
+
+
+def export_generation_failed(*, correlation_id: str) -> ApiError:
+    return ApiError(
+        status_code=500,
+        code="EXPORT_GENERATION_FAILED",
+        message="the export bundle could not be built",
+        correlation_id=correlation_id,
+    )
+
+
+def export_persistence_failed(*, correlation_id: str) -> ApiError:
+    return ApiError(
+        status_code=500,
+        code="EXPORT_PERSISTENCE_FAILED",
+        message="the export succeeded but its durable record could not be committed",
+        correlation_id=correlation_id,
+    )
+
+
 def persistence_failed(*, correlation_id: str) -> ApiError:
     return ApiError(
         status_code=500,

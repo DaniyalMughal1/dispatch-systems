@@ -112,15 +112,19 @@ def test_migration_0002_to_0003_downgrade_then_upgrade_again(postgres_url: str) 
                 )
             }
 
-    command.upgrade(config, "head")
+    # Target the exact 0002<->0003 transition by explicit revision id rather than relying on
+    # head/-1 -- head has moved past 0003 (the exports stage added migration 0004), so this test
+    # must stay insulated from however many later migrations exist (same fix already applied to
+    # test_manual_overrides_postgres.py's own analogous test when 0003 was added).
+    command.upgrade(config, "0003")
     assert "approvals" in _tables()
 
-    command.downgrade(config, "-1")
+    command.downgrade(config, "0002")
     tables_after_downgrade = _tables()
     assert "approvals" not in tables_after_downgrade
     assert "manual_overrides" in tables_after_downgrade
 
-    command.upgrade(config, "head")
+    command.upgrade(config, "0003")
     assert "approvals" in _tables()
 
     engine.dispose()
