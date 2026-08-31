@@ -852,6 +852,102 @@ planning. These decisions are binding unless a human explicitly changes this fil
       "section": "Approval workflow",
       "decision": "The optimizer/constraint benchmark suite was not run this stage. Approval-workflow introduced no changes to optimizer.py, constraints.py, travel.py, or any sample_data/sample-data file, so no benchmark claim is made either way -- this is explicitly not described as a passing or failing benchmark result.",
       "rationale": "CLAUDE.md requires stating explicitly when a capability or verification was not run, rather than letting its absence be silently read as a pass; a stage that touches none of the benchmarked code paths has no obligation to re-run an unrelated, costly verification, but must say so rather than stay silent."
+    },
+    {
+      "id": "exports-boundary-not-execution-readiness",
+      "section": "Exports",
+      "decision": "The export boundary is exactly: exact persisted proposal + exact persisted approval + exact proposal/input fingerprints -> deterministic export artifact. An export proves only that this exact, human-approved proposal was exported -- never execution, dispatch, write-back, synchronization, or that external routing conditions remain current. A human-downloaded, human-reviewed file is not autonomous consequential execution/write-back in CLAUDE.md's sense, so the still-open routing-snapshot/external-data-freshness checklist item does not block this capability -- but it also is not closed by it. Every export's manifest carries routing_snapshot_bound=false and operational_readiness=false plus a factual caveat precisely so this distinction cannot be silently lost once the file leaves the app.",
+      "rationale": "Mirrors approval-workflow's own exact-approval-vs-operational-readiness distinction (approval-exact-vs-operational-readiness) applied to the one artifact type that leaves the app's context entirely -- a downloaded file has no on-screen badge to carry the caveat, so the file itself must carry it."
+    },
+    {
+      "id": "exports-format-one-zip-bundle",
+      "section": "Exports",
+      "decision": "One deterministic ZIP bundle containing exactly schedule.csv, exceptions.csv, and manifest.json, always in that member order. No independent per-file operational downloads, no XLSX, no PDF, no general JSON-schedule export -- manifest.json is bundle metadata (about 15 scalar fields), not a serialization of the domain objects.",
+      "rationale": "CSV is the format this product already standardized on for spreadsheet interchange (the CSV import connector); bundling all three files atomically means an operator cannot accidentally mix an exception report from one export with a schedule from another, and the routing caveat travels with the artifact even after it is saved and reopened later."
+    },
+    {
+      "id": "exports-schedule-csv-schema",
+      "section": "Exports",
+      "decision": "schedule.csv columns, one row per scheduled Assignment: trip_id, driver_id, vehicle_id, scheduled_pickup_time, scheduled_dropoff_time, appointment_time, appointment_lateness_seconds, pickup_location_label, pickup_latitude, pickup_longitude, dropoff_location_label, dropoff_latitude, dropoff_longitude. Location/appointment-time data is joined from the reconstructed SchedulingRequest (scheduling_request_from_json against the proposal's own input_fingerprint), since Assignment itself carries only trip_id/driver_id/vehicle_id/scheduled_pickup_time/scheduled_dropoff_time. Proposal-level facts (proposal_id, proposal_kind, approval_id) are not repeated per row -- they live once in manifest.json.",
+      "rationale": "Every column is sourced directly from a persisted/reconstructed field, nothing reverse-engineered or guessed; keeping proposal-level identity out of every row avoids the row-level duplication a companion metadata file makes unnecessary."
+    },
+    {
+      "id": "exports-exception-csv-schema",
+      "section": "Exports",
+      "decision": "exceptions.csv columns, one row per UnscheduledTripReason (per reason, not per trip -- a trip with multiple violated constraints emits multiple rows): trip_id, reason_code, fact_code, fact_details_json, explanation_text. fact_code is source_violation.constraint_type.value when present; fact_details_json is a deterministic, compact JSON object capturing candidate_driver_id/candidate_vehicle_id when at least one is present, else empty; explanation_text is source_violation.message, the same deterministic backend-generated string constraints.py already produces during scheduling -- never a copy of apps/web's frontend-only UNSCHEDULED_REASON_LABELS table. No new explanation text or inference is generated during export.",
+      "rationale": "One row per reason keeps every cell a single scalar, matching the backend's own explanation granularity exactly, rather than inventing a multi-value-cell or comma-flattening convention that would lose or blur information."
+    },
+    {
+      "id": "exports-manifest-schema",
+      "section": "Exports",
+      "decision": "manifest.json fields: export_schema_version, export_id, proposal_id, proposal_version, proposal_kind, proposal_fingerprint, input_fingerprint, approval_id, approved_at, exported_at, schedule_row_count, exception_row_count, routing_snapshot_bound (always false), operational_readiness (always false), routing_caveat. No API secrets, no unrelated database IDs, no raw provider/Google response data, no fabricated actor identity. exported_at is the one generated_at value threaded through the entire build -- reused verbatim on a regenerated idempotent replay, never recomputed.",
+      "rationale": "Every field is truthfully derivable from already-loaded ProposalRow/ApprovalRow/built-row-count data; routing_snapshot_bound/operational_readiness/routing_caveat exist specifically so the manifest cannot be misread as proof of execution readiness once separated from the app."
+    },
+    {
+      "id": "exports-approval-gate-with-client-preconditions",
+      "section": "Exports",
+      "decision": "POST /v1/schedules/{proposal_id}/exports requires the request body to state expected_proposal_fingerprint and expected_input_fingerprint, verified against the canonical persisted proposal_row before anything is built (409 PROPOSAL_FINGERPRINT_MISMATCH / INPUT_FINGERPRINT_MISMATCH on mismatch, reusing /approve's exact error codes and api/errors.py helpers verbatim) -- a deliberate difference from the original draft's server-side-only recommendation. Only after that passes does the router load the exact persisted approval (409 PROPOSAL_NOT_APPROVED if none exists) and call require_exact_proposal_approval() as a final defensive integrity self-check (500 EXPORT_INVALID_APPROVAL_STATE if it somehow fails, which should be structurally unreachable since proposals/approvals are immutable).",
+      "rationale": "Even though proposals are immutable, the explicit client-stated precondition protects against stale frontend state the same way /approve's does -- the human is requesting an artifact for the exact proposal they currently believe they are viewing, and the server should not silently substitute a different (if still valid) understanding of that."
+    },
+    {
+      "id": "exports-simulation-export-semantics",
+      "section": "Exports",
+      "decision": "An approved simulation may be exported exactly like an approved generated proposal -- the gate is identical (require_exact_proposal_approval(), regardless of kind). manifest.json always carries proposal_kind verbatim; export never changes or reinterprets kind. The frontend's existing 'Simulation -- not executed' badge stays visible unmodified when a simulated proposal is exported; the Export panel deliberately does not re-render the proposal's kind a second time, avoiding a duplicate, potentially-stale second source of truth for the same fact.",
+      "rationale": "Restricting export to only generated proposals would be an arbitrary distinction the domain model does not otherwise draw, matching the same reasoning already settled for approval (approval-approvable-proposal-types)."
+    },
+    {
+      "id": "exports-persistence-metadata-only",
+      "section": "Exports",
+      "decision": "One new exports table: export_id (PK), proposal_id (FK -> proposals), approval_id (FK -> approvals), export_type, export_schema_version, generated_at, correlation_id, content_sha256, outcome. No UNIQUE(proposal_id) -- an operator may export the same approved proposal more than once. No file bytes are persisted anywhere, no object storage; the artifact is regenerated deterministically on demand from the persisted proposal/approval plus this row's own generated_at.",
+      "rationale": "audit_events has no column for export_id/export_type/content_sha256 and no generic details column to carry them -- the same reasoning that produced a dedicated approvals table rather than overloading audit_events (approval-record-schema) applies identically here; the file itself is trivially regenerable from already-durable data, so persisting bytes would be pure redundancy."
+    },
+    {
+      "id": "exports-idempotency-required-regenerate-not-replay",
+      "section": "Exports",
+      "decision": "Idempotency-Key is required (422 IDEMPOTENCY_KEY_REQUIRED if missing) -- reversing the original draft's recommendation that export needs none, once persistence was added (export now creates a durable exports row and a success audit event, the same class of operation as /approve/manual-overrides). Same key + identical command REGENERATES byte-identical bytes from the persisted exports row's own export_id/generated_at (the stored idempotency response_body_json is a minimal {\"export_id\": ...} pointer, never the raw ZIP bytes) rather than replaying stored binary content -- no duplicate exports row, no duplicate success audit event. Same key + a different command returns 409 IDEMPOTENCY_KEY_CONFLICT. Uses the existing claim_idempotency_key/settle_idempotency_key mechanism unchanged.",
+      "rationale": "Storing raw ZIP bytes in the idempotency table's JSON column would require base64 encoding and a second persistence concept; regenerating from the row's own generated_at achieves byte-identical replay for free once ZIP determinism (exports-deterministic-zip-bytes) is guaranteed, with zero additional storage."
+    },
+    {
+      "id": "exports-deterministic-zip-bytes",
+      "section": "Exports",
+      "decision": "For the same proposal + approval + export schema version + generated_at, schedule.csv/exceptions.csv/manifest.json/the final ZIP are byte-identical. Every ZIP entry uses an explicit ZipInfo with date_time derived from the one generated_at value (never the wall-clock/filesystem-metadata default zipfile would otherwise use), a fixed external_attr, and ZIP_STORED (no compression, removing any cross-platform/cross-zlib-version compressed-byte risk for these small files). generated_at is always supplied by the caller into the pure builders -- fresh (datetime.now(UTC)) on first generation, the persisted exports row's own value on a regenerated replay -- never computed inside the builders themselves.",
+      "rationale": "Idempotent replay (exports-idempotency-required-regenerate-not-replay) and the exact-content-hash audit guarantee both depend on this; letting any wall-clock or filesystem-metadata value leak into ZIP bytes would silently break both."
+    },
+    {
+      "id": "exports-timezone-normalization-bug-fix",
+      "section": "Exports",
+      "decision": "A real determinism bug was found and fixed during this stage: a regenerated (idempotent-replay) export was not byte-identical across SQLite and PostgreSQL. SQLite drops tzinfo entirely on DateTime(timezone=True) read (this codebase's own already-documented limitation); PostgreSQL preserves an aware timestamp but may report it in the connection's session timezone rather than UTC -- the same absolute instant, different year/month/day/hour/minute/second components. A normalization that only tagged a naive value as UTC (correct for the SQLite case alone, via .replace(tzinfo=UTC)) left the Postgres case silently wrong, since that call only tags a value, it does not convert one. Fixed by converting the already-aware case to canonical UTC via .astimezone(UTC) instead, applied to every timestamp read back from persistence before it is threaded into a manifest or ZIP entry.",
+      "rationale": "This was a genuine bug in this stage's own new determinism-dependent code, not a scheduling-core regression and not present in any previously-closed stage -- proven and fixed via a determinism test asserting identical bytes across repeated builds, directly exercised against both SQLite and a real local PostgreSQL instance."
+    },
+    {
+      "id": "exports-content-hash-identity-only",
+      "section": "Exports",
+      "decision": "content_sha256 is SHA-256 of the exact final ZIP bytes returned to the caller, persisted on the exports row. It proves content identity only (\"was this the file we actually sent/regenerated\") -- never a signature, authentication, or tamper-proof provenance claim.",
+      "rationale": "Matches the same content-identity-only framing already established for proposal_fingerprint/input_fingerprint (application-services stage) -- a hash proves what, never who or that it wasn't altered by someone with write access to the database."
+    },
+    {
+      "id": "exports-formula-injection-mitigation",
+      "section": "Exports",
+      "decision": "Implemented at the export/rendering boundary, deferred here from csv-import per that stage's own Q6 decision: a CSV cell whose source field's canonical type is string/text and whose first character is one of = + - @ is prefixed with a single leading apostrophe in the rendered bytes only -- canonical persisted data is never mutated. The check is applied by source field type, never by inspecting a rendered numeric string, so a negative latitude/longitude/lateness value is never mistaken for an injection prefix and stays numeric. Both CSV files are written UTF-8 with a BOM (utf-8-sig) for Excel compatibility on the realistic Windows operator environment.",
+      "rationale": "Matches OWASP's standard CSV-injection mitigation (a leading apostrophe is trivially reversible by a human reader and deletes no character); typing the escape check by source field rather than by string inspection is what specifically prevents a legitimate negative numeric value from being incorrectly escaped."
+    },
+    {
+      "id": "exports-outbound-port-contract-only",
+      "section": "Exports",
+      "decision": "ApprovedScheduleWritebackCommand/WritebackResult/ApprovedScheduleWritebackPort (dispatch_api/connectors/outbound.py) satisfy BUILD_PLAN's 'define, but do not yet connect, a guarded outbound connector port' requirement as a contract-only Protocol: zero implementations, zero production callers, calls nothing itself (no optimizer, no approval service, no Google Routes). The command type structurally requires an already-gated approved artifact (proposal_id, approval_id, export_id, content_sha256, the already-built typed export rows) -- it cannot be constructed from a raw SchedulingResult alone. Proven disconnected by a static AST tripwire (test_outbound_port_no_connection.py), not just asserted in prose.",
+      "rationale": "A bare type declaration satisfies BUILD_PLAN's literal wording without expanding this stage's real scope; requiring the command to carry only already-gated identity (never raw scheduling data) means a future implementer cannot accidentally bypass the approval/export gate merely by having schedule data in hand."
+    },
+    {
+      "id": "exports-migration-test-fix-is-maintenance",
+      "section": "Exports",
+      "decision": "Adding migration 0004 exposed the same class of pre-existing head/-1-relative-targeting assumption in test_approval_postgres.py's own migration test that migration 0003 previously exposed in test_manual_overrides_postgres.py's. Fixed the same established way: targeting explicit revision ids (0003/0002/0003) instead of head/-1, insulating the test from however many later migrations exist. This is ordinary test maintenance caused by normal migration-chain growth -- not an exports-stage or approval-stage product regression.",
+      "rationale": "Matches the identical precedent and reasoning already recorded for the analogous manual-overrides fix (approval-migration-test-fix-is-maintenance) -- a test that hard-assumed a fixed head revision was always going to need this fix once any later stage added another migration."
+    },
+    {
+      "id": "exports-benchmark-not-run",
+      "section": "Exports",
+      "decision": "The optimizer/constraint benchmark suite was not run this stage. Exports introduced no changes to optimizer.py, constraints.py, travel.py, independent_validator.py, or explanations.py (confirmed by git status against the pre-stage commit), so no benchmark claim is made either way.",
+      "rationale": "Matches the same explicit-absence-over-silence discipline already applied at the approval-workflow stage (approval-benchmark-not-run) -- a stage touching none of the benchmarked code paths has no obligation to re-run an unrelated, costly verification, but must say so rather than stay silent."
     }
   ]
 }
@@ -2069,3 +2165,223 @@ frontend calls the existing, separate POST /v1/schedules/compare
 - Benchmark: not run this stage (see "Benchmark status" above) -- no changes to benchmarked code
   paths, no claim made.
 - No bug was found in any other, previously-closed stage.
+
+## Exports
+
+- The `exports` stage closes on a typed, deterministic capability that lets a human export the
+  exact schedule/exception data of an exact, already-approved proposal as one downloadable
+  artifact. It does **not** claim execution, dispatch, write-back, synchronization, or that
+  external routing conditions remain current -- none were added, and none are claimed.
+
+### The export boundary
+
+- **Exact persisted proposal + exact persisted approval + exact proposal/input fingerprints ->
+  deterministic export artifact.** An export proves only that this exact, human-approved proposal
+  was exported. It must never be read as "routing verified current," "ready for dispatch,"
+  "executed," or "synchronized." A human-downloaded, human-reviewed file is not autonomous
+  consequential execution/write-back in CLAUDE.md's sense, so the still-open routing-snapshot/
+  external-data-freshness requirement does not block this capability -- but it is also not closed
+  by it. Every export's manifest carries `routing_snapshot_bound: false` and
+  `operational_readiness: false` plus a factual caveat precisely so this distinction cannot be
+  lost once the file leaves the app's context.
+
+### Format
+
+- One deterministic ZIP bundle: `schedule.csv`, `exceptions.csv`, `manifest.json`, always in that
+  exact member order. No independent per-file operational downloads, no XLSX, no PDF, no general
+  JSON-schedule export -- `manifest.json` is bundle metadata (~15 scalar fields), not a
+  serialization of the domain objects.
+
+### schedule.csv schema
+
+- One row per scheduled `Assignment`: `trip_id`, `driver_id`, `vehicle_id`,
+  `scheduled_pickup_time`, `scheduled_dropoff_time`, `appointment_time`,
+  `appointment_lateness_seconds`, `pickup_location_label`, `pickup_latitude`, `pickup_longitude`,
+  `dropoff_location_label`, `dropoff_latitude`, `dropoff_longitude`. Location/appointment-time
+  data is joined from the reconstructed `SchedulingRequest` (`scheduling_request_from_json`
+  against the proposal's own `input_fingerprint`) since `Assignment` itself carries only
+  `trip_id`/`driver_id`/`vehicle_id`/`scheduled_pickup_time`/`scheduled_dropoff_time`.
+  Proposal-level facts (`proposal_id`, `proposal_kind`, `approval_id`) are not repeated per row --
+  they live once in `manifest.json`.
+
+### exceptions.csv schema
+
+- One row per `UnscheduledTripReason` (per reason, not per trip -- a trip with multiple violated
+  constraints emits multiple rows): `trip_id`, `reason_code`, `fact_code`, `fact_details_json`,
+  `explanation_text`. `fact_code` is `source_violation.constraint_type.value` when present;
+  `fact_details_json` is a deterministic, compact JSON object capturing
+  `candidate_driver_id`/`candidate_vehicle_id` when at least one is present, else empty;
+  `explanation_text` is `source_violation.message`, the same deterministic backend-generated
+  string `constraints.py` already produces during scheduling -- never a copy of `apps/web`'s
+  frontend-only `UNSCHEDULED_REASON_LABELS` table. No new explanation text or inference is
+  generated during export.
+
+### Manifest
+
+- `manifest.json` fields: `export_schema_version`, `export_id`, `proposal_id`,
+  `proposal_version`, `proposal_kind`, `proposal_fingerprint`, `input_fingerprint`,
+  `approval_id`, `approved_at`, `exported_at`, `schedule_row_count`, `exception_row_count`,
+  `routing_snapshot_bound` (always `false`), `operational_readiness` (always `false`),
+  `routing_caveat`. No API secrets, no unrelated database IDs, no raw provider/Google response
+  data, no fabricated actor identity. `exported_at` is the one `generated_at` value threaded
+  through the entire build -- reused verbatim on a regenerated idempotent replay, never
+  recomputed.
+
+### Approval gate
+
+- `POST /v1/schedules/{proposal_id}/exports` requires the request body to state
+  `expected_proposal_fingerprint` and `expected_input_fingerprint`, verified against the
+  canonical persisted proposal before anything is built (`409
+  PROPOSAL_FINGERPRINT_MISMATCH`/`INPUT_FINGERPRINT_MISMATCH` on mismatch, reusing `/approve`'s
+  exact error codes verbatim). Only after that passes does the router load the exact persisted
+  approval (`409 PROPOSAL_NOT_APPROVED` if none exists) and call
+  `require_exact_proposal_approval()` as a final defensive integrity self-check (`500
+  EXPORT_INVALID_APPROVAL_STATE` if it somehow fails, structurally unreachable since
+  proposals/approvals are immutable). An unapproved proposal cannot export. Frontend
+  approval-state gating is UX convenience only -- the backend gate is authoritative regardless of
+  frontend staleness.
+
+### Simulation export semantics
+
+- An approved simulation may be exported exactly like an approved generated proposal -- the gate
+  is identical (`require_exact_proposal_approval()`, regardless of `kind`). `manifest.json` always
+  carries `proposal_kind` verbatim; export never changes or reinterprets `kind`. The frontend's
+  existing "Simulation -- not executed" badge stays visible unmodified when a simulated proposal
+  is exported; the Export panel deliberately does not re-render the proposal's kind a second time.
+
+### Persistence
+
+- One new `exports` table: `export_id` (PK), `proposal_id` (FK -> `proposals`), `approval_id`
+  (FK -> `approvals`), `export_type`, `export_schema_version`, `generated_at`, `correlation_id`,
+  `content_sha256`, `outcome`. No `UNIQUE(proposal_id)` -- an operator may export the same
+  approved proposal more than once. No file bytes are persisted anywhere, no object storage; the
+  artifact is regenerated deterministically on demand from the persisted proposal/approval plus
+  this row's own `generated_at`.
+
+### Idempotency
+
+- `Idempotency-Key` is **required** (`422 IDEMPOTENCY_KEY_REQUIRED` if missing) -- export now
+  creates a durable `exports` row and a success audit event, the same class of operation as
+  `/approve`/manual-overrides. Same key + identical command **regenerates** byte-identical bytes
+  from the persisted `exports` row's own `export_id`/`generated_at` (the stored idempotency
+  `response_body_json` is a minimal `{"export_id": ...}` pointer, never the raw ZIP bytes) rather
+  than replaying stored binary content -- no duplicate `exports` row, no duplicate success audit
+  event. Same key + a different command returns `409 IDEMPOTENCY_KEY_CONFLICT`. Uses the existing
+  `claim_idempotency_key`/`settle_idempotency_key` mechanism unchanged.
+
+### Deterministic ZIP bytes
+
+- For the same proposal + approval + export schema version + `generated_at`,
+  `schedule.csv`/`exceptions.csv`/`manifest.json`/the final ZIP are byte-identical. Every ZIP
+  entry uses an explicit `ZipInfo` with `date_time` derived from the one `generated_at` value
+  (never the wall-clock/filesystem-metadata default `zipfile` would otherwise use), a fixed
+  `external_attr`, and `ZIP_STORED` (no compression, removing any cross-platform/cross-zlib-
+  version compressed-byte risk for these small files). `generated_at` is always supplied by the
+  caller into the pure builders -- fresh (`datetime.now(UTC)`) on first generation, the persisted
+  `exports` row's own value on a regenerated replay -- never computed inside the builders
+  themselves.
+
+### Timezone-normalization bug (found and fixed this stage)
+
+- A real determinism bug was found during this stage: a regenerated (idempotent-replay) export
+  was not byte-identical across SQLite and PostgreSQL. SQLite drops `tzinfo` entirely on
+  `DateTime(timezone=True)` read (this codebase's own already-documented limitation); PostgreSQL
+  preserves an aware timestamp but may report it in the connection's session timezone rather than
+  UTC -- the same absolute instant, different year/month/day/hour/minute/second components. A
+  normalization that only tagged a naive value as UTC (correct for the SQLite case alone, via
+  `.replace(tzinfo=UTC)`) left the Postgres case silently wrong, since that call only tags a
+  value, it does not convert one. Fixed by converting the already-aware case to canonical UTC via
+  `.astimezone(UTC)` instead, applied to every timestamp read back from persistence before it is
+  threaded into a manifest or ZIP entry. **This was a genuine bug in this stage's own new
+  determinism-dependent code, not a scheduling-core regression and not present in any
+  previously-closed stage.**
+
+### Content hash
+
+- `content_sha256` is SHA-256 of the exact final ZIP bytes returned to the caller, persisted on
+  the `exports` row. It proves content identity only ("was this the file we actually
+  sent/regenerated") -- never a signature, authentication, or tamper-proof provenance claim.
+
+### Formula-injection mitigation
+
+- Implemented at the export/rendering boundary, deferred here from the `csv-import` stage's own
+  Q6 decision: a CSV cell whose source field's canonical type is string/text and whose first
+  character is one of `= + - @` is prefixed with a single leading apostrophe in the rendered bytes
+  only -- canonical persisted data is never mutated. The check is applied by source field type,
+  never by inspecting a rendered numeric string, so a negative latitude/longitude/lateness value
+  is never mistaken for an injection prefix and stays numeric. Both CSV files are written UTF-8
+  with a BOM (`utf-8-sig`) for Excel compatibility on the realistic Windows operator environment.
+
+### Outbound write-back port (contract only, not connected)
+
+- `ApprovedScheduleWritebackCommand`/`WritebackResult`/`ApprovedScheduleWritebackPort`
+  (`dispatch_api/connectors/outbound.py`) satisfy BUILD_PLAN's "define, but do not yet connect, a
+  guarded outbound connector port" requirement as a contract-only `Protocol`: zero
+  implementations, zero production callers, calls nothing itself (no optimizer, no approval
+  service, no Google Routes). The command type structurally requires an already-gated approved
+  artifact (`proposal_id`, `approval_id`, `export_id`, `content_sha256`, the already-built typed
+  export rows) -- it cannot be constructed from a raw `SchedulingResult` alone. Proven
+  disconnected by a static AST tripwire (`test_outbound_port_no_connection.py`), not just
+  asserted in prose. No external system mutation exists or is implied by this stage.
+
+### Frontend
+
+- "Export" is shown only when the current workspace session knows the inspected proposal is
+  approved (mirrors the existing `ApprovedBadge` gating expression exactly) -- an unapproved
+  proposal shows no Export action at all, not a disabled one. Backend remains authoritative
+  regardless of frontend staleness. On click: sends the exact
+  `expected_proposal_fingerprint`/`expected_input_fingerprint`, generates a stable-per-submission
+  `Idempotency-Key` (reused on a retry of the same submission), downloads the returned ZIP through
+  the existing typed API-error boundary, and shows a routing-readiness caveat next to the action.
+  Never uses "Execute"/"Dispatch"/"Send"/"Publish Live" language. No ZIP contents are ever written
+  to `localStorage`/`sessionStorage`. `lib/api/client.ts` gained a shared `apiFetch()` primitive so
+  this binary-response request and the existing JSON `apiRequest()` both funnel through the one
+  `fetch()` call site the static "single HTTP boundary" tripwire enforces.
+
+### Migration-test maintenance (not a regression)
+
+- Adding migration `0004` exposed the same class of pre-existing `head`/`-1`-relative-targeting
+  assumption in `test_approval_postgres.py`'s own migration test that migration `0003` previously
+  exposed in `test_manual_overrides_postgres.py`'s. Fixed the same established way: targeting
+  explicit revision ids (`0003`/`0002`/`0003`) instead of `head`/`-1`, insulating the test from
+  however many later migrations exist. This is ordinary test maintenance caused by normal
+  migration-chain growth -- **not** an exports-stage or approval-stage product regression.
+
+### Benchmark status (recorded truthfully, not glossed over)
+
+- The optimizer/constraint benchmark suite was **not run** this stage. Exports introduced no
+  changes to `optimizer.py`, `constraints.py`, `travel.py`, `independent_validator.py`, or
+  `explanations.py` (confirmed by `git status` against the pre-stage commit), so no benchmark
+  claim is made either way.
+
+### PostgreSQL verification
+
+- Run against a real, temporary local PostgreSQL 17 instance (spun up for verification, then torn
+  down). Proved: the `0003` -> `0004` -> `0003` -> `0004` migration cycle; both `exports` foreign
+  keys (`proposal_id`, `approval_id`) are actually enforced (a dangling reference raises
+  `IntegrityError`, proven by direct tests); atomic persistence of the `exports` row + audit event
+  + settled idempotency; an exact `content_sha256` match against the actually-downloaded bytes;
+  same-key/same-command replay creates no duplicate row; same-key/different-command returns `409
+  IDEMPOTENCY_KEY_CONFLICT`; a forced mid-persistence failure rolls back with no orphan row and an
+  unsettled, retryable idempotency claim; the approved-only gate (`409 PROPOSAL_NOT_APPROVED`) is
+  proven against real persisted PostgreSQL data. 28/28 opt-in `live_db` tests pass total (20
+  pre-existing + 8 new).
+
+### Measured evidence
+
+- Original spec commit `d2d14ce`; approved-decisions spec revision commit `a6b3c6b`; backend
+  implementation commit `5783cc7`; frontend implementation commit `e246b53` (PostgreSQL/`live_db`
+  verification tests were included in the backend implementation commit this stage, not split out
+  separately).
+- Backend: 40 new export-related tests pass (22 pure builder/serialization, 16 HTTP integration,
+  2 outbound-port-no-connection); full default suite 527 passed, 37 deselected
+  (`benchmark`/`live_provider`/`live_db`, up from 29 deselected -- 8 new opt-in `live_db` tests
+  added); `ruff format --check`/`ruff check`/`mypy`: all clean across 120 source files.
+- PostgreSQL (`live_db`, opt-in): 28/28 passed total (20 pre-existing + 8 new) against a real
+  temporary local PostgreSQL 17 instance.
+- Frontend: 52/52 tests passed (up from 47/47); ESLint clean; `tsc --noEmit` clean; `next build`
+  clean.
+- Benchmark: not run this stage (see "Benchmark status" above) -- no changes to benchmarked code
+  paths, no claim made.
+- No bug was found in any other, previously-closed stage. One real determinism bug was found and
+  fixed in this stage's own new code (timezone normalization, see above).

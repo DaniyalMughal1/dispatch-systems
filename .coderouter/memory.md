@@ -89,8 +89,24 @@ must be read when relevant. Never copy their contents here or create a competing
   simulated proposals are approvable; one approval per proposal, enforced by a `UNIQUE(proposal_id)`
   constraint, with no revoke/history endpoint. `Idempotency-Key` is required. Verified against a
   real local PostgreSQL instance (migration cycle, FK/UNIQUE enforcement, atomic persistence,
-  idempotency replay/conflict, rollback-orphan behavior; 20/20 `live_db` tests). Active stage is now
-  `exports`; no work on it or any later stage is authorized without a new approved spec.
+  idempotency replay/conflict, rollback-orphan behavior; 20/20 `live_db` tests). The `exports`
+  stage is also now complete: `dispatch_api.services.exports` (pure builders) plus
+  `exports_csv`/`exports_zip` produce one deterministic ZIP (`schedule.csv`, `exceptions.csv`,
+  `manifest.json`, fixed order) from an exact, already-approved proposal. `POST
+  /v1/schedules/{proposal_id}/exports` requires both `expected_proposal_fingerprint` and
+  `expected_input_fingerprint` to match the canonical persisted proposal, then calls
+  `require_exact_proposal_approval()` before building anything -- an unapproved proposal cannot
+  export. `Idempotency-Key` is required; same key regenerates byte-identical bytes from the
+  persisted `exports` row's own `generated_at` (never wall-clock on replay). The manifest carries
+  `routing_snapshot_bound: false`/`operational_readiness: false` plus a factual caveat -- this
+  proves only that an exact, human-approved proposal was exported, never execution/dispatch/
+  write-back/routing readiness. A contract-only `ApprovedScheduleWritebackPort` Protocol
+  (`dispatch_api/connectors/outbound.py`) satisfies the "define, but do not yet connect" outbound
+  port requirement -- zero implementations, zero callers, proven by a static tripwire. Verified
+  against a real local PostgreSQL instance (migration cycle, both FKs enforced, atomic
+  persistence, exact content-hash match, idempotency replay/conflict, rollback-orphan behavior,
+  approved-only gate; 28/28 `live_db` tests). Active stage is now `pilot`; no work on it or any
+  later stage is authorized without a new approved spec.
 - Existing scheduling foundation: typed models, IV1-IV9 validation, travel abstraction,
   HC1-HC13, `evaluate_pairing_sequence`, the deterministic CP-SAT optimizer, and the explanations
   layer.

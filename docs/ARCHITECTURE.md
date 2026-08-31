@@ -85,10 +85,23 @@ only that a human explicitly approved this exact persisted proposal, never that 
 execute; a routing/external-data snapshot still does not exist anywhere (`TravelEstimate`/provider
 identity are never persisted). Both generated and simulated proposals are approvable; one approval
 per proposal (`UNIQUE(proposal_id)`); no revoke/history endpoint exists. `Idempotency-Key` is
-required. See `docs/PROJECT_DECISIONS.md`'s "Approval workflow" section. `docs/BUILD_PLAN.md`'s
-active stage is now `exports`.
+required. See `docs/PROJECT_DECISIONS.md`'s "Approval workflow" section. The exports stage is also
+complete: a new `exports` table (`proposal_id`/`approval_id` FKs, `export_type`,
+`export_schema_version`, `generated_at`, `correlation_id`, `content_sha256`, `outcome`) backs
+`POST /v1/schedules/{proposal_id}/exports`, which requires both
+`expected_proposal_fingerprint`/`expected_input_fingerprint` to match the canonical persisted
+proposal and calls `require_exact_proposal_approval()` before building anything -- an unapproved
+proposal cannot export. The result is one deterministic ZIP (`schedule.csv`/`exceptions.csv`/
+`manifest.json`, fixed member order, fixed entry timestamps/permissions so a regenerated
+idempotent replay is byte-identical); the manifest carries `routing_snapshot_bound: false`/
+`operational_readiness: false` plus a factual caveat -- this proves only that an exact,
+human-approved proposal was exported, never execution/dispatch/write-back/routing readiness. A
+contract-only `ApprovedScheduleWritebackPort` Protocol (`dispatch_api/connectors/outbound.py`)
+satisfies the "define, but do not yet connect" outbound write-back port requirement -- zero
+implementations, zero callers, proven by a static tripwire. See `docs/PROJECT_DECISIONS.md`'s
+"Exports" section. `docs/BUILD_PLAN.md`'s active stage is now `pilot`.
 
-A production vendor connector, an operational-readiness/routing-freshness gate, agent tool interface, or MCP server does not exist
+A production vendor connector, a *connected* outbound write-back adapter, an operational-readiness/routing-freshness gate, agent tool interface, or MCP server does not exist
 yet, and no authenticated caller identity exists (every audit record's, including `manual_overrides`
 rows', `actor_id` is `NULL`). The operator frontend (`apps/web`) exists but is intentionally
 minimal: no route-per-step navigation, no proposal history/retrieval, and no general in-app editing

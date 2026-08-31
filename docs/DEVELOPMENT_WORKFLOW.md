@@ -201,8 +201,19 @@ and `input_fingerprint` to match before approving, proving only that a human exp
 this exact persisted proposal and never that it is safe to execute -- a routing/external-data
 snapshot still does not exist anywhere. Both generated and simulated proposals are approvable; one
 approval per proposal (`UNIQUE(proposal_id)`); `Idempotency-Key` is required; no revoke/history
-endpoint exists. The
-active marker is now `exports`, but that stage — or any agent-ready service, connector, or
+endpoint exists. The exports stage is also complete: a new `exports` table (`proposal_id`/
+`approval_id` FKs, `export_type`, `export_schema_version`, `generated_at`, `correlation_id`,
+`content_sha256`, `outcome`) backs `POST /v1/schedules/{proposal_id}/exports`, which requires both
+`expected_proposal_fingerprint`/`expected_input_fingerprint` to match the canonical persisted
+proposal and calls `require_exact_proposal_approval()` before building anything -- an unapproved
+proposal cannot export. One deterministic ZIP (`schedule.csv`/`exceptions.csv`/`manifest.json`)
+results; the manifest carries `routing_snapshot_bound: false`/`operational_readiness: false` plus
+a factual caveat -- this proves only that an exact, human-approved proposal was exported, never
+execution/dispatch/write-back/routing readiness. `Idempotency-Key` is required; a replay
+regenerates byte-identical bytes from the persisted row's own `generated_at`. A contract-only
+`ApprovedScheduleWritebackPort` Protocol satisfies the "define, but do not yet connect" outbound
+port requirement, with zero implementations and zero callers. The
+active marker is now `pilot`, but that stage — or any agent-ready service, connector, or
 later stage — is not authorized without its own approved spec.
 
 Planning reads `docs/PROJECT_DECISIONS.md` alongside the active `docs/BUILD_PLAN.md` stage and

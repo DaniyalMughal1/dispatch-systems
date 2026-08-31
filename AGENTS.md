@@ -125,8 +125,22 @@ exact persisted proposal, never that it is safe to execute; routing/external-dat
 (`TravelEstimate`/provider identity) is still never persisted anywhere. Both generated and
 simulated proposals are approvable; one approval per proposal (`UNIQUE(proposal_id)`); no
 revoke/history endpoint. `Idempotency-Key` is required. See `docs/PROJECT_DECISIONS.md`'s "Approval
-workflow" section for the complete settled design. `docs/BUILD_PLAN.md`'s active build-plan stage is
-now `exports`. Do not begin that stage or any later one without its own approved spec.
+workflow" section for the complete settled design. The `exports` stage is also complete: a new
+`exports` table (`export_id`, `proposal_id`/`approval_id` FKs, `export_type`,
+`export_schema_version`, `generated_at`, `correlation_id`, `content_sha256`, `outcome`) backs
+`POST /v1/schedules/{proposal_id}/exports`, which requires both `expected_proposal_fingerprint`
+and `expected_input_fingerprint` to match the canonical persisted proposal and calls
+`require_exact_proposal_approval()` before building anything -- an unapproved proposal cannot
+export. The result is one deterministic ZIP (`schedule.csv`/`exceptions.csv`/`manifest.json`,
+fixed order); the manifest carries `routing_snapshot_bound: false`/`operational_readiness: false`
+plus a factual caveat -- this proves only that an exact, human-approved proposal was exported,
+never execution/dispatch/write-back/routing readiness. `Idempotency-Key` is required; a replay
+regenerates byte-identical bytes from the persisted row's own `generated_at`. A contract-only
+`ApprovedScheduleWritebackPort` Protocol (`dispatch_api/connectors/outbound.py`) satisfies the
+"define, but do not yet connect" outbound port requirement -- zero implementations, zero callers.
+See `docs/PROJECT_DECISIONS.md`'s "Exports" section for the complete settled design.
+`docs/BUILD_PLAN.md`'s active build-plan stage is now `pilot`. Do not begin that stage or any
+later one without its own approved spec.
 
 Relevant scheduling code is under `apps/api/src/dispatch_api/` (`models.py`, `validation.py`,
 `travel.py`, `constraints.py`, `optimizer.py`, and `explanations.py`) with tests under

@@ -18,7 +18,7 @@ Keep stage IDs stable because the supervisor validates roadmaps against this blo
 ```json supervisor-build-plan
 {
   "version": 1,
-  "current_stage": "exports",
+  "current_stage": "pilot",
   "stages": [
     {"id": "phase-0", "title": "Repository foundation", "status": "complete", "summary": "Repository, backend tooling, governing rules, product context, architecture record, and development workflow."},
     {"id": "phase-1", "title": "Supervisor workflow", "status": "complete", "summary": "Bounded orchestration, risk routing, human approval, validation, review, commit, state, and context/decision caches."},
@@ -40,7 +40,7 @@ Keep stage IDs stable because the supervisor validates roadmaps against this blo
     {"id": "frontend", "title": "Operator frontend", "status": "complete", "summary": "apps/web (Next.js/App Router) is a single-workspace operator UI over dispatch_api.api: import CSV -> review validity -> generate/simulate -> inspect schedule/unscheduled explanations -> re-import modified data -> simulate -> compare. Adds POST /v1/imports/csv as a thin adapter over the already-approved CSV connector, plus a path-aware request-size fix (existing 5MB scheduling limit unchanged; a new, separate 32 MiB limit for the import endpoint only). Workspace state is fully ephemeral (no browser storage of scheduling data); no proposal history/retrieval UI exists. See docs/PROJECT_DECISIONS.md's \"Operator frontend\" section for the complete settled design."},
     {"id": "manual-overrides", "title": "Manual overrides", "status": "complete", "summary": "dispatch_api.overrides.apply_manual_overrides (pure, no I/O, no optimizer call) applies one of nine approved typed override changes to a baseline's reconstructed SchedulingRequest, producing a derived request -- never mutating the baseline or any SchedulingResult. POST /v1/schedules/{proposal_id}/overrides/simulate reconstructs the trusted baseline from persisted canonical JSON, applies the override, re-simulates via the existing unmodified simulate_schedule() (never generate_schedule()), and persists the resulting simulation proposal plus a manual_overrides trace row on success only (rejected attempts get a best-effort audit_events row, no manual_overrides row). Idempotency-Key is required on this endpoint (modified from the draft spec's optional recommendation). Comparison against the baseline stays a separate, already-existing /compare call the frontend makes itself. Verified against a real local PostgreSQL instance: migration cycle, FK enforcement, atomic persistence, idempotency replay/conflict, and rollback-orphan behavior all pass (11/11 live_db tests). See docs/PROJECT_DECISIONS.md's \"Manual overrides\" section for the complete settled design."},
     {"id": "approval-workflow", "title": "Operational approval", "status": "complete", "summary": "dispatch_api.services.approval (approve_proposal/check_proposal_approval/require_exact_proposal_approval) binds explicit human approval to one exact, immutable, already-computed proposal -- proposal_id + proposal_version + proposal_fingerprint + input_fingerprint. POST /v1/schedules/{proposal_id}/approve requires both expected_proposal_fingerprint and expected_input_fingerprint to match the canonical persisted proposal (never recomputes or reruns anything), requires Idempotency-Key (422 IDEMPOTENCY_KEY_REQUIRED if absent), and allows at most one approval per proposal (proposal_id UNIQUE, 409 PROPOSAL_ALREADY_APPROVED on a second attempt). Both generated and simulated proposals may be approved; approval never changes kind -- a simulated-and-approved proposal still shows 'Simulation — not executed' alongside 'Approved'. Proves ONLY exact proposal approval, never operational/execution readiness: no routing/external-data snapshot is bound (TravelEstimate values, provider identity, and routing freshness are not persisted anywhere), so this closeout explicitly does not satisfy the routing-snapshot half of the still-open 'bind proposal_fingerprint and routing-snapshot versions' checklist item below. Verified against a real local PostgreSQL instance: migration cycle, FK and UNIQUE-constraint enforcement, atomic persistence, idempotency replay/conflict, duplicate-approval conflict, and rollback-orphan behavior all pass (20/20 live_db tests). See docs/PROJECT_DECISIONS.md's \"Approval workflow\" section for the complete settled design."},
-    {"id": "exports", "title": "Exports and approved write-back port", "status": "planned", "summary": "Export approved schedules and define the guarded connector port for later system write-back."},
+    {"id": "exports", "title": "Exports and approved write-back port", "status": "complete", "summary": "dispatch_api.services.exports (build_approved_schedule_export/build_exception_report_export/build_export_manifest, pure) plus exports_csv/exports_zip build one deterministic ZIP (schedule.csv + exceptions.csv + manifest.json, fixed order) from an exact, already-approved proposal. POST /v1/schedules/{proposal_id}/exports requires both expected_proposal_fingerprint and expected_input_fingerprint to match the canonical persisted proposal, then calls require_exact_proposal_approval() before building anything -- an unapproved proposal cannot export. Idempotency-Key is required; same key + same command regenerates byte-identical bytes from the persisted exports row's own generated_at (never wall-clock on replay) rather than storing binary content. A new exports table (migration 0004) records export_id/proposal_id/approval_id/content_sha256 traceability only -- no file bytes, no object storage. The manifest explicitly carries routing_snapshot_bound=false and operational_readiness=false plus a factual caveat -- this stage proves only that an exact, human-approved proposal was exported, never that it is execution-ready; the still-open routing/external-data-freshness checklist item below is not closed by this stage. A contract-only ApprovedScheduleWritebackPort Protocol (dispatch_api/connectors/outbound.py) satisfies the 'define, but do not yet connect' outbound write-back port requirement -- zero implementations, zero callers, proven by a static AST tripwire. Verified against a real local PostgreSQL instance: migration cycle, both exports FKs enforced, atomic persistence, exact content-hash match, idempotency replay/conflict, rollback-orphan prevention, and the approved-only gate all pass (28/28 live_db tests). See docs/PROJECT_DECISIONS.md's \"Exports\" section for the complete settled design."},
     {"id": "pilot", "title": "MVP pilot readiness", "status": "planned", "summary": "Verify the human workflow end to end with representative or pilot operator data and acceptance criteria."},
     {"id": "access-control", "title": "External client access control", "status": "planned", "summary": "Add authentication, scoped authorization, tenant isolation as required, rate limits, and credential lifecycle for non-UI callers."},
     {"id": "external-agent-access", "title": "External agent and MCP-compatible tools", "status": "planned", "summary": "Expose an allowlisted subset of the same typed services through the versioned API and a thin MCP-compatible adapter."},
@@ -54,12 +54,14 @@ Keep stage IDs stable because the supervisor validates roadmaps against this blo
 Phase 3D, the optimization-quality closeout, the explanations stage, the sample-datasets stage, the
 independent-validator stage, the travel-provider stage, the application-services stage, the
 simulation stage, the api stage, the database stage, the csv-import stage, the frontend stage, the
-manual-overrides stage, and the approval-workflow stage are all complete. `exports` is the active
-build-plan stage. The repository contains typed models, IV1-IV9, HC1-HC13, `TravelTimeProvider`, `evaluate_pairing_sequence`,
+manual-overrides stage, the approval-workflow stage, and the exports stage are all complete.
+`pilot` is the active build-plan stage. The repository contains typed models, IV1-IV9, HC1-HC13, `TravelTimeProvider`, `evaluate_pairing_sequence`,
 `dispatch_api.optimizer.schedule`, `dispatch_api.explanations.explain_result`, the `sample_data`
 representative-dataset package, `dispatch_api.independent_validator`,
 `dispatch_api.production_travel`, `dispatch_api.services`, `dispatch_api.api`,
-`dispatch_api.connectors.csv`, and `apps/web` (the operator frontend).
+`dispatch_api.connectors.csv`, `dispatch_api.services.exports` (plus `exports_csv`/`exports_zip`),
+`dispatch_api.connectors.outbound` (contract-only, unconnected), and `apps/web` (the operator
+frontend).
 
 - Slice 1 is complete: CP-SAT schedules trips onto fixed driver-vehicle pairings, maximizes trip
   count, is deterministic, and revalidates solved sequences.
@@ -588,6 +590,83 @@ representative-dataset package, `dispatch_api.independent_validator`,
   was performed (same pre-existing environment reason as the manual-overrides stage); the
   `/generate`/`/simulate`/`/approve` round trip is proven hermetically via the full backend/frontend
   test suites instead. No bug was found in any other, previously-closed stage.
+- Exports closeout is accepted on this basis: `dispatch_api.services.exports`
+  (`build_approved_schedule_export()`/`build_exception_report_export()`/`build_export_manifest()`,
+  pure, no I/O, no optimizer/re-simulation/re-approval call) plus `exports_csv`/`exports_zip`
+  (deterministic CSV/ZIP serialization) produce one deterministic ZIP bundle -- `schedule.csv`,
+  `exceptions.csv`, `manifest.json`, always in that exact order, never independent per-file
+  downloads -- from an exact, already-approved proposal. **The export boundary is exactly**:
+  exact persisted proposal + exact persisted approval + exact proposal/input fingerprints ->
+  deterministic export artifact. `POST /v1/schedules/{proposal_id}/exports` requires both
+  `expected_proposal_fingerprint` and `expected_input_fingerprint` to match the canonical
+  persisted proposal (`409 PROPOSAL_FINGERPRINT_MISMATCH`/`INPUT_FINGERPRINT_MISMATCH` on
+  mismatch, reusing `/approve`'s own error codes verbatim), then loads the exact persisted
+  approval and calls `require_exact_proposal_approval()` before building anything -- an
+  unapproved proposal cannot export (`409 PROPOSAL_NOT_APPROVED`); frontend approval-state
+  gating is UX convenience only, the backend gate is authoritative regardless of frontend
+  staleness. **This closes "export an exact approved proposal" only, never "operational/
+  execution readiness"** -- the manifest explicitly carries `routing_snapshot_bound: false` and
+  `operational_readiness: false` plus a factual caveat ("Current routing conditions have not been
+  independently revalidated for execution"), and this closeout does not imply the export is
+  execution-ready, dispatch-ready, synchronized, or proof that external routing conditions remain
+  unchanged. A human-downloaded, human-reviewed file is not autonomous consequential
+  execution/write-back in CLAUDE.md's sense, so the still-open routing-snapshot/external-data-
+  freshness requirement (master checklist, below) does not block this stage -- it remains
+  correctly unchecked and is **not** closed here. Both `kind="generated"` and `kind="simulated"`
+  proposals may be exported once approved; export never changes `kind` -- an approved-and-exported
+  simulation still shows "Simulation -- not executed" in the manifest and the UI, never relabelled
+  as generated. `Idempotency-Key` is **required** (matching `/approve`/`/overrides/simulate`'s
+  precedent, since export now persists a durable record and a success audit event): same key +
+  identical command **regenerates** byte-identical bytes from the persisted `exports` row's own
+  `generated_at` (never `datetime.now()` on replay) rather than storing binary content in the
+  idempotency table, with no duplicate `exports` row and no duplicate success audit event; same
+  key + a different command returns `409 IDEMPOTENCY_KEY_CONFLICT`; a missing key returns `422
+  IDEMPOTENCY_KEY_REQUIRED`. A new `exports` table (migration `0004`) records
+  `export_id`/`proposal_id`/`approval_id`/`export_type`/`export_schema_version`/`generated_at`/
+  `correlation_id`/`content_sha256`/`outcome` only -- no file bytes are persisted anywhere, no
+  object storage; the artifact is regenerated deterministically on demand. `content_sha256` is a
+  SHA-256 of the exact final ZIP bytes -- content-identity only, never a signature, authentication,
+  or tamper-proof provenance. Formula-injection mitigation (deferred from the `csv-import` stage)
+  is implemented at the export/rendering boundary only: a string-typed CSV cell whose first
+  character is `=`/`+`/`-`/`@` is prefixed with a leading apostrophe in the rendered bytes only,
+  canonical persisted data is never mutated, and typed numeric fields (latitude/longitude/
+  lateness) are never escaped regardless of sign. Both CSVs use UTF-8 with a BOM for Excel
+  compatibility. A contract-only `ApprovedScheduleWritebackPort` Protocol
+  (`dispatch_api/connectors/outbound.py`) satisfies the master checklist's "define, but do not yet
+  connect, a guarded outbound connector port" item: it structurally requires an already-gated
+  approved artifact (`proposal_id`/`approval_id`/`export_id`/`content_sha256`/the already-built
+  typed export rows, never a raw `SchedulingResult`), has zero concrete implementations and zero
+  production callers -- proven by a static AST tripwire, not just asserted -- and calls nothing
+  itself (no optimizer, no approval service, no Google Routes). No external system mutation exists
+  or is implied. **Verification**: 40 new export-related tests pass (22 pure builder/serialization,
+  16 HTTP integration, 2 outbound-port-no-connection); full backend suite 527 passed, 37 deselected
+  (`benchmark`/`live_provider`/`live_db`, up from 29 deselected -- 8 new opt-in `live_db` tests);
+  `ruff format --check`/`ruff check`/`mypy` all clean across 120 source files; 52/52 frontend tests
+  pass (up from 47/47); ESLint/`tsc --noEmit`/`next build` all clean. **PostgreSQL verification,
+  run specifically before this closeout**: against a real temporary local PostgreSQL 17 instance,
+  28/28 opt-in `live_db` tests pass (8 new exports tests + 20 pre-existing), proving the `0003` ->
+  `0004` -> `0003` -> `0004` migration cycle, real foreign-key enforcement on both `exports` FKs
+  (`proposal_id`, `approval_id`), atomic persistence, an exact `content_sha256` match against the
+  actually-downloaded bytes, idempotency replay/conflict behavior, a forced mid-persistence failure
+  rolling back with no orphan row, and the approved-only gate, all against real persisted
+  PostgreSQL data. **A real determinism bug found and fixed during this stage, not a scheduling-core
+  regression**: a regenerated (idempotent-replay) export was not byte-identical across SQLite and
+  PostgreSQL, because a persisted timezone-aware timestamp round-trips differently on each --
+  SQLite drops `tzinfo` entirely on read (this codebase's own already-documented limitation), while
+  PostgreSQL preserves an aware timestamp but may report it in the connection's session timezone
+  rather than UTC (same absolute instant, different wall-clock components) -- both silently broke
+  the byte-identical-replay guarantee when only a tag-as-UTC normalization (correct for the SQLite
+  case alone) was applied. Fixed by converting to canonical UTC (`astimezone(UTC)`) for the
+  already-aware case, not merely tagging it; proven by a determinism test asserting identical bytes
+  across repeated builds and directly exercised against real PostgreSQL. **Migration-test
+  maintenance, not an exports-stage or approval-stage regression**: adding migration `0004` exposed
+  the same class of pre-existing `head`/`-1`-relative-targeting assumption in
+  `test_approval_postgres.py`'s own migration test that `0003` previously exposed in
+  `test_manual_overrides_postgres.py`'s -- fixed the same established way, by targeting explicit
+  revision ids (`0003`/`0002`/`0003`) instead of `head`/`-1`, insulating the test from however many
+  later migrations exist. **Benchmark status, stated precisely**: this stage introduced no
+  optimizer/constraint/travel/validator/explanation changes and the benchmark suite was not run
+  this stage -- no benchmark claim is made. No bug was found in any other, previously-closed stage.
 
 ## Master checklist
 
@@ -746,10 +825,13 @@ without its own approved spec and the workflow approval gate.
   multi-operator reconciliation model requires it — not needed under the current, approved
   request-scoped `TripId`/`VehicleId`/`DriverId` semantics (`docs/PROJECT_DECISIONS.md`'s "CSV
   import connector" section, ID scope decision).
-- [ ] Mitigate CSV/XLSX formula injection at the export/rendering boundary before any approved-
-  schedule export or spreadsheet re-rendering feature ships. The CSV import connector never mutates
-  inbound values for this reason — formula injection is an export/rendering-time risk, not an
-  import-time one, and is explicitly deferred to whichever future stage builds export/rendering.
+- [x] Mitigate CSV/XLSX formula injection at the export/rendering boundary before any approved-
+  schedule export or spreadsheet re-rendering feature ships. Implemented in the `exports` stage
+  (`dispatch_api.services.exports_csv`): a string-typed CSV cell whose first character is
+  `=`/`+`/`-`/`@` is prefixed with a leading apostrophe in the rendered `schedule.csv`/
+  `exceptions.csv` bytes only -- canonical persisted data is never mutated, and typed numeric
+  fields (latitude/longitude/lateness) are never escaped regardless of sign. The CSV import
+  connector still never mutates inbound values, unchanged.
 - [ ] Before increasing the supported operator/import scale beyond the currently benchmarked and
   pilot-validated range, reconcile CSV connector row/file limits, scheduling API request-body
   limits, optimizer scale limits, and frontend messaging so a bundle accepted by the import
@@ -802,13 +884,28 @@ without its own approved spec and the workflow approval gate.
   `SchedulingRequest` content could still produce a different proposal later if travel estimates
   change. Current fingerprints and approvals must not be described as complete operational
   reproducibility, execution-readiness, or audit proof until this binding exists. Before any
-  approved proposal can drive consequential operational execution/write-back/export, define and
+  approved proposal or export can drive consequential operational execution/write-back, define and
   enforce the required external-data/routing freshness or persisted snapshot binding so exact
-  human approval is not misrepresented as proof that the underlying routing conditions remain
-  current.
-- [ ] Export approved schedules and exception reports in an operator-usable format.
-- [ ] Define, but do not yet connect, a guarded outbound connector port that accepts only approved
-  commands and returns typed execution/reconciliation results.
+  human approval/export is not misrepresented as proof that the underlying routing conditions
+  remain current. The `exports` stage confirmed this explicitly rather than leaving it ambiguous:
+  a human-downloaded, human-reviewed export file is not itself autonomous consequential
+  execution/write-back, so it does not need this binding to exist before producing that file --
+  but the export's own manifest carries `routing_snapshot_bound: false`/`operational_readiness:
+  false` and a factual caveat precisely so it is never mistaken for proof that this item is
+  satisfied. This item stays unchecked and is not closed by the `exports` stage.
+- [x] Export approved schedules and exception reports in an operator-usable format
+  (`dispatch_api.services.exports`, `POST /v1/schedules/{proposal_id}/exports`; see the exports
+  closeout above and `docs/PROJECT_DECISIONS.md`'s "Exports" section). One deterministic ZIP --
+  `schedule.csv`, `exceptions.csv`, `manifest.json` -- gated on `require_exact_proposal_approval()`
+  for the exact proposal being exported; proves only that an exact, human-approved proposal was
+  exported, never operational/execution readiness (see the item immediately above).
+- [x] Define, but do not yet connect, a guarded outbound connector port that accepts only approved
+  commands and returns typed execution/reconciliation results
+  (`ApprovedScheduleWritebackPort`/`ApprovedScheduleWritebackCommand`,
+  `dispatch_api/connectors/outbound.py`) -- a contract-only `Protocol` structurally requiring an
+  already-gated approved artifact, never a raw `SchedulingResult`. Zero implementations, zero
+  production callers, proven by a static AST tripwire -- not connected to anything, per this
+  item's own "do not yet connect" requirement.
 
 ### MVP pilot gate
 
@@ -857,40 +954,51 @@ without its own approved spec and the workflow approval gate.
 
 ## Explicitly not in scope for the current stage
 
-The `api`, `database`, `csv-import`, `frontend`, `manual-overrides`, and `approval-workflow` stages
-are complete. Persistence exists for `scheduling_requests`/`proposals`/`idempotency_records`/
-`audit_events` (`docs/specs/database-persistence-completion.md`) plus `manual_overrides`
-(`docs/specs/manual-overrides.md`) and `approvals` (`docs/specs/approval-workflow.md`); the first
-inbound connector, `dispatch_api.connectors.csv`, maps a fixed-schema CSV bundle into the existing
+The `api`, `database`, `csv-import`, `frontend`, `manual-overrides`, `approval-workflow`, and
+`exports` stages are complete. Persistence exists for `scheduling_requests`/`proposals`/
+`idempotency_records`/`audit_events` (`docs/specs/database-persistence-completion.md`) plus
+`manual_overrides` (`docs/specs/manual-overrides.md`), `approvals`
+(`docs/specs/approval-workflow.md`), and `exports` (`docs/specs/exports.md`); the first inbound
+connector, `dispatch_api.connectors.csv`, maps a fixed-schema CSV bundle into the existing
 canonical `SchedulingRequest` with typed row/import errors and typed (not yet durably persisted)
 provenance (`docs/specs/csv-import.md`); `apps/web` is a single-page operator workspace over the
 existing `dispatch_api.api` contracts, with one new thin adapter endpoint (`POST /v1/imports/csv`),
-a "Simulate change" manual-override form, a deliberate "Approve this proposal" confirmation, and no
-proposal history/retrieval UI (`docs/specs/frontend.md`, `docs/specs/manual-overrides.md`,
-`docs/specs/approval-workflow.md`). The newly active `exports` stage's exact scope is not yet
-defined by an approved spec and is not authorized to begin without one. Until that spec exists, the
-following remain out of scope regardless of stage:
+a "Simulate change" manual-override form, a deliberate "Approve this proposal" confirmation, an
+"Export" action shown only for an approved proposal, and no proposal history/retrieval UI
+(`docs/specs/frontend.md`, `docs/specs/manual-overrides.md`, `docs/specs/approval-workflow.md`,
+`docs/specs/exports.md`). A contract-only, unconnected `ApprovedScheduleWritebackPort` Protocol
+exists (`dispatch_api/connectors/outbound.py`) with zero implementations and zero callers. The
+newly active `pilot` stage's exact scope is not yet defined by an approved spec and is not
+authorized to begin without one. Until that spec exists, the following remain out of scope
+regardless of stage:
 
 - Forced driver/vehicle assignment, locked assignment, exact-pickup-time locks, location editing,
   pairing-level overrides, new-trip creation, drag/drop, or spreadsheet-style inline table editing,
   beyond the now-complete nine-type manual-overrides workflow
   (`docs/PROJECT_DECISIONS.md`'s "Manual overrides" section).
-- Proposal history/retrieval UI or a `GET` proposal endpoint (including for `manual_overrides` and
-  `approvals` rows -- no `GET`/`PATCH`/`DELETE` surface exists for either).
+- Proposal history/retrieval UI or a `GET` proposal endpoint (including for `manual_overrides`,
+  `approvals`, and `exports` rows -- no `GET`/`PATCH`/`DELETE` surface exists for any of them).
 - Approval revocation/unapproval, multi-approver/quorum semantics, or any approval-status state
   machine -- approval-workflow deliberately shipped none of these (`docs/PROJECT_DECISIONS.md`'s
   "Approval workflow" section); revisit only if a future consequential-action stage's real design
   requires it.
-- Execution/write-back of any kind, vendor synchronization, or export of approved schedules --
-  `require_exact_proposal_approval()` exists as a typed capability a future stage may call, but
-  nothing calls it yet, and calling it alone would still not prove operational/execution readiness
-  (see the still-unchecked routing/external-data-freshness checklist item above).
+- Execution/write-back of any kind, vendor synchronization, or execution-outcome records --
+  `ApprovedScheduleWritebackPort` exists as a contract-only typed capability a future stage may
+  implement and call, but nothing implements or calls it yet, and doing so alone would still not
+  prove operational/execution readiness (see the still-unchecked routing/external-data-freshness
+  checklist item above). A human-downloaded export file is not itself execution/write-back and is
+  now built (`docs/PROJECT_DECISIONS.md`'s "Exports" section) -- this exclusion is about
+  *automated* write-back/execution, not the human file-export capability that now exists.
 - A persisted routing/external-data snapshot of any kind -- the routing-data gap analyzed in
-  `docs/specs/approval-workflow.md` section 2 remains open and deliberately unsolved.
+  `docs/specs/approval-workflow.md` section 2 remains open and deliberately unsolved. `exports`
+  manifests carry `routing_snapshot_bound: false` precisely because this remains true.
+- XLSX, PDF, or any export format beyond the now-complete CSV/ZIP/JSON-manifest bundle -- not
+  built unless a real pilot/operator need and its own approved spec justify it
+  (`docs/PROJECT_DECISIONS.md`'s "Exports" section).
 - Authentication or authorization beyond whatever minimal caller/actor representation the approved
   API spec may later require -- full authentication, scoped authorization, and credential lifecycle
   remain separately scoped to the `access-control` stage. `actor_id` remains `NULL` everywhere,
-  including on `manual_overrides` and `approvals`.
+  including on `manual_overrides`, `approvals`, and `exports`.
 - External agent access, MCP tools, or vendor connectors.
 - Live GPS/real-time vehicle tracking, phone/voice AI, or billing.
 - Dynamic same-day re-optimization, ride pooling, driver-vehicle pairing optimization, or any new
