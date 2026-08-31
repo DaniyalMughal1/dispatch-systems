@@ -151,6 +151,54 @@ def derived_schedule_command_invalid(
     )
 
 
+def proposal_fingerprint_mismatch(*, correlation_id: str, details: dict[str, object]) -> ApiError:
+    return ApiError(
+        status_code=409,
+        code="PROPOSAL_FINGERPRINT_MISMATCH",
+        message="expected_proposal_fingerprint does not match the current state of the proposal",
+        correlation_id=correlation_id,
+        details=details,
+    )
+
+
+def input_fingerprint_mismatch(*, correlation_id: str, details: dict[str, object]) -> ApiError:
+    return ApiError(
+        status_code=409,
+        code="INPUT_FINGERPRINT_MISMATCH",
+        message="expected_input_fingerprint does not match the proposal's actual input",
+        correlation_id=correlation_id,
+        details=details,
+    )
+
+
+def proposal_already_approved(*, correlation_id: str, details: dict[str, object]) -> ApiError:
+    return ApiError(
+        status_code=409,
+        code="PROPOSAL_ALREADY_APPROVED",
+        message="this proposal already has an approval",
+        correlation_id=correlation_id,
+        details=details,
+    )
+
+
+def idempotency_key_required(*, correlation_id: str) -> ApiError:
+    return ApiError(
+        status_code=422,
+        code="IDEMPOTENCY_KEY_REQUIRED",
+        message="the Idempotency-Key header is required for this endpoint",
+        correlation_id=correlation_id,
+    )
+
+
+def approval_persistence_failed(*, correlation_id: str) -> ApiError:
+    return ApiError(
+        status_code=500,
+        code="APPROVAL_PERSISTENCE_FAILED",
+        message="the approval succeeded but its durable record could not be committed",
+        correlation_id=correlation_id,
+    )
+
+
 def persistence_failed(*, correlation_id: str) -> ApiError:
     return ApiError(
         status_code=500,

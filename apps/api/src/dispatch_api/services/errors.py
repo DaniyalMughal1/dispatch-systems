@@ -17,6 +17,7 @@ from dispatch_api.independent_validator import ValidationViolation
 from dispatch_api.optimizer import OptimizerInternalError
 from dispatch_api.validation import InputValidationError
 
+from .approval_types import ApprovalMismatchCode
 from .types import CorrelationId
 
 
@@ -90,6 +91,26 @@ class InvalidProposalForComparisonError(ApplicationServiceError):
         self.which = which
         super().__init__(
             f"{which} proposal has validation.valid=False and cannot be compared",
+            correlation_id=correlation_id,
+        )
+
+
+class ApprovalPreconditionError(ApplicationServiceError):
+    """Raised by dispatch_api.services.approval when the caller's stated expectations
+    (approve_proposal) or an existing approval (require_exact_proposal_approval) did not
+    exactly match the canonical proposal/input identity. Never a database or optimizer failure.
+    Accumulates every mismatch found in `reasons` -- not just the first
+    (docs/specs/approval-workflow.md section 5)."""
+
+    def __init__(
+        self,
+        *,
+        correlation_id: CorrelationId,
+        reasons: tuple[ApprovalMismatchCode, ...],
+    ) -> None:
+        self.reasons = reasons
+        super().__init__(
+            f"approval precondition failed ({len(reasons)} reason(s))",
             correlation_id=correlation_id,
         )
 

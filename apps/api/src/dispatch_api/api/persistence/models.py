@@ -125,6 +125,29 @@ class ManualOverrideRow(Base):
     error_code: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
+class ApprovalRow(Base):
+    """One immutable historical fact per approved proposal (docs/specs/approval-workflow.md
+    section 12). Proves only that a human explicitly approved this exact, already-computed
+    proposal -- never that it is currently safe/authorized to execute (no routing/data-freshness
+    snapshot is bound here; see the module docstring on dispatch_api.services.approval).
+    `proposal_id` is UNIQUE: a proposal may have at most one approval (V1 rule, no revoke).
+    """
+
+    __tablename__ = "approvals"
+
+    approval_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    proposal_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("proposals.proposal_id"), nullable=False, unique=True
+    )
+    proposal_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    proposal_fingerprint: Mapped[str] = mapped_column(Text, nullable=False)
+    input_fingerprint: Mapped[str] = mapped_column(Text, nullable=False)
+    approved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    correlation_id: Mapped[str] = mapped_column(Text, nullable=False)
+    actor_id: Mapped[str | None] = mapped_column(Text, nullable=True)  # always NULL, no auth yet
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
 class AuditEventRow(Base):
     """One row per request outcome (docs/specs/scheduling-api.md section 10). caller_type is
     always "http_api" and actor_id is always NULL this stage -- no authenticated identity is

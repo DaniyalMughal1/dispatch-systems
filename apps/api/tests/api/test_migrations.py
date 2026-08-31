@@ -27,6 +27,7 @@ _TABLES = {
     "idempotency_records",
     "audit_events",
     "manual_overrides",
+    "approvals",
 }
 
 

@@ -120,16 +120,20 @@ def test_migration_0001_to_0002_downgrade_then_upgrade_again(postgres_url: str) 
                 )
             }
 
-    # 1. 0001 -> 0002 (upgrade head).
-    command.upgrade(config, "head")
-    tables_after_head = _tables()
-    assert "manual_overrides" in tables_after_head
+    # Targets the exact 0001<->0002 transition by explicit revision id, not "head"/"-1" -- head
+    # has moved past 0002 since this test was written (0003 added approvals), and this test must
+    # stay insulated from however many later migrations exist.
+
+    # 1. 0001 -> 0002.
+    command.upgrade(config, "0002")
+    tables_after_0002 = _tables()
+    assert "manual_overrides" in tables_after_0002
     assert {"scheduling_requests", "proposals", "idempotency_records", "audit_events"} <= (
-        tables_after_head
+        tables_after_0002
     )
 
-    # 2. 0002 -> 0001 (downgrade one step) removes manual_overrides only.
-    command.downgrade(config, "-1")
+    # 2. 0002 -> 0001 removes manual_overrides only.
+    command.downgrade(config, "0001")
     tables_after_downgrade = _tables()
     assert "manual_overrides" not in tables_after_downgrade
     assert {"scheduling_requests", "proposals", "idempotency_records", "audit_events"} <= (
@@ -137,7 +141,7 @@ def test_migration_0001_to_0002_downgrade_then_upgrade_again(postgres_url: str) 
     )
 
     # 3. 0001 -> 0002 again.
-    command.upgrade(config, "head")
+    command.upgrade(config, "0002")
     assert "manual_overrides" in _tables()
 
     engine.dispose()

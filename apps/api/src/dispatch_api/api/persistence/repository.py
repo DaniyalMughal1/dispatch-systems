@@ -19,6 +19,7 @@ from dispatch_api.models import SchedulingRequest
 from dispatch_api.services.canonical import canonicalize
 
 from .models import (
+    ApprovalRow,
     AuditEventRow,
     IdempotencyRecordRow,
     ManualOverrideRow,
@@ -154,6 +155,44 @@ def insert_manual_override(
     session.add(row)
     session.flush()
     return row
+
+
+# --- approvals (docs/specs/approval-workflow.md section 12) --------------------------------
+
+
+def insert_approval(
+    session: Session,
+    *,
+    approval_id: uuid.UUID,
+    proposal_id: uuid.UUID,
+    proposal_version: int,
+    proposal_fingerprint: str,
+    input_fingerprint: str,
+    approved_at: datetime,
+    correlation_id: str,
+    actor_id: str | None,
+    note: str | None,
+) -> ApprovalRow:
+    row = ApprovalRow(
+        approval_id=approval_id,
+        proposal_id=proposal_id,
+        proposal_version=proposal_version,
+        proposal_fingerprint=proposal_fingerprint,
+        input_fingerprint=input_fingerprint,
+        approved_at=approved_at,
+        correlation_id=correlation_id,
+        actor_id=actor_id,
+        note=note,
+    )
+    session.add(row)
+    session.flush()
+    return row
+
+
+def get_approval_by_proposal_id(session: Session, proposal_id: uuid.UUID) -> ApprovalRow | None:
+    return session.execute(
+        select(ApprovalRow).where(ApprovalRow.proposal_id == proposal_id)
+    ).scalar_one_or_none()
 
 
 # --- audit_events --------------------------------------------------------------------------
