@@ -1,6 +1,7 @@
-"""Tests for the representative sample datasets (docs/specs/sample-datasets.md).
+"""Tests for the representative sample datasets (docs/specs/sample-datasets.md,
+docs/specs/pilot-readiness.md).
 
-Covers tiny/normal/wheelchair_heavy/impossible -- the fast, default-CI tier. stress lives in
+Covers tiny/normal/wheelchair_heavy/impossible/pilot -- the fast, default-CI tier. stress lives in
 test_sample_data_stress.py, opt-in via the `benchmark` marker.
 """
 
@@ -9,10 +10,12 @@ from pathlib import Path
 
 import sample_data
 from dispatch_api.explanations import UnscheduledReasonCode, explain_result
+from dispatch_api.independent_validator import validate_schedule
+from dispatch_api.models import TripId
 from dispatch_api.optimizer import OptimizerInternalError, schedule
 from dispatch_api.validation import validate_scheduling_request
 
-_FAST_DATASETS = ["tiny", "normal", "wheelchair_heavy", "impossible"]
+_FAST_DATASETS = ["tiny", "normal", "wheelchair_heavy", "impossible", "pilot"]
 
 
 def test_sample_data_package_does_not_import_from_tests() -> None:
@@ -27,13 +30,14 @@ def test_sample_data_package_does_not_import_from_tests() -> None:
         )
 
 
-def test_dataset_registry_covers_all_five_names() -> None:
+def test_dataset_registry_covers_all_six_names() -> None:
     assert set(sample_data.DATASETS) == {
         "tiny",
         "normal",
         "wheelchair_heavy",
         "impossible",
         "stress",
+        "pilot",
     }
 
 
@@ -140,6 +144,43 @@ def test_impossible_exactly_one_contention_trip_scheduled() -> None:
     contenders = {"sample-trip-contention-a", "sample-trip-contention-b"}
     assert scheduled_ids <= contenders
     assert len(scheduled_ids) == 1
+
+
+def test_pilot_generation_is_deterministic() -> None:
+    first = sample_data.pilot.build_dataset()
+    second = sample_data.pilot.build_dataset()
+    assert first.request == second.request
+
+
+def test_pilot_overcapacity_trip_guaranteed_unscheduled() -> None:
+    """Single-cause, non-adversarial guarantee: wheelchair demand (3) exceeds every vehicle's
+    wheelchair_capacity (2) regardless of timing (docs/specs/pilot-readiness.md section 4)."""
+    dataset = sample_data.load_dataset("pilot")
+    result = schedule(dataset.request, dataset.travel_time_provider)
+    unscheduled_ids = {e.trip_id for e in result.exceptions}
+    assert "pilot-trip-wc-overcapacity" in unscheduled_ids
+
+
+def test_pilot_return_trip_relationship_present_and_canonically_valid() -> None:
+    dataset = sample_data.load_dataset("pilot")
+    trips_by_id = {t.trip_id: t for t in dataset.request.trips}
+    return_trip = trips_by_id[TripId("pilot-trip-return-leg")]
+    assert return_trip.return_trip_id == TripId("pilot-trip-return-outbound")
+    assert return_trip.return_trip_id in trips_by_id
+    # IV5's dangling-reference rule is a non-issue here since the referenced trip exists --
+    # confirmed structurally valid input, not merely absence of a validation error.
+    assert validate_scheduling_request(dataset.request) == []
+
+
+def test_pilot_independent_validator_reports_zero_violations() -> None:
+    """The crucial pilot requirement: zero independent-validator violations on the final
+    schedule, not merely "the optimizer returned without raising" (docs/specs/pilot-readiness.md
+    section 6)."""
+    dataset = sample_data.load_dataset("pilot")
+    result = schedule(dataset.request, dataset.travel_time_provider)
+    validation = validate_schedule(dataset.request, result, dataset.travel_time_provider)
+    assert validation.valid is True
+    assert validation.violations == ()
 
 
 def test_sample_dataset_modules_expose_build_dataset() -> None:

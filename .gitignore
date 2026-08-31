@@ -43,3 +43,4 @@ htmlcov/
 .coderouter/memory.db
 .coderouter/plans/
 .coderouter/runs/
+.gstack/

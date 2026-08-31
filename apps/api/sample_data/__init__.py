@@ -14,7 +14,7 @@ identity, not a competing one.
 
 from collections.abc import Callable
 
-from . import impossible, normal, stress, tiny, wheelchair_heavy
+from . import impossible, normal, pilot, stress, tiny, wheelchair_heavy
 from .types import DatasetExpectation, SampleDataset
 
 DATASETS: dict[str, Callable[[], SampleDataset]] = {
@@ -23,6 +23,7 @@ DATASETS: dict[str, Callable[[], SampleDataset]] = {
     "wheelchair_heavy": wheelchair_heavy.build_dataset,
     "impossible": impossible.build_dataset,
     "stress": stress.build_dataset,
+    "pilot": pilot.build_dataset,
 }
 
 
