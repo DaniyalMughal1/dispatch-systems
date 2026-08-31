@@ -7,6 +7,7 @@ import { useWorkspace } from "@/lib/state/useWorkspace";
 import { ApprovalPanel } from "./ApprovalPanel";
 import { ComparisonPicker } from "./ComparisonPicker";
 import { ComparisonView } from "./ComparisonView";
+import { ExportPanel } from "./ExportPanel";
 import { ImportErrorTable } from "./ImportErrorTable";
 import { ImportPanel } from "./ImportPanel";
 import { ImportSummary } from "./ImportSummary";
@@ -114,6 +115,20 @@ export function Workspace() {
                   </div>
                 ) : null}
               </div>
+              {state.approvals[inspectedProposal.proposal_id] ? (
+                <div>
+                  <ExportPanel
+                    proposal={inspectedProposal}
+                    status={state.requestStatus.export}
+                    onSubmit={workspace.submitExport}
+                  />
+                  {state.requestStatus.export === "error" && state.lastError ? (
+                    <div className="mt-3">
+                      <ErrorAlert error={state.lastError} />
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
               <div>
                 <OverrideForm
                   schedulingRequest={state.currentSchedulingRequest}

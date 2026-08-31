@@ -46,6 +46,7 @@ export interface WorkspaceState {
     compare: RequestStatus;
     override: RequestStatus;
     approve: RequestStatus;
+    export: RequestStatus;
   };
   lastError: ApiErrorInfo | null;
 }
@@ -67,6 +68,7 @@ export const INITIAL_WORKSPACE_STATE: WorkspaceState = {
     compare: "idle",
     override: "idle",
     approve: "idle",
+    export: "idle",
   },
   lastError: null,
 };

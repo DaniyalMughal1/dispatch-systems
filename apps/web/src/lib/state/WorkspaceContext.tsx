@@ -27,6 +27,9 @@ export type WorkspaceAction =
   | { type: "APPROVE_START" }
   | { type: "APPROVE_SUCCESS"; approval: ApprovalResponseDTO }
   | { type: "APPROVE_ERROR"; error: ApiErrorInfo }
+  | { type: "EXPORT_START" }
+  | { type: "EXPORT_SUCCESS" }
+  | { type: "EXPORT_ERROR"; error: ApiErrorInfo }
   | { type: "SELECT_INSPECTED"; proposalId: string }
   | { type: "SELECT_BASELINE"; proposalId: string | null }
   | { type: "SELECT_CANDIDATE"; proposalId: string | null };
@@ -104,6 +107,13 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
       };
     case "APPROVE_ERROR":
       return { ...setStatus(state, "approve", "error"), lastError: action.error };
+
+    case "EXPORT_START":
+      return setStatus(state, "export", "loading");
+    case "EXPORT_SUCCESS":
+      return setStatus(state, "export", "success");
+    case "EXPORT_ERROR":
+      return { ...setStatus(state, "export", "error"), lastError: action.error };
 
     case "SELECT_INSPECTED":
       return { ...state, inspectedProposalId: action.proposalId };

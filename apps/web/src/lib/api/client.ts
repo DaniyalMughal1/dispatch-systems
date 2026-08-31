@@ -5,15 +5,22 @@ import { ApiError, NetworkUnavailableError } from "./errors";
 type ErrorResponseDTO = components["schemas"]["ErrorResponseDTO"];
 
 /** The one place every `fetch` call in this app is made (docs/specs/frontend.md section 7/18,
- * test-list item 23). Every call goes through same-origin /api/..., proxied by next.config.ts's
- * rewrites() to the real backend -- the browser never sees the backend's real URL. */
-export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
-  let response: Response;
+ * test-list item 23; docs/specs/exports.md section 21). Every call goes through same-origin
+ * /api/..., proxied by next.config.ts's rewrites() to the real backend -- the browser never sees
+ * the backend's real URL. apiRequest() (below) is for JSON responses; apiFetch() is the shared
+ * primitive underneath it, also used directly by lib/api/exports.ts for a binary (ZIP) response
+ * apiRequest's own response.json() call cannot handle -- both funnel through this one fetch()
+ * call so the static "one HTTP boundary" tripwire (tests/static-checks.test.ts) still holds. */
+export async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
   try {
-    response = await fetch(`/api${path}`, init);
+    return await fetch(`/api${path}`, init);
   } catch {
     throw new NetworkUnavailableError();
   }
+}
+
+export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await apiFetch(path, init);
 
   let body: unknown;
   try {

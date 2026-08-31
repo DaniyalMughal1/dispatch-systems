@@ -5,6 +5,7 @@ import { useContext, useMemo } from "react";
 
 import { approveProposal, type ApproveProposalRequestDTO } from "@/lib/api/approval";
 import { ApiError, NetworkUnavailableError } from "@/lib/api/errors";
+import { downloadExportBundle, exportSchedule, type ExportRequestDTO } from "@/lib/api/exports";
 import { compareSchedules, generateSchedule, simulateSchedule } from "@/lib/api/schedules";
 import { importCsvBundle, type CsvFileSelection } from "@/lib/api/imports";
 import { simulateManualOverride, type ManualOverrideRequestDTO } from "@/lib/api/overrides";
@@ -108,6 +109,20 @@ export function useWorkspace() {
     onError: (error) => dispatch({ type: "APPROVE_ERROR", error: toErrorInfo(error) }),
   });
 
+  const exportMutation = useMutation({
+    mutationFn: async (args: {
+      proposalId: string;
+      request: ExportRequestDTO;
+      idempotencyKey: string;
+    }) => {
+      const bundle = await exportSchedule(args.proposalId, args.request, args.idempotencyKey);
+      downloadExportBundle(bundle);
+    },
+    onMutate: () => dispatch({ type: "EXPORT_START" }),
+    onSuccess: () => dispatch({ type: "EXPORT_SUCCESS" }),
+    onError: (error) => dispatch({ type: "EXPORT_ERROR", error: toErrorInfo(error) }),
+  });
+
   return useMemo(
     () => ({
       state,
@@ -119,6 +134,8 @@ export function useWorkspace() {
         overrideMutation.mutate({ proposalId, request, idempotencyKey }),
       submitApproval: (proposalId: string, request: ApproveProposalRequestDTO, idempotencyKey: string) =>
         approveMutation.mutate({ proposalId, request, idempotencyKey }),
+      submitExport: (proposalId: string, request: ExportRequestDTO, idempotencyKey: string) =>
+        exportMutation.mutate({ proposalId, request, idempotencyKey }),
       selectInspected: (proposalId: string) => dispatch({ type: "SELECT_INSPECTED", proposalId }),
       selectBaseline: (proposalId: string | null) => dispatch({ type: "SELECT_BASELINE", proposalId }),
       selectCandidate: (proposalId: string | null) => dispatch({ type: "SELECT_CANDIDATE", proposalId }),
@@ -131,6 +148,7 @@ export function useWorkspace() {
       compareMutation,
       overrideMutation,
       approveMutation,
+      exportMutation,
       dispatch,
     ],
   );
