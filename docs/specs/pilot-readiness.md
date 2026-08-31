@@ -2,11 +2,69 @@
 
 ## Status
 
-**DRAFT — not yet approved. Do not implement.** This is the first draft for the `pilot` stage
-(`docs/BUILD_PLAN.md` `current_stage: "pilot"`). This stage is a **readiness/verification** stage:
-it inventories what already exists, designs the evidence needed to close each still-open MVP
-pilot-gate checklist item, and proposes exactly one new small artifact (a representative dataset)
-plus one new report document. It does not propose new product capabilities.
+**APPROVED**, with the corrections below. Implementation is authorized, limited exactly to what
+section 26/"Implementation permission" describes: the representative dataset, pilot verification
+tests, `docs/PILOT_READINESS.md`, and only the smallest fix for a genuine blocking defect if one is
+found. This stage remains a **readiness/verification** stage — it is not broadened into feature
+development.
+
+## Approved decisions (governs everything below)
+
+- **Readiness-classification correction (supersedes section 24 as originally drafted)**: even if
+  every locally-runnable check passes, the correct classification is **CONDITIONALLY READY FOR
+  SUPERVISED PILOT — EXTERNAL VALIDATION REMAINING**, never a bare "READY FOR SUPERVISED PILOT,"
+  while real operator/dispatcher review, human comprehension review, and live Google Routes
+  verification remain open. Three-tier hierarchy, never collapsed: **TECHNICAL PILOT READINESS**
+  (provable locally) -> **SUPERVISED PILOT READINESS** (may be classified conditionally while
+  explicit external dependencies remain) -> **FULL MVP PILOT GATE COMPLETE** (requires every
+  literal BUILD_PLAN pilot-gate item satisfied). The `pilot` BUILD_PLAN stage is **not** closed by
+  this local verification pass while items 1, 7, and the human half of item 4 stay open.
+- **Q1 — Dataset composition approved**, expanded: ~25 trips, ~6 fixed pairings (20-30
+  trips/5-7 pairings target), inside the reliable medium-scale envelope, deliberately including
+  ambulatory trips, wheelchair trips, mixed vehicle types, capacity pressure, wheelchair-capacity
+  pressure, driver-qualification constraints, vehicle-availability constraints, driver-shift
+  constraints, pickup/dropoff windows, appointment-time pressure, >=1 `return_trip_id`
+  relationship, >=1 legitimate unscheduled trip arising from real contention/feasibility (never an
+  artificially invalid input), and >=1 late-but-scheduled trip **only if the optimizer naturally
+  produces one** under the designed data — never forced. If ~25/6 pushes solve behavior toward
+  instability, the dataset shrinks, not the optimizer's limits.
+- **Q2 — Manual-override scenario changed to a time-window override** (supersedes the original
+  draft's `TripExclusionOverride` choice): a realistic `TripPickupWindowOverride` on one
+  baseline-scheduled trip, tightened/shifted enough to meaningfully change the candidate schedule
+  (different assignment, changed timing, changed lateness, or another trip's scheduled/unscheduled
+  status flipping) — a `TripDropoffWindowOverride` is acceptable instead only if the final dataset
+  makes that materially more realistic/provable. The outcome is observed, never forced by changing
+  optimizer logic. `NOT_COMPARABLE` objective preference is still expected and required (input
+  fingerprint changes) — comparison semantics are not weakened.
+- **Q3 — Browser verification approved with a practical fallback**: use available browser/computer
+  tooling if connected; if unavailable, classify browser smoke as **NOT RUN — browser tooling
+  unavailable** (never invent a pass), citing the real Next.js/FastAPI/HTTP workflow and frontend
+  integration tests only as supporting evidence, never as a substitute PASS. No product code is
+  added merely because browser tooling is unavailable.
+- **Q4 — Readiness classification categories fixed**: `PASS`/`PASS WITH LIMITATION`/`BLOCKED`/
+  `NOT RUN` per item, and exactly one overall classification from (1) READY FOR SUPERVISED PILOT,
+  (2) CONDITIONALLY READY FOR SUPERVISED PILOT — EXTERNAL VALIDATION REMAINING, (3) NOT READY —
+  PRODUCT DEFECT. External dependencies (real operator data, dispatcher review, live Google
+  Routes) are never classified as product defects.
+- **Q5 — BUILD_PLAN's 7 literal pilot-gate items remain authoritative**, reconfirmed by a fresh
+  read before implementation (section 1). Existing future limitations elsewhere in BUILD_PLAN
+  (authenticated actor identity, routing-snapshot/freshness, proposal history/retrieval,
+  execution/write-back) are documented in the pilot report as known limitations, never treated as
+  new `pilot` checklist items.
+- **Real operator data item**: never marked complete using the synthetic dataset. The synthetic
+  dataset provides *representative technical rehearsal evidence only*. A precise external
+  follow-up is recorded (section 5): obtain anonymized/minimized representative operator data,
+  import it through the same connector, compare canonical fields/constraints/workflow assumptions,
+  review schedule/exceptions with an actual dispatcher/operator, record discrepancies and required
+  model changes. No real operator PII is ever stored in this repository.
+- **Dispatcher understandability split**: automated evidence may prove reason codes/structured
+  facts/deterministic explanation text exist, are exposed in the UI/export, contain no fabricated
+  causal claims, and that exported exceptions match the persisted proposal. Automation cannot prove
+  actual human comprehension — that pilot-gate item stays open until a real dispatcher/operator
+  reviews it.
+- **Live Google Routes**: no fake/mocked live-provider verification is run. This item is reported
+  as **BLOCKED — external credential unavailable**, with the concrete future smoke procedure
+  preserved (section 11) for when a key becomes available. No key is ever committed or stored.
 
 ---
 
@@ -47,11 +105,12 @@ surprise.
 
 ---
 
-## 2. "Pilot ready" — three separate definitions, never collapsed
+## 2. "Pilot ready" — a three-tier hierarchy, never collapsed
 
-### TECHNICALLY PILOT READY
+### TECHNICAL PILOT READINESS
 
-The deterministic core, application services, persistence, API, and frontend implement the full
+Can be proven **entirely locally**, without a real operator or a live Google Routes key. The
+deterministic core, application services, persistence, API, and frontend implement the full
 supported workflow correctly, verifiably, and safely on synthetic representative data, with:
 
 - Zero independently-validated hard-constraint violations on the pilot dataset's generated
@@ -63,20 +122,29 @@ supported workflow correctly, verifiably, and safely on synthetic representative
 - Explicit, accurate documentation of every known limitation (routing snapshot, auth, scale,
   proposal history, live-provider verification).
 
-This status can be reached **entirely from this repository and local tooling**, without a real
-operator or a live Google Routes key. It is what this stage can actually deliver.
+This is what this stage can actually deliver and is expected to fully achieve.
 
-### OPERATOR-VALIDATED
+### SUPERVISED PILOT READINESS
 
-A real dispatcher or operator has reviewed representative or actual scheduling scenarios and
-confirmed the assignments/exceptions/explanations match their real-world judgment, and/or
-anonymized real operator data has been run through the same workflow with comparable results.
-**Not achievable in this environment** (pilot-gate item 1, and half of item 4) — this document
-will not claim it, manufacture evidence for it, or check off the checklist items that require it.
+Builds on TECHNICAL PILOT READINESS. May be classified **conditionally** while explicit external
+dependencies remain open — this is the tier this stage's evidence, if everything local passes,
+actually reaches: **CONDITIONALLY READY FOR SUPERVISED PILOT — EXTERNAL VALIDATION REMAINING**
+(section 24). It does not require real operator data, dispatcher review, or a live Google Routes
+key to *reach this tier* — those are the explicit, named, tracked dependencies that keep it
+"conditional" rather than unconditional.
 
-### PRODUCTION READY
+### FULL MVP PILOT GATE COMPLETE
 
-Everything above, plus: authenticated actor identity (not `NULL` `actor_id`), a resolved
+Requires **every literal BUILD_PLAN pilot-gate item** to be satisfied — all 7 items from section 1,
+including real operator data/dispatcher review (item 1), human dispatcher comprehension review
+(the human half of item 4), and live Google Routes verification (item 7). **Not achievable in this
+environment.** This document will not claim it, manufacture evidence for it, or check off the
+checklist items that require it. Reaching this tier is what allows the `pilot` BUILD_PLAN stage
+itself to close (section 27) — this stage's local verification pass does not close the stage while
+this tier is unreached.
+
+Separately, **PRODUCTION READY** (a distinct, later concern, not part of this three-tier pilot
+hierarchy) additionally requires: authenticated actor identity (not `NULL` `actor_id`), a resolved
 routing-freshness/snapshot binding before any execution/write-back capability exists, a connected
 and vetted outbound write-back adapter, access control, and real-world operational scale
 validation beyond the synthetic benchmark tiers. **Explicitly out of scope for this stage** — the
@@ -85,7 +153,7 @@ order, per BUILD_PLAN.
 
 ### What must be true before a first *supervised* pilot can start
 
-- **TECHNICALLY PILOT READY** is achieved (this stage's actual deliverable).
+- **TECHNICAL PILOT READINESS** is achieved (this stage's actual deliverable).
 - The live Google Routes gate (item 7) is either satisfied with a real key, or the pilot explicitly
   runs on the deterministic/mocked travel provider with that limitation disclosed to the operator
   before the session — never silently.
@@ -186,9 +254,18 @@ stress dataset:
   already uses for its "guarantee 2," reused standalone without the adversarial simultaneous-pickup
   pigeonhole construction).
 - **One `return_trip_id` pair**: an outbound trip and a same-day return trip, linked, to exercise a
-  field no existing dataset uses at all.
-- Standard AMBULATORY/WHEELCHAIR vehicle-type and qualification constraints throughout (reuses
-  `normal`'s established vehicle/driver construction).
+  field no existing dataset uses at all. The pair is canonically valid (a real return leg with its
+  own feasible pickup window after the outbound trip's dropoff) — no new scheduling rule beyond
+  existing `return_trip_id`/IV5 semantics is introduced.
+- Standard AMBULATORY/WHEELCHAIR vehicle-type and driver-qualification constraints throughout
+  (reuses `normal`'s established vehicle/driver construction: `WHEELCHAIR_SERVICE`-qualified
+  drivers paired only with `WHEELCHAIR` vehicles), plus each pairing's `Driver.shift`/
+  `Vehicle.availability_window` bounding when trips can be served, exactly as every existing
+  dataset already models.
+- **No trip is forced to be late.** If the optimizer's own SO2 pass naturally produces >=1
+  scheduled trip with `lateness_seconds > 0` under this data, that is recorded honestly as
+  observed evidence; if it does not, the pilot report says so honestly rather than manufacturing
+  one.
 
 New files, mirroring the existing five datasets' exact pattern:
 `apps/api/sample_data/pilot.py` (typed builder, `SampleDataset`/`DatasetExpectation`),
@@ -210,6 +287,19 @@ synthetic datasets are **not** a substitute. This stage:
   data" explicitly, every time the dataset is referenced.
 - **Will** leave pilot-gate item 1 (and the human-comprehension half of item 4) unchecked and
   explicitly flagged as requiring real operator/dispatcher engagement this stage cannot supply.
+
+**Precise external follow-up requirement, recorded in `docs/PILOT_READINESS.md`** for whoever
+executes it later:
+
+1. Obtain anonymized/minimized representative operator data (no real passenger PII).
+2. Import it through the same `dispatch_api.connectors.csv` connector this stage already exercises
+   — no separate ingestion path.
+3. Compare canonical fields/constraints/workflow assumptions against what the synthetic `pilot`
+   dataset assumed (vehicle-type taxonomy, qualification vocabulary, capacity ranges, realistic
+   trip volume/timing distribution).
+4. Review the resulting schedule/exceptions with an actual dispatcher/operator.
+5. Record discrepancies and any required model changes as their own follow-up decision(s) — not
+   implemented speculatively now.
 
 If a real anonymized dataset or dispatcher becomes available later, that is new evidence for a
 **future** pass at this same checklist item — not something this stage can manufacture.
@@ -276,13 +366,15 @@ job stays with `test_constraints.py`.
 
 ## 8. Manual override pilot scenario
 
-**Chosen override**: `TripExclusionOverride` on the pilot dataset's `return_trip_id`-linked return
-trip. Rationale: exclusion is the override type most likely to visibly change downstream
-scheduling (removing a trip changes vehicle/driver load, unlike e.g. widening a pickup window by a
-few minutes, which may not change the optimal assignment at all) — and it also exercises the
-existing "a dangling `return_trip_id` reference is caught by `validate_scheduling_request()` IV5,
-never silently repaired" guarantee on the *other* trip in the pair, since the excluded trip's
-partner still references it.
+**Chosen override (Q2 — revised from the original draft's exclusion choice): a realistic
+`TripPickupWindowOverride`** on one baseline-scheduled trip, shifted/tightened just enough to
+meaningfully change the candidate schedule — a different assignment, changed pickup/dropoff
+timing, changed lateness, or another trip's scheduled/unscheduled status flipping.
+`TripDropoffWindowOverride` is the accepted fallback only if the final `pilot` dataset makes a
+dropoff-window change materially more realistic or easier to prove once the dataset's actual
+solved schedule is in hand. Whichever is used, the specific target trip and the exact new window
+are chosen only after the baseline pilot proposal is generated and inspected — never designed
+blind, and never by changing optimizer logic to force a particular outcome.
 
 Verified directly (mirrors existing `test_overrides.py`/`test_export_router.py` assertions, no new
 mechanism):
@@ -629,26 +721,25 @@ Every row uses exactly one of: **PASS**, **PASS WITH LIMITATION**, **BLOCKED**, 
 
 ## 24. Readiness classification rules
 
-- **A. READY FOR SUPERVISED PILOT**: every pilot-gate item achievable without real operator
-  data/a live API key is PASS or PASS WITH LIMITATION, and every genuinely external requirement
-  (items 1, 7, and the human half of item 4) is explicitly reported as its own tracked, open item
-  — not silently required for an "A" classification, since BUILD_PLAN's own item 1 and 7 language
-  makes clear those are pre-conditions for specific claims ("before any pilot or production
-  workflow relies on `GoogleRoutesTravelTimeProvider`"), not for the supervised-pilot session
-  itself, **provided** the pilot explicitly runs on the deterministic travel provider with that
-  limitation disclosed up front (section 2's "what must be true").
-- **B. CONDITIONALLY READY — external verification remaining**: used specifically when the pilot
-  intends to rely on the real Google Routes provider before or during the session, and no key is
-  available — that specific claim cannot be made yet, though the rest of the system is otherwise
-  ready.
-- **C. NOT READY — product defect**: any genuine bug found during verification that blocks a
-  pilot-gate item and has not yet been fixed (see section 25's bug policy).
+Per-item results use exactly one of: `PASS`, `PASS WITH LIMITATION`, `BLOCKED`, `NOT RUN`. Exactly
+one overall classification is chosen from:
 
-Given this environment has no live Google Routes key and no real operator/dispatcher, the expected
-outcome if every locally-runnable check passes is: **A. READY FOR SUPERVISED PILOT run on the
-deterministic/mocked travel provider, with pilot-gate items 1 and 7 (and the human half of item 4)
-explicitly tracked as still-open, external-dependency items** — not a full BUILD_PLAN stage
-closeout, since BUILD_PLAN's own pilot-gate checklist cannot be fully checked off without those.
+1. **READY FOR SUPERVISED PILOT** — used only if *every* pilot-gate prerequisite required before a
+   pilot can start is genuinely satisfied, with no explicit external dependency still open.
+2. **CONDITIONALLY READY FOR SUPERVISED PILOT — EXTERNAL VALIDATION REMAINING** — used if all
+   software/local verification passes but one or more explicit external/operator checks remain
+   (real operator data/dispatcher review, human comprehension review, live Google Routes). This is
+   the tier SUPERVISED PILOT READINESS (section 2) actually describes.
+3. **NOT READY — PRODUCT DEFECT** — used only if a genuine product correctness/safety defect
+   blocks the workflow (section 25's bug policy). External dependencies are never classified this
+   way.
+
+Given this environment has no live Google Routes key and no real operator/dispatcher, **the
+expected outcome if every locally-runnable check passes is classification 2: CONDITIONALLY READY
+FOR SUPERVISED PILOT — EXTERNAL VALIDATION REMAINING**, with pilot-gate items 1 and 7 (and the
+human half of item 4) explicitly reported as the exact remaining blockers to classification 1 and
+to FULL MVP PILOT GATE COMPLETE (section 2). This is **not** a full BUILD_PLAN stage closeout —
+the `pilot` stage itself stays open while those items remain (section 27).
 
 ---
 
