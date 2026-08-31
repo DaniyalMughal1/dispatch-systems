@@ -77,8 +77,20 @@ must be read when relevant. Never copy their contents here or create a competing
   frontend makes itself. Forced assignment, locked pairings, exact-pickup-time locks, and new-trip
   creation remain explicitly unsupported. Verified against a real local PostgreSQL instance (migration
   cycle, foreign-key enforcement, atomic persistence, idempotency replay/conflict, rollback-orphan
-  behavior). Active stage is now `approval-workflow`; no work on it or any later stage is authorized
-  without a new approved spec.
+  behavior). The `approval-workflow` stage is also now complete: a new `approvals` table
+  (`approval_id`, `proposal_id` `UNIQUE`, `proposal_version`, `proposal_fingerprint`,
+  `input_fingerprint`, `approved_at`, `correlation_id`, `actor_id` always `NULL`, `note`) backs
+  `POST /v1/schedules/{proposal_id}/approve`. `approve_proposal()`/`check_proposal_approval()`/
+  `require_exact_proposal_approval()` (deliberately not named `require_valid_approval`, to avoid
+  implying execution authorization) require BOTH `proposal_fingerprint` and `input_fingerprint` to
+  match before approving. This proves only that a human approved this exact persisted proposal --
+  it does not prove operational/execution readiness; routing/external-data freshness is still
+  unbound (`TravelEstimate`/provider identity are still never persisted). Both generated and
+  simulated proposals are approvable; one approval per proposal, enforced by a `UNIQUE(proposal_id)`
+  constraint, with no revoke/history endpoint. `Idempotency-Key` is required. Verified against a
+  real local PostgreSQL instance (migration cycle, FK/UNIQUE enforcement, atomic persistence,
+  idempotency replay/conflict, rollback-orphan behavior; 20/20 `live_db` tests). Active stage is now
+  `exports`; no work on it or any later stage is authorized without a new approved spec.
 - Existing scheduling foundation: typed models, IV1-IV9 validation, travel abstraction,
   HC1-HC13, `evaluate_pairing_sequence`, the deterministic CP-SAT optimizer, and the explanations
   layer.

@@ -192,8 +192,17 @@ no-I/O function applying one of nine approved typed override changes to a baseli
 /v1/schedules/{proposal_id}/overrides/simulate`, which re-simulates via the existing, unmodified
 `simulate_schedule()` and atomically persists the new simulation proposal, a `manual_overrides`
 trace row, and an audit event on success only -- `Idempotency-Key` is required on this endpoint;
-comparison against the baseline stays the existing, separate `/compare` call. The
-active marker is now `approval-workflow`, but that stage — or any agent-ready service, connector, or
+comparison against the baseline stays the existing, separate `/compare` call. The approval-workflow
+stage is also complete: a new `approvals` table (`proposal_id UNIQUE`, `proposal_fingerprint`,
+`input_fingerprint`, `approved_at`, `correlation_id`, `actor_id` always `NULL`, `note`) backs `POST
+/v1/schedules/{proposal_id}/approve`; the service functions `approve_proposal()`/
+`check_proposal_approval()`/`require_exact_proposal_approval()` require both `proposal_fingerprint`
+and `input_fingerprint` to match before approving, proving only that a human explicitly approved
+this exact persisted proposal and never that it is safe to execute -- a routing/external-data
+snapshot still does not exist anywhere. Both generated and simulated proposals are approvable; one
+approval per proposal (`UNIQUE(proposal_id)`); `Idempotency-Key` is required; no revoke/history
+endpoint exists. The
+active marker is now `exports`, but that stage — or any agent-ready service, connector, or
 later stage — is not authorized without its own approved spec.
 
 Planning reads `docs/PROJECT_DECISIONS.md` alongside the active `docs/BUILD_PLAN.md` stage and

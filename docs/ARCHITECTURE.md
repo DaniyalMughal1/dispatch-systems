@@ -76,9 +76,19 @@ atomically persists the new simulation proposal, a `manual_overrides` trace row,
 on success only; `Idempotency-Key` is required on this endpoint; comparison against the baseline
 stays the existing, separate `/compare` call. Forced assignment, locked pairings, exact-pickup-time
 locks, and new-trip creation remain explicitly unsupported. See `docs/PROJECT_DECISIONS.md`'s
-"Manual overrides" section. `docs/BUILD_PLAN.md`'s active stage is now `approval-workflow`.
+"Manual overrides" section. The approval-workflow stage is also complete: a new `approvals` table
+(`proposal_id UNIQUE`, `proposal_fingerprint`, `input_fingerprint`, `approved_at`, `correlation_id`,
+`actor_id` always `NULL`, `note`) backs `POST /v1/schedules/{proposal_id}/approve`. The service
+functions `approve_proposal()`/`check_proposal_approval()`/`require_exact_proposal_approval()`
+require both `proposal_fingerprint` and `input_fingerprint` to match before approving -- this proves
+only that a human explicitly approved this exact persisted proposal, never that it is safe to
+execute; a routing/external-data snapshot still does not exist anywhere (`TravelEstimate`/provider
+identity are never persisted). Both generated and simulated proposals are approvable; one approval
+per proposal (`UNIQUE(proposal_id)`); no revoke/history endpoint exists. `Idempotency-Key` is
+required. See `docs/PROJECT_DECISIONS.md`'s "Approval workflow" section. `docs/BUILD_PLAN.md`'s
+active stage is now `exports`.
 
-A production vendor connector, approval store, agent tool interface, or MCP server does not exist
+A production vendor connector, an operational-readiness/routing-freshness gate, agent tool interface, or MCP server does not exist
 yet, and no authenticated caller identity exists (every audit record's, including `manual_overrides`
 rows', `actor_id` is `NULL`). The operator frontend (`apps/web`) exists but is intentionally
 minimal: no route-per-step navigation, no proposal history/retrieval, and no general in-app editing

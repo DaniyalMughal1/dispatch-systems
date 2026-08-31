@@ -18,7 +18,7 @@ Keep stage IDs stable because the supervisor validates roadmaps against this blo
 ```json supervisor-build-plan
 {
   "version": 1,
-  "current_stage": "approval-workflow",
+  "current_stage": "exports",
   "stages": [
     {"id": "phase-0", "title": "Repository foundation", "status": "complete", "summary": "Repository, backend tooling, governing rules, product context, architecture record, and development workflow."},
     {"id": "phase-1", "title": "Supervisor workflow", "status": "complete", "summary": "Bounded orchestration, risk routing, human approval, validation, review, commit, state, and context/decision caches."},
@@ -39,7 +39,7 @@ Keep stage IDs stable because the supervisor validates roadmaps against this blo
     {"id": "csv-import", "title": "CSV import connector", "status": "complete", "summary": "dispatch_api.connectors.csv.import_csv_bundle maps a fixed-schema CSV bundle (metadata/trips/vehicles/drivers/pairings, optional vehicle_type_compatibility) into the existing canonical SchedulingRequest via a two-pass structural-then-canonical design, returning typed row/import-level errors and typed ImportProvenance/RowProvenance -- durable persistence of that provenance is not part of this stage (no caller exists yet); see docs/PROJECT_DECISIONS.md's \"CSV import connector\" section."},
     {"id": "frontend", "title": "Operator frontend", "status": "complete", "summary": "apps/web (Next.js/App Router) is a single-workspace operator UI over dispatch_api.api: import CSV -> review validity -> generate/simulate -> inspect schedule/unscheduled explanations -> re-import modified data -> simulate -> compare. Adds POST /v1/imports/csv as a thin adapter over the already-approved CSV connector, plus a path-aware request-size fix (existing 5MB scheduling limit unchanged; a new, separate 32 MiB limit for the import endpoint only). Workspace state is fully ephemeral (no browser storage of scheduling data); no proposal history/retrieval UI exists. See docs/PROJECT_DECISIONS.md's \"Operator frontend\" section for the complete settled design."},
     {"id": "manual-overrides", "title": "Manual overrides", "status": "complete", "summary": "dispatch_api.overrides.apply_manual_overrides (pure, no I/O, no optimizer call) applies one of nine approved typed override changes to a baseline's reconstructed SchedulingRequest, producing a derived request -- never mutating the baseline or any SchedulingResult. POST /v1/schedules/{proposal_id}/overrides/simulate reconstructs the trusted baseline from persisted canonical JSON, applies the override, re-simulates via the existing unmodified simulate_schedule() (never generate_schedule()), and persists the resulting simulation proposal plus a manual_overrides trace row on success only (rejected attempts get a best-effort audit_events row, no manual_overrides row). Idempotency-Key is required on this endpoint (modified from the draft spec's optional recommendation). Comparison against the baseline stays a separate, already-existing /compare call the frontend makes itself. Verified against a real local PostgreSQL instance: migration cycle, FK enforcement, atomic persistence, idempotency replay/conflict, and rollback-orphan behavior all pass (11/11 live_db tests). See docs/PROJECT_DECISIONS.md's \"Manual overrides\" section for the complete settled design."},
-    {"id": "approval-workflow", "title": "Operational approval", "status": "planned", "summary": "Bind explicit human approval to the exact proposal and input/data version before any consequential action."},
+    {"id": "approval-workflow", "title": "Operational approval", "status": "complete", "summary": "dispatch_api.services.approval (approve_proposal/check_proposal_approval/require_exact_proposal_approval) binds explicit human approval to one exact, immutable, already-computed proposal -- proposal_id + proposal_version + proposal_fingerprint + input_fingerprint. POST /v1/schedules/{proposal_id}/approve requires both expected_proposal_fingerprint and expected_input_fingerprint to match the canonical persisted proposal (never recomputes or reruns anything), requires Idempotency-Key (422 IDEMPOTENCY_KEY_REQUIRED if absent), and allows at most one approval per proposal (proposal_id UNIQUE, 409 PROPOSAL_ALREADY_APPROVED on a second attempt). Both generated and simulated proposals may be approved; approval never changes kind -- a simulated-and-approved proposal still shows 'Simulation — not executed' alongside 'Approved'. Proves ONLY exact proposal approval, never operational/execution readiness: no routing/external-data snapshot is bound (TravelEstimate values, provider identity, and routing freshness are not persisted anywhere), so this closeout explicitly does not satisfy the routing-snapshot half of the still-open 'bind proposal_fingerprint and routing-snapshot versions' checklist item below. Verified against a real local PostgreSQL instance: migration cycle, FK and UNIQUE-constraint enforcement, atomic persistence, idempotency replay/conflict, duplicate-approval conflict, and rollback-orphan behavior all pass (20/20 live_db tests). See docs/PROJECT_DECISIONS.md's \"Approval workflow\" section for the complete settled design."},
     {"id": "exports", "title": "Exports and approved write-back port", "status": "planned", "summary": "Export approved schedules and define the guarded connector port for later system write-back."},
     {"id": "pilot", "title": "MVP pilot readiness", "status": "planned", "summary": "Verify the human workflow end to end with representative or pilot operator data and acceptance criteria."},
     {"id": "access-control", "title": "External client access control", "status": "planned", "summary": "Add authentication, scoped authorization, tenant isolation as required, rate limits, and credential lifecycle for non-UI callers."},
@@ -53,9 +53,9 @@ Keep stage IDs stable because the supervisor validates roadmaps against this blo
 
 Phase 3D, the optimization-quality closeout, the explanations stage, the sample-datasets stage, the
 independent-validator stage, the travel-provider stage, the application-services stage, the
-simulation stage, the api stage, the database stage, the csv-import stage, the frontend stage, and
-the manual-overrides stage are all complete. `approval-workflow` is the active build-plan stage. The
-repository contains typed models, IV1-IV9, HC1-HC13, `TravelTimeProvider`, `evaluate_pairing_sequence`,
+simulation stage, the api stage, the database stage, the csv-import stage, the frontend stage, the
+manual-overrides stage, and the approval-workflow stage are all complete. `exports` is the active
+build-plan stage. The repository contains typed models, IV1-IV9, HC1-HC13, `TravelTimeProvider`, `evaluate_pairing_sequence`,
 `dispatch_api.optimizer.schedule`, `dispatch_api.explanations.explain_result`, the `sample_data`
 representative-dataset package, `dispatch_api.independent_validator`,
 `dispatch_api.production_travel`, `dispatch_api.services`, `dispatch_api.api`,
@@ -519,6 +519,75 @@ representative-dataset package, `dispatch_api.independent_validator`,
   authorized `DISPATCH_GOOGLE_ROUTES_API_KEY`) -- the pre-existing live-provider MVP-pilot-gate
   requirement remains unchecked, unchanged by this stage. No bug was found in any other,
   previously-closed stage.
+- Approval-workflow closeout is accepted on this basis: `dispatch_api.services.approval` adds
+  `approve_proposal()`/`check_proposal_approval()`/`require_exact_proposal_approval()`, binding
+  explicit human approval to one exact, immutable, already-computed proposal --
+  `proposal_id` + `proposal_version` + `proposal_fingerprint` + `input_fingerprint`. **This closes
+  "exact proposal approval" only, never "operational/execution readiness"** -- every function's own
+  docstring, this closeout, and `docs/PROJECT_DECISIONS.md`'s "Approval workflow" section state the
+  distinction explicitly: approval does not prove routing conditions remain current, that the
+  original `TravelEstimate` inputs are still applicable, that live operational data has not
+  changed, or that a proposal is safe to write back anywhere -- no such capability exists yet (see
+  the still-unchecked routing/external-data-freshness item below, carried forward unchanged in
+  substance from before this stage). `approve_proposal()` compares only caller-supplied expected
+  `proposal_fingerprint`/`input_fingerprint` against the canonical persisted `ProposalRow` -- it
+  never recomputes the proposal, never trusts client-submitted schedule data, never reruns
+  optimization or simulation, and never derives proposal identity from frontend state. `POST
+  /v1/schedules/{proposal_id}/approve` requires both expected fingerprints, requires
+  `Idempotency-Key` (a dedicated `422 IDEMPOTENCY_KEY_REQUIRED`, not the generic schema-error
+  code), and allows at most one approval per proposal (`approvals.proposal_id UNIQUE`, database-
+  authoritative, `409 PROPOSAL_ALREADY_APPROVED` on a second deliberate attempt -- no
+  multi-approver/quorum semantics exist). A successful approval atomically commits the `approvals`
+  row, a `proposal_approved` audit event, and idempotency settlement together; any persistence
+  failure rolls back with no orphan approval row and no falsely-settled idempotency state. Both
+  `kind="generated"` and `kind="simulated"` proposals may be approved; approval never changes
+  `kind` -- a simulated-and-approved proposal still shows "Simulation — not executed" alongside
+  "Approved." Approval is an immutable historical fact scoped to exactly one proposal, never
+  mutated or deleted, and never carries forward: a new `/generate`/`/simulate` call, a manual
+  override's resulting simulation, and a CSV-re-import-driven regeneration each mint a fresh
+  `proposal_id` with no approval of their own by construction -- directly regression-tested, not
+  merely asserted -- so this closeout satisfies both "require explicit human approval for the exact
+  proposal and data version" and "invalidate approval when a proposal or relevant source data
+  changes" in the master checklist below (the second is satisfied structurally -- there is no
+  revoke/mutation mechanism because a changed proposal never had an approval to invalidate in the
+  first place). `audit_events`' existing schema is unchanged; no fake actor identity was
+  introduced -- `actor_id` stays `NULL` on every `approvals` row, since no authentication exists
+  yet. `apps/web` adds a deliberate two-step "Approve this proposal" confirmation (exact
+  `proposal_id`, kind, and abbreviated proposal/input fingerprints shown before submitting) with a
+  client-generated idempotency key; no "Executed"/"Dispatched"/"Live"/"Sent" language exists
+  anywhere, and no automatic approval is triggered by generation, simulation, comparison, manual
+  override, or CSV import. **Verification**: 13 pure approval tests and 19 HTTP integration tests
+  pass; full backend suite 487 passed, 29 deselected (`benchmark`/`live_provider`/`live_db`); `ruff
+  format --check`/`ruff check`/`mypy` all clean across 109 source files; 47/47 frontend tests pass
+  across 12 files; ESLint/`tsc --noEmit`/`next build` all clean. **PostgreSQL verification, run
+  specifically before this closeout**: against a real temporary local PostgreSQL 17 instance,
+  20/20 opt-in `live_db` tests pass (9 new approval tests + 6 manual-overrides + 5 pre-existing),
+  proving the `0002` -> `0003` -> `0002` -> `0003` migration cycle, real foreign-key and
+  `UNIQUE`-constraint enforcement on `approvals` (both unprovable on SQLite's default-off FK
+  enforcement/untested-constraint path), atomic four-part persistence on a successful approval,
+  idempotency replay/conflict behavior, a duplicate-approval conflict against real persisted
+  PostgreSQL data, and a forced mid-persistence failure rolling back with no orphan row.
+  **Migration-test maintenance, not a manual-overrides regression**: an existing
+  `test_manual_overrides_postgres.py` test assumed the Alembic head was still `0002`; adding `0003`
+  correctly invalidated that assumption (its `downgrade(-1)` no longer reached "no
+  `manual_overrides`" -- it now lands on `0002`, which still correctly has it). Fixed by targeting
+  the exact `0001<->0002` transition by explicit revision id rather than relying on `head`/`-1`,
+  insulating the test from however many later migrations exist -- ordinary test maintenance caused
+  by normal migration-chain growth, not a defect in any previously-closed stage's own product code.
+  **Benchmark status, stated precisely**: this stage introduced no optimizer/constraint/travel
+  changes and the benchmark suite was not run this stage -- no benchmark claim is made, and none
+  should be inferred from the prior manual-overrides stage's own recorded flakiness. **Routing/
+  external-data gap, restated precisely, not solved here**: current approval binds the exact
+  persisted proposal, its exact `proposal_fingerprint`, and its exact `input_fingerprint`/
+  `SchedulingRequest` identity. It does **not** bind any `TravelEstimate` snapshot, provider-cache
+  state, provider response provenance, or current routing freshness -- `proposal_fingerprint`
+  identifies the computed schedule, not the external routing inputs that produced it, and identical
+  `SchedulingRequest` content could still produce a different proposal later if travel estimates
+  change. This is known and intentionally deferred, not overlooked -- see the still-unchecked
+  checklist item immediately below, which this stage does not close. No live-browser click-through
+  was performed (same pre-existing environment reason as the manual-overrides stage); the
+  `/generate`/`/simulate`/`/approve` round trip is proven hermetically via the full backend/frontend
+  test suites instead. No bug was found in any other, previously-closed stage.
 
 ## Master checklist
 
@@ -575,8 +644,10 @@ without its own approved spec and the workflow approval gate.
   — `ProposalLike`, `ProposalComparison`, `ProposalCompatibility`, `ProposalMetrics`/
   `ProposalMetricsDelta`, `ObjectivePreferenceResult`, `AssignmentChange`, `ExceptionChange`, and
   their typed codes; see `docs/specs/simulation-comparison.md`).
-- [ ] Define typed commands/results for request approval — not built this stage; deferred to the
-  `approval-workflow` stage.
+- [x] Define typed commands/results for request approval (`dispatch_api.services.approval_types` —
+  `ApprovalId`, `ApprovalFact`, `ApprovalMismatchCode`, `ProposalApprovalCheck`; built in the
+  `approval-workflow` stage). Proves only that a human approved an exact persisted proposal —
+  no typed execution-outcome command/result exists, since no execution capability exists yet.
 - [x] Add small application services around those use cases (`dispatch_api.services`). Services
   orchestrate only — HC1-HC13, SO1/SO2, routing-vendor detail, and explanation generation all stay
   exactly where they already lived; no business logic moved into this layer.
@@ -630,8 +701,9 @@ without its own approved spec and the workflow approval gate.
   per HTTP outcome). `actor_id` is truthfully `NULL` — no authenticated caller identity exists yet —
   and no `approval`/`execution outcome` fact is recorded, since neither capability exists yet.
 - [ ] Record approval and execution-outcome audit facts, and distinguish approval/execution IDs from
-  request/operation IDs — not applicable yet; both require the `approval-workflow` stage's actual
-  approval/execution capability to exist first.
+  request/operation IDs — the approval half is now satisfied (`proposal_approved` `audit_events`
+  rows, keyed by the distinct `approval_id`, built in the `approval-workflow` stage); this item
+  stays unchecked because the execution-outcome half still has no capability to audit.
 - [x] Make generate/simulate retries idempotent (`Idempotency-Key` header; the database's own unique
   constraint and a conditional settlement update are the sole concurrency authority, verified on
   SQLite and a real local PostgreSQL instance) and keep request identity (`Correlation-ID`) fully
@@ -707,15 +779,33 @@ without its own approved spec and the workflow approval gate.
   locks were analyzed and explicitly left unsupported (`422 OVERRIDE_UNSUPPORTED`) -- they need new
   solver-side logic, not just a `SchedulingRequest` field change, and are not approved here. Adding
   them later requires its own approved spec.
-- [ ] Require explicit human approval for the exact proposal and data version.
-- [ ] Invalidate approval when a proposal or relevant source data changes.
+- [x] Require explicit human approval for the exact proposal and data version
+  (`POST /v1/schedules/{proposal_id}/approve`, requiring both `expected_proposal_fingerprint` and
+  `expected_input_fingerprint` to match the canonical persisted proposal; see the approval-workflow
+  closeout above). Proves only exact proposal approval -- never operational/execution readiness;
+  see the still-unchecked item immediately below for what remains open.
+- [x] Invalidate approval when a proposal or relevant source data changes -- satisfied
+  structurally, not by a revoke/mutation mechanism: `approvals.proposal_id` is `UNIQUE` and scoped
+  to one immutable proposal, and every proposal derived from changed input (a new `/generate`/
+  `/simulate` call, a manual override's resulting simulation, a CSV-re-import-driven regeneration)
+  mints a fresh `proposal_id` with no approval of its own by construction -- directly
+  regression-tested. No approval row is ever mutated or deleted merely because something newer
+  exists.
 - [ ] Bind every persisted/approved operational proposal to its exact `proposal_fingerprint` and the
   relevant persisted input/external-data/routing-snapshot versions so approval cannot be reused
-  after the proposal or underlying operational data changes. `proposal_fingerprint`
-  (`dispatch_api.services.fingerprint.compute_proposal_fingerprint`) exists now; complete
-  external-data/routing-version binding does not — no persisted routing snapshot, provider cache
-  state, or vendor response provenance is captured anywhere yet. Current fingerprints must not be
-  described as complete operational reproducibility or audit proof until this binding exists.
+  after the proposal or underlying operational data changes. `proposal_fingerprint` and
+  `input_fingerprint` are now durably bound to an immutable human-approval record
+  (`approvals`, the approval-workflow stage) -- but complete external-data/routing-version binding
+  still does not exist: no persisted routing snapshot, `TravelEstimate` snapshot, provider cache
+  state, or vendor response provenance is captured anywhere yet. `proposal_fingerprint` identifies
+  the computed schedule, not the external routing inputs that produced it -- identical
+  `SchedulingRequest` content could still produce a different proposal later if travel estimates
+  change. Current fingerprints and approvals must not be described as complete operational
+  reproducibility, execution-readiness, or audit proof until this binding exists. Before any
+  approved proposal can drive consequential operational execution/write-back/export, define and
+  enforce the required external-data/routing freshness or persisted snapshot binding so exact
+  human approval is not misrepresented as proof that the underlying routing conditions remain
+  current.
 - [ ] Export approved schedules and exception reports in an operator-usable format.
 - [ ] Define, but do not yet connect, a guarded outbound connector port that accepts only approved
   commands and returns typed execution/reconciliation results.
@@ -767,37 +857,48 @@ without its own approved spec and the workflow approval gate.
 
 ## Explicitly not in scope for the current stage
 
-The `api`, `database`, `csv-import`, `frontend`, and `manual-overrides` stages are complete.
-Persistence exists for `scheduling_requests`/`proposals`/`idempotency_records`/`audit_events`
-(`docs/specs/database-persistence-completion.md`) plus `manual_overrides`
-(`docs/specs/manual-overrides.md`); the first inbound connector, `dispatch_api.connectors.csv`, maps
-a fixed-schema CSV bundle into the existing canonical `SchedulingRequest` with typed row/import
-errors and typed (not yet durably persisted) provenance (`docs/specs/csv-import.md`); `apps/web` is
-a single-page operator workspace over the existing `dispatch_api.api` contracts, with one new thin
-adapter endpoint (`POST /v1/imports/csv`), a "Simulate change" manual-override form, and no proposal
-history/retrieval UI (`docs/specs/frontend.md`, `docs/specs/manual-overrides.md`). The newly active
-`approval-workflow` stage's exact scope is not yet defined by an approved spec and is not authorized
-to begin without one. Until that spec exists, the following remain out of scope regardless of stage:
+The `api`, `database`, `csv-import`, `frontend`, `manual-overrides`, and `approval-workflow` stages
+are complete. Persistence exists for `scheduling_requests`/`proposals`/`idempotency_records`/
+`audit_events` (`docs/specs/database-persistence-completion.md`) plus `manual_overrides`
+(`docs/specs/manual-overrides.md`) and `approvals` (`docs/specs/approval-workflow.md`); the first
+inbound connector, `dispatch_api.connectors.csv`, maps a fixed-schema CSV bundle into the existing
+canonical `SchedulingRequest` with typed row/import errors and typed (not yet durably persisted)
+provenance (`docs/specs/csv-import.md`); `apps/web` is a single-page operator workspace over the
+existing `dispatch_api.api` contracts, with one new thin adapter endpoint (`POST /v1/imports/csv`),
+a "Simulate change" manual-override form, a deliberate "Approve this proposal" confirmation, and no
+proposal history/retrieval UI (`docs/specs/frontend.md`, `docs/specs/manual-overrides.md`,
+`docs/specs/approval-workflow.md`). The newly active `exports` stage's exact scope is not yet
+defined by an approved spec and is not authorized to begin without one. Until that spec exists, the
+following remain out of scope regardless of stage:
 
 - Forced driver/vehicle assignment, locked assignment, exact-pickup-time locks, location editing,
   pairing-level overrides, new-trip creation, drag/drop, or spreadsheet-style inline table editing,
   beyond the now-complete nine-type manual-overrides workflow
   (`docs/PROJECT_DECISIONS.md`'s "Manual overrides" section).
-- Proposal history/retrieval UI or a `GET` proposal endpoint (including for `manual_overrides` rows
-  -- no `GET`/`PATCH`/`DELETE` surface exists for them).
+- Proposal history/retrieval UI or a `GET` proposal endpoint (including for `manual_overrides` and
+  `approvals` rows -- no `GET`/`PATCH`/`DELETE` surface exists for either).
+- Approval revocation/unapproval, multi-approver/quorum semantics, or any approval-status state
+  machine -- approval-workflow deliberately shipped none of these (`docs/PROJECT_DECISIONS.md`'s
+  "Approval workflow" section); revisit only if a future consequential-action stage's real design
+  requires it.
+- Execution/write-back of any kind, vendor synchronization, or export of approved schedules --
+  `require_exact_proposal_approval()` exists as a typed capability a future stage may call, but
+  nothing calls it yet, and calling it alone would still not prove operational/execution readiness
+  (see the still-unchecked routing/external-data-freshness checklist item above).
+- A persisted routing/external-data snapshot of any kind -- the routing-data gap analyzed in
+  `docs/specs/approval-workflow.md` section 2 remains open and deliberately unsolved.
 - Authentication or authorization beyond whatever minimal caller/actor representation the approved
   API spec may later require -- full authentication, scoped authorization, and credential lifecycle
   remain separately scoped to the `access-control` stage. `actor_id` remains `NULL` everywhere,
-  including on `manual_overrides`.
+  including on `manual_overrides` and `approvals`.
 - External agent access, MCP tools, or vendor connectors.
 - Live GPS/real-time vehicle tracking, phone/voice AI, or billing.
 - Dynamic same-day re-optimization, ride pooling, driver-vehicle pairing optimization, or any new
   optimizer objective or hard constraint.
 - Autonomous dispatch, cancellation, reassignment, notification, or live-system write-back.
 - Unapproved objective priorities or HC1-HC13 changes.
-- Approval workflow, execution/write-back, export, or widening either the scheduling-API or
-  CSV-import request-size limits merely to accommodate the connector's theoretical (not
-  pilot-validated) maximum scale.
+- Widening either the scheduling-API or CSV-import request-size limits merely to accommodate the
+  connector's theoretical (not pilot-validated) maximum scale.
 
 ## Development loop
 

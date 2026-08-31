@@ -115,8 +115,18 @@ row, never a `manual_overrides` row. `Idempotency-Key` is required on this endpo
 against the baseline stays a separate, already-existing `/compare` call the frontend makes itself.
 Forced assignment, locked pairings, exact-pickup-time locks, and new-trip creation remain explicitly
 unsupported. See `docs/PROJECT_DECISIONS.md`'s "Manual overrides" section for the complete settled
-design. `docs/BUILD_PLAN.md`'s active build-plan stage is now `approval-workflow`. Do not begin that
-stage or any later one without its own approved spec.
+design. The `approval-workflow` stage is also complete: a new `approvals` table
+(`proposal_id UNIQUE`, `proposal_version`, `proposal_fingerprint`, `input_fingerprint`,
+`approved_at`, `correlation_id`, `actor_id` always `NULL`, `note`) backs `POST
+/v1/schedules/{proposal_id}/approve`. Service functions `approve_proposal()`/
+`check_proposal_approval()`/`require_exact_proposal_approval()` require BOTH `proposal_fingerprint`
+and `input_fingerprint` to match before approving -- this proves only that a human approved this
+exact persisted proposal, never that it is safe to execute; routing/external-data freshness
+(`TravelEstimate`/provider identity) is still never persisted anywhere. Both generated and
+simulated proposals are approvable; one approval per proposal (`UNIQUE(proposal_id)`); no
+revoke/history endpoint. `Idempotency-Key` is required. See `docs/PROJECT_DECISIONS.md`'s "Approval
+workflow" section for the complete settled design. `docs/BUILD_PLAN.md`'s active build-plan stage is
+now `exports`. Do not begin that stage or any later one without its own approved spec.
 
 Relevant scheduling code is under `apps/api/src/dispatch_api/` (`models.py`, `validation.py`,
 `travel.py`, `constraints.py`, `optimizer.py`, and `explanations.py`) with tests under

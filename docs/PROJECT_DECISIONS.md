@@ -756,6 +756,102 @@ planning. These decisions are binding unless a human explicitly changes this fil
       "section": "Manual overrides",
       "decision": "The existing opt-in large-tier (60-trip) optimizer benchmark was flaky during this stage's verification -- two separate runs each failed a different test at the existing solve-time/OPTIMAL ceiling (one a timing miss at 33.12s vs. a 25.0s ceiling, one a non-OPTIMAL CP-SAT status on the identical 60-trip case). This stage changed zero lines of optimizer.py, constraints.py, travel.py, or any sample_data/sample-data file (confirmed by git diff against the pre-stage commit) -- this is the project's already-documented steep/non-linear solver-scaling and machine-load sensitivity at this tier (sample-data-stress-sizing, travel-provider-rate-scale), not a manual-overrides regression. Small/medium benchmark tiers and both deterministic-generation checks were run and pass. This is not described as '8/8 benchmark tests passed' -- it was not run to a clean pass this stage.",
       "rationale": "CLAUDE.md's E2E/benchmark failure blame protocol requires proof, not assertion, that a failure is pre-existing; the proof here is that this stage's diff touches none of the files whose behavior the failing tests exercise, and the failure mode (a different specific test failing each run, at the same known ceiling) matches solver-timing flakiness rather than a functional regression a diff could cause."
+    },
+    {
+      "id": "approval-exact-vs-operational-readiness",
+      "section": "Approval workflow",
+      "decision": "Two distinct concepts, never blurred in code, docstrings, or docs. EXACT PROPOSAL APPROVAL means: a human explicitly approved this exact persisted proposal and exact persisted SchedulingRequest identity, bound by proposal_id, proposal_version, proposal_fingerprint, input_fingerprint, and an immutable approval record. This is what the approval-workflow stage built. OPERATIONAL / EXECUTION READINESS does not exist yet -- approval does not prove routing conditions remain current, that the original TravelEstimate inputs are still applicable, that live operational data has not changed, that the proposal has been dispatched/executed, or that the proposal is safe to write back to another system.",
+      "rationale": "The routing-data gap (approval-routing-gap-confirmed below) means an approved proposal's travel-time inputs could be stale by the time any future stage tries to act on the approval; naming and documenting the boundary explicitly prevents a future stage from misreading 'approved' as 'safe to execute.'"
+    },
+    {
+      "id": "approval-routing-gap-confirmed",
+      "section": "Approval workflow",
+      "decision": "Confirmed by direct code inspection (not assumed): TravelEstimate values and provider identity (PROVIDER_VERSION, ROUTING_MODE for the Google Routes provider) are never persisted anywhere in this codebase. The approval-workflow stage does not solve this gap -- it persists proposal_fingerprint and input_fingerprint (which cover the SchedulingRequest and SchedulingResult content) but not a routing/external-data snapshot. Option A (approval binds to the exact immutable proposal; routing-snapshot binding deferred) was chosen over routing-snapshot-binding or full operational-readiness alternatives considered during spec drafting.",
+      "rationale": "Persisting a full routing snapshot was out of scope for a stage whose approved purpose was 'record that a human approved this exact proposal' -- solving the routing gap requires its own design (snapshot schema, staleness policy, provider-versioning) that has not been reviewed or approved."
+    },
+    {
+      "id": "approval-record-schema",
+      "section": "Approval workflow",
+      "decision": "One new approvals table: approval_id (PK), proposal_id (UNIQUE, FK to proposals), proposal_version, proposal_fingerprint, input_fingerprint, approved_at, correlation_id, actor_id (nullable, always NULL until access-control), note (nullable). The UNIQUE constraint on proposal_id is the authoritative one-approval-per-proposal enforcement mechanism, not application-level logic alone.",
+      "rationale": "Mirrors manual_overrides' precedent of a narrow, purpose-built table rather than a generic polymorphic 'actions' table; the UNIQUE constraint at the database layer means the invariant holds even under concurrent requests, which an application-level check-then-insert could race."
+    },
+    {
+      "id": "approval-binding-semantics",
+      "section": "Approval workflow",
+      "decision": "approve_proposal() never recomputes, re-runs, or re-derives a proposal's fingerprints from stored data to decide whether to approve -- it compares the caller-supplied expected_proposal_fingerprint and expected_input_fingerprint against the two values already stored on the persisted ProposalRow at approval time, and requires BOTH to match (reversing the spec draft's original recommendation to check only one). A mismatch on either raises ApprovalPreconditionError accumulating all mismatch reasons, never just the first found.",
+      "rationale": "Checking only proposal_fingerprint (the original draft recommendation) would let a caller approve a proposal whose underlying SchedulingRequest changed via some future undiscovered path without the proposal_fingerprint necessarily catching it, since proposal_fingerprint is computed over {input_fingerprint, objective_set, canonicalize(result)} and a mismatch there is not guaranteed to be the most informative signal alone; checking both gives the caller (and the accumulated reasons) an unambiguous, complete picture of what changed."
+    },
+    {
+      "id": "approval-service-capability-names",
+      "section": "Approval workflow",
+      "decision": "Three service-layer functions, each deliberately renamed from the original spec draft to avoid implying execution authorization: approve_proposal() (creates the approval, pure, raises ApprovalPreconditionError on mismatch), check_proposal_approval() (pure, non-raising, mirrors validate_schedule's pattern, returns a ProposalApprovalCheck), require_exact_proposal_approval() (fail-loud wrapper, mirrors validate_schedule_or_raise). Rejected names: require_valid_approval() and check_approval_validity() -- both were judged to misleadingly imply that approval alone proves something is 'valid' for execution.",
+      "rationale": "A function named require_valid_approval() invites a future caller to treat its passing as proof of operational readiness; require_exact_proposal_approval() is honest about the narrower guarantee it actually provides, matching the exact-vs-operational-readiness distinction (approval-exact-vs-operational-readiness) throughout its name, not just its docstring."
+    },
+    {
+      "id": "approval-service-layer-required",
+      "section": "Approval workflow",
+      "decision": "Approval-creation logic lives in an explicit application-service function (approve_proposal() in dispatch_api.services.approval), never inline in the HTTP router. The router (POST /v1/schedules/{proposal_id}/approve) is a thin adapter: it loads the proposal, checks idempotency, calls approve_proposal(), and persists the result -- it contains no fingerprint-comparison logic of its own.",
+      "rationale": "Matches CLAUDE.md's controller-thin discipline (also enforced by the existing static tripwire test) and the project's established pattern of keeping business logic testable in isolation from FastAPI/HTTP concerns, as manual-overrides and every prior application service already do."
+    },
+    {
+      "id": "approval-approvable-proposal-types",
+      "section": "Approval workflow",
+      "decision": "Both generated and simulated proposals are approvable through the identical endpoint and service call -- approval does not change or reinterpret a proposal's kind. A simulated proposal keeps its existing 'Simulation -- not executed' badge after approval; the frontend renders the Approved badge additively alongside the existing kind badge, never replacing it.",
+      "rationale": "Restricting approval to only 'generated' proposals would be an arbitrary distinction the domain model does not otherwise draw -- an operator may legitimately want to record sign-off on an exploratory simulation (e.g. one produced via a manual override) without that sign-off falsely implying the simulation was promoted to a live schedule."
+    },
+    {
+      "id": "approval-invalidation-by-construction",
+      "section": "Approval workflow",
+      "decision": "No explicit revoke/invalidate/unapprove mechanism was built. Invalidation is satisfied structurally: proposals are immutable and every regeneration (re-import, re-generate, re-simulate, or a manual override's resulting simulation) produces a brand-new proposal_id with its own row and no approval, so there is nothing stale to invalidate -- an approval for proposal A never applies to a different proposal B, by construction of the UNIQUE(proposal_id) constraint and the fact that approve_proposal() is always called with one specific proposal_id.",
+      "rationale": "Building an explicit revoke/versioning state machine would be speculative infrastructure for a scenario (mutating an already-approved proposal) that cannot occur given the existing immutable-proposal design -- CLAUDE.md's no-speculative-abstraction rule."
+    },
+    {
+      "id": "approval-http-contract",
+      "section": "Approval workflow",
+      "decision": "Exactly one new endpoint: POST /v1/schedules/{proposal_id}/approve (operation_id approveScheduleV1). No GET (retrieve approval status/history), no revoke/DELETE, no bulk-approve, and no list/history UI -- matching the pre-existing frontend-stage decision (frontend-minimal-backend-change) to add only the minimal capability the current UI needs. Error codes, adopted verbatim from the approved spec's Q8 list: PROPOSAL_NOT_FOUND (404), PROPOSAL_FINGERPRINT_MISMATCH (409), INPUT_FINGERPRINT_MISMATCH (409), PROPOSAL_ALREADY_APPROVED (409), IDEMPOTENCY_KEY_CONFLICT (409), IDEMPOTENCY_KEY_REQUIRED (422), APPROVAL_PERSISTENCE_FAILED (500), INTERNAL_ERROR (500).",
+      "rationale": "A GET/history surface was explicitly deferred alongside the frontend stage's own deferred proposal-history UI -- adding one now would be new speculative surface area with no current caller, and the approved spec's exact error-code list was adopted verbatim per explicit user instruction rather than left to implementation judgment."
+    },
+    {
+      "id": "approval-idempotency-required",
+      "section": "Approval workflow",
+      "decision": "Idempotency-Key is required (422 IDEMPOTENCY_KEY_REQUIRED if missing), matching manual-overrides' precedent (manual-overrides-idempotency-required) rather than /generate/simulate's optional header. The idempotency fingerprint covers {proposal_id, expected_proposal_fingerprint, expected_input_fingerprint, note}. Same key + identical command replays the stored response; same key + a materially different command returns 409 IDEMPOTENCY_KEY_CONFLICT. Uses the existing claim_idempotency_key/settle_idempotency_key mechanism unchanged.",
+      "rationale": "Approval creates a durable, one-per-proposal record with real consequences for later stages (a future execution stage may key off approval existing) -- exactly the class of durable-side-effect operation manual-overrides already established requires a mandatory idempotency key to protect against duplicate-creating retries."
+    },
+    {
+      "id": "approval-duplicate-approval-semantics",
+      "section": "Approval workflow",
+      "decision": "A second approval attempt against an already-approved proposal (different idempotency key, or same key but the row already exists from a separate flow) returns 409 PROPOSAL_ALREADY_APPROVED with the existing approval's identity in the error's details, and writes a best-effort failure audit event -- unlike the 404/IDEMPOTENCY_KEY_REQUIRED paths, which are not audited. The database UNIQUE(proposal_id) constraint is the authoritative enforcement; the router's own get_approval_by_proposal_id() pre-check exists only to return a clean typed error rather than a raw IntegrityError.",
+      "rationale": "Auditing a genuine duplicate-approval attempt (a real, meaningful business event -- someone tried to re-approve something) while not auditing a malformed request (missing header) or a not-found lookup matches the same audit-what's-meaningful discipline manual-overrides established (manual-overrides-audit-reuse)."
+    },
+    {
+      "id": "approval-transaction-and-audit-semantics",
+      "section": "Approval workflow",
+      "decision": "A successful approval atomically commits three things together: the approvals row, a proposal_approved audit_events row (via the existing insert_audit_event(), no new columns), and the settled idempotency record. Any failure during this atomic step rolls back and returns 500 APPROVAL_PERSISTENCE_FAILED, leaving the idempotency claim unsettled so a retry is clean. actor_id remains NULL everywhere on approvals, exactly as on manual_overrides and every other table -- no authenticated caller identity was fabricated to fill it.",
+      "rationale": "Matches manual-overrides' already-approved atomic-commit-or-full-rollback pattern (manual-overrides-postgres-verified) and audit-reuse pattern (manual-overrides-audit-reuse) rather than inventing a new transaction or audit approach for a structurally similar durable-write operation."
+    },
+    {
+      "id": "approval-frontend-ux",
+      "section": "Approval workflow",
+      "decision": "A deliberate two-step confirmation (\"Approve this proposal\" -> a confirmation panel showing the truncated proposal_id, kind, and both fingerprints, plus an optional note -> \"Confirm approval\"/\"Cancel\"), never a single-click action. No \"Executed\"/\"Dispatched\"/\"Live\"/\"Sent\" language anywhere -- the confirmation panel and the post-approval status box both state plainly that the approval applies only to this exact proposal. The Approved badge renders additively next to the existing kind (Generated/Simulation) badge, never replacing it. A client-generated idempotency key is regenerated only when the proposal or note actually changes (useEffect + useRef pattern, since crypto.randomUUID() is impure and cannot run during render).",
+      "rationale": "A single-click approve button risks an accidental click having a durable, auditable consequence; the two-step pattern and explicit fingerprint display give the operator the same exact-identity visibility the backend enforces, so the UI cannot silently misrepresent what is being approved."
+    },
+    {
+      "id": "approval-postgres-verified",
+      "section": "Approval workflow",
+      "decision": "Verified against a real local PostgreSQL 17 instance (temporary, torn down after verification): the 0002 -> 0003 -> downgrade -> 0003 migration cycle; the FK to proposals and the UNIQUE(proposal_id) constraint are both actually enforced (dangling reference and duplicate-proposal insert each raise IntegrityError, proven by direct tests); atomic persistence of approval + audit + settled idempotency; same-key/same-command replay creates no duplicate row; same-key/different-command returns 409 IDEMPOTENCY_KEY_CONFLICT; duplicate-approval returns 409 PROPOSAL_ALREADY_APPROVED; a forced mid-persistence failure rolls back with no orphan row and an unsettled, retryable idempotency claim; check_proposal_approval() correctly evaluated against real persisted PostgreSQL data. 20/20 live_db tests pass total (11 pre-existing + 9 new).",
+      "rationale": "Matches the same live_db discipline already established at the api/database and manual-overrides stages (manual-overrides-postgres-verified) -- SQLite's default-off FK enforcement cannot prove the same referential-integrity and constraint guarantees a real PostgreSQL instance can."
+    },
+    {
+      "id": "approval-migration-test-fix-is-maintenance",
+      "section": "Approval workflow",
+      "decision": "test_migration_0001_to_0002_downgrade_then_upgrade_again in test_manual_overrides_postgres.py previously targeted command.upgrade(config, \"head\")/command.downgrade(config, \"-1\"), which silently assumed head was 0002. Adding migration 0003 broke that assumption (downgrading \"-1\" from a 0003 head lands on 0002, which still has manual_overrides, failing the test's own assertion). Fixed by targeting explicit revision ids (\"0002\" then \"0001\" then \"0002\") instead of relative/head targets, insulating the test from however many later migrations exist. This is ordinary test maintenance caused by normal migration-chain growth -- not a manual-overrides product regression; no manual-overrides production behavior changed.",
+      "rationale": "CLAUDE.md's E2E/benchmark failure blame protocol requires distinguishing an actual regression from a test that made an assumption (a fixed head revision) later stages were always going to invalidate; the fix only changes what revision ids the test targets, not any assertion about manual_overrides' own behavior."
+    },
+    {
+      "id": "approval-benchmark-not-run",
+      "section": "Approval workflow",
+      "decision": "The optimizer/constraint benchmark suite was not run this stage. Approval-workflow introduced no changes to optimizer.py, constraints.py, travel.py, or any sample_data/sample-data file, so no benchmark claim is made either way -- this is explicitly not described as a passing or failing benchmark result.",
+      "rationale": "CLAUDE.md requires stating explicitly when a capability or verification was not run, rather than letting its absence be silently read as a pass; a stage that touches none of the benchmarked code paths has no obligation to re-run an unrelated, costly verification, but must say so rather than stay silent."
     }
   ]
 }
@@ -1798,4 +1894,178 @@ frontend calls the existing, separate POST /v1/schedules/compare
   --noEmit` clean; `next build` clean.
 - Benchmark: large-tier (60-trip) flaky across two runs (see "Benchmark status" above, not a clean
   pass); small/medium tiers and both deterministic-generation checks pass.
+- No bug was found in any other, previously-closed stage.
+
+## Approval workflow
+
+- The `approval-workflow` stage closes on a typed, auditable capability that lets a human explicitly
+  approve one exact, already-persisted proposal. It does **not** claim execution, write-back, export,
+  authenticated actor identity, revocation, multi-approver/quorum semantics, or routing/external-data
+  freshness verification exist -- none were added, and none are claimed.
+
+### The central distinction
+
+- **Exact proposal approval** means: a human explicitly approved this exact persisted proposal and
+  exact persisted `SchedulingRequest` identity, bound by `proposal_id`, `proposal_version`,
+  `proposal_fingerprint`, `input_fingerprint`, and an immutable approval record. This is what this
+  stage built.
+- **Operational / execution readiness** does **not** exist yet. Approval does not prove: routing
+  conditions remain current, the original `TravelEstimate` inputs are still applicable, live
+  operational data has not changed, the proposal has been dispatched/executed, or the proposal is
+  safe to write back to another system. Future consequential-action stages must add whatever
+  external-data/routing freshness or snapshot checks are required before an approved proposal may
+  drive execution. This distinction is never blurred in code, docstrings, or docs for this stage.
+
+### Approval record schema
+
+- One new `approvals` table: `approval_id` (PK), `proposal_id` (`UNIQUE`, FK to `proposals`),
+  `proposal_version`, `proposal_fingerprint`, `input_fingerprint`, `approved_at`, `correlation_id`,
+  `actor_id` (nullable, always `NULL` until `access-control`), `note` (nullable). The `UNIQUE`
+  constraint on `proposal_id` is the authoritative one-approval-per-proposal enforcement, not
+  application-level logic alone.
+
+### Binding semantics
+
+- `approve_proposal()` never recomputes, re-runs, or re-derives a proposal's fingerprints from
+  stored data to decide whether to approve -- it compares the caller-supplied
+  `expected_proposal_fingerprint` and `expected_input_fingerprint` against the two values already
+  stored on the persisted `ProposalRow` at approval time, and requires **both** to match (reversing
+  the spec draft's original single-fingerprint recommendation). A mismatch on either raises
+  `ApprovalPreconditionError` accumulating **all** mismatch reasons found, never just the first.
+
+### Service-layer capability names
+
+- Three functions, each deliberately named to avoid implying execution authorization:
+  `approve_proposal()` (creates the approval, pure, raises `ApprovalPreconditionError` on mismatch),
+  `check_proposal_approval()` (pure, non-raising, mirrors `validate_schedule`'s pattern, returns a
+  `ProposalApprovalCheck`), `require_exact_proposal_approval()` (fail-loud wrapper, mirrors
+  `validate_schedule_or_raise`). Rejected names: `require_valid_approval()` and
+  `check_approval_validity()` -- both were judged to misleadingly imply that approval alone proves
+  something is "valid" for execution. Approval-creation logic lives entirely in this explicit
+  application-service layer (`dispatch_api.services.approval`), never inline in the HTTP router --
+  the router is a thin adapter that loads the proposal, checks idempotency, calls
+  `approve_proposal()`, and persists the result.
+
+### Approvable proposal types
+
+- Both generated and simulated proposals are approvable through the identical endpoint and service
+  call -- approval does not change or reinterpret a proposal's kind. A simulated proposal keeps its
+  existing "Simulation -- not executed" badge after approval; the frontend renders the Approved badge
+  additively alongside the existing kind badge, never replacing it.
+
+### Invalidation / inheritance
+
+- No explicit revoke/invalidate/unapprove mechanism was built. Invalidation is satisfied
+  structurally: proposals are immutable and every regeneration (re-import, re-generate,
+  re-simulate, or a manual override's resulting simulation) produces a brand-new `proposal_id` with
+  its own row and no approval, so there is nothing stale to invalidate -- an approval for proposal A
+  never applies to a different proposal B, by construction of the `UNIQUE(proposal_id)` constraint
+  and the fact that `approve_proposal()` is always called with one specific `proposal_id`.
+
+### HTTP contract
+
+- Exactly one new endpoint: `POST /v1/schedules/{proposal_id}/approve` (`operation_id
+  approveScheduleV1`). No `GET` (retrieve approval status/history), no revoke/`DELETE`, no
+  bulk-approve, and no list/history UI -- matching the frontend stage's own minimal-backend-change
+  precedent. Error codes, adopted verbatim from the approved spec: `PROPOSAL_NOT_FOUND` (404),
+  `PROPOSAL_FINGERPRINT_MISMATCH` (409), `INPUT_FINGERPRINT_MISMATCH` (409),
+  `PROPOSAL_ALREADY_APPROVED` (409), `IDEMPOTENCY_KEY_CONFLICT` (409), `IDEMPOTENCY_KEY_REQUIRED`
+  (422), `APPROVAL_PERSISTENCE_FAILED` (500), `INTERNAL_ERROR` (500).
+
+### Idempotency
+
+- `Idempotency-Key` is **required** (`422 IDEMPOTENCY_KEY_REQUIRED` if missing), matching
+  manual-overrides' precedent rather than `/generate`/`/simulate`'s optional header. The idempotency
+  fingerprint covers `{proposal_id, expected_proposal_fingerprint, expected_input_fingerprint,
+  note}`. Same key + identical command replays the stored response; same key + a materially
+  different command returns `409 IDEMPOTENCY_KEY_CONFLICT`. Uses the existing
+  `claim_idempotency_key`/`settle_idempotency_key` mechanism unchanged.
+
+### Duplicate approval
+
+- A second approval attempt against an already-approved proposal returns `409
+  PROPOSAL_ALREADY_APPROVED` with the existing approval's identity in the error's `details`, and
+  writes a best-effort failure audit event -- unlike the 404/`IDEMPOTENCY_KEY_REQUIRED` paths, which
+  are not audited. The database `UNIQUE(proposal_id)` constraint is the authoritative enforcement;
+  the router's own pre-check exists only to return a clean typed error rather than a raw
+  `IntegrityError`.
+
+### Transaction and audit semantics
+
+- A successful approval atomically commits three things together: the `approvals` row, a
+  `proposal_approved` `audit_events` row (via the existing `insert_audit_event()`, no new columns),
+  and the settled idempotency record. Any failure during this atomic step rolls back and returns
+  `500 APPROVAL_PERSISTENCE_FAILED`, leaving the idempotency claim unsettled so a retry is clean.
+  `actor_id` remains `NULL` everywhere on `approvals` -- no authenticated caller identity was
+  fabricated to fill it.
+
+### Frontend
+
+- A deliberate two-step confirmation ("Approve this proposal" -> a confirmation panel showing the
+  truncated `proposal_id`, kind, and both fingerprints, plus an optional note -> "Confirm
+  approval"/"Cancel"), never a single-click action. No "Executed"/"Dispatched"/"Live"/"Sent"
+  language anywhere -- the confirmation panel and the post-approval status box both state plainly
+  that the approval applies only to this exact proposal. The Approved badge renders additively next
+  to the existing kind (Generated/Simulation) badge, never replacing it. A client-generated
+  idempotency key is regenerated only when the proposal or note actually changes (`useEffect` +
+  `useRef`, since `crypto.randomUUID()` is impure and cannot run during render).
+
+### Routing / external-data gap (restated, not solved)
+
+- Confirmed by direct code inspection: `TravelEstimate` values and provider identity
+  (`PROVIDER_VERSION`, `ROUTING_MODE` for the Google Routes provider) are never persisted anywhere
+  in this codebase. This stage persists `proposal_fingerprint` and `input_fingerprint` (covering the
+  `SchedulingRequest`/`SchedulingResult` content) but **not** a routing/external-data snapshot.
+  Option A (approval binds to the exact immutable proposal; routing-snapshot binding deferred) was
+  chosen over routing-snapshot-binding or full operational-readiness alternatives considered during
+  spec drafting. This gap is not solved by this stage -- see the still-unchecked
+  `docs/BUILD_PLAN.md` master-checklist item on binding approved proposals to persisted
+  input/external-data/routing-snapshot versions.
+
+### PostgreSQL verification
+
+- Run against a real, temporary local PostgreSQL 17 instance (spun up for verification, then torn
+  down). Proved: the `0002` -> `0003` -> downgrade -> `0003` migration cycle; the FK to `proposals`
+  and the `UNIQUE(proposal_id)` constraint are both actually enforced (a dangling reference and a
+  duplicate-proposal insert each raise `IntegrityError`, proven by direct tests); atomic persistence
+  of approval + audit + settled idempotency; same-key/same-command replay creates no duplicate row;
+  same-key/different-command returns `409 IDEMPOTENCY_KEY_CONFLICT`; duplicate-approval returns `409
+  PROPOSAL_ALREADY_APPROVED`; a forced mid-persistence failure rolls back with no orphan row and an
+  unsettled, retryable idempotency claim; `check_proposal_approval()` correctly evaluated against
+  real persisted PostgreSQL data. 20/20 `live_db` tests pass total (11 pre-existing + 9 new).
+
+### Migration-test maintenance (not a regression)
+
+- `test_migration_0001_to_0002_downgrade_then_upgrade_again` in `test_manual_overrides_postgres.py`
+  previously targeted `command.upgrade(config, "head")`/`command.downgrade(config, "-1")`, silently
+  assuming head was `0002`. Adding migration `0003` broke that assumption (downgrading `-1` from a
+  `0003` head lands on `0002`, which still has `manual_overrides`, failing the test's own
+  assertion). Fixed by targeting explicit revision ids (`"0002"` then `"0001"` then `"0002"`)
+  instead of relative/head targets, insulating the test from however many later migrations exist.
+  This is ordinary test maintenance caused by normal migration-chain growth -- **not** a
+  manual-overrides product regression; no manual-overrides production behavior changed.
+
+### Benchmark status (recorded truthfully, not glossed over)
+
+- The optimizer/constraint benchmark suite was **not run** this stage. Approval-workflow introduced
+  no changes to `optimizer.py`, `constraints.py`, `travel.py`, or any `sample_data`/`sample-data`
+  file, so no benchmark claim is made either way -- this is explicitly not described as a passing or
+  failing benchmark result.
+
+### Measured evidence
+
+- Original spec commit `7f7545f`; approved-decisions spec revision commit `60f5ae2`; backend
+  implementation commit `74b0515`; frontend implementation commit `f5b946c` (PostgreSQL/`live_db`
+  verification tests were included in the backend implementation commit this stage, not split out
+  separately).
+- Backend: 13 pure `approve_proposal`/`check_proposal_approval`/`require_exact_proposal_approval`
+  tests pass; 19 HTTP integration tests pass; full default suite 487 passed, 29 deselected
+  (`benchmark`/`live_provider`/`live_db`, up from 20 deselected -- 9 new opt-in `live_db` tests
+  added); `ruff format --check`/`ruff check`/`mypy`: all clean.
+- PostgreSQL (`live_db`, opt-in): 20/20 passed total (11 pre-existing + 9 new) against a real
+  temporary local PostgreSQL 17 instance.
+- Frontend: 47/47 tests passed (Vitest/React Testing Library); ESLint clean; `tsc --noEmit` clean;
+  `next build` clean.
+- Benchmark: not run this stage (see "Benchmark status" above) -- no changes to benchmarked code
+  paths, no claim made.
 - No bug was found in any other, previously-closed stage.
