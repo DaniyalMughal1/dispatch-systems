@@ -185,8 +185,9 @@ directly (`test_pilot_end_to_end_workflow`):
 
 ## Browser smoke evidence
 
-**Result: BLOCKED (partial).** Real browser tooling (`gstack`'s `browse` skill, headless
-Chromium) was available and connected — this is not a "tooling unavailable" `NOT RUN`. A real
+**Result: PARTIAL / BLOCKED BY LIVE PROVIDER CREDENTIAL.** Real browser tooling (`gstack`'s
+`browse` skill, headless Chromium) was available and connected — this is not a "tooling
+unavailable" `NOT RUN`. A real
 local session was run: `apps/web` (Next.js) on port 3123, proxying to a real FastAPI backend on
 port 8123 (fresh SQLite database, fully migrated).
 
@@ -322,6 +323,22 @@ open items are exclusively external dependencies:
 2. Human dispatcher comprehension review — not available in this environment.
 3. Live Google Routes verification — no `DISPATCH_GOOGLE_ROUTES_API_KEY` available in this
    environment; this same gap also blocked the browser smoke test past CSV import.
+
+## BUILD_PLAN pilot-gate checklist status (checkpoint, not a stage closeout)
+
+This report's evidence supports a **partial** checklist update to `docs/BUILD_PLAN.md`'s `### MVP
+pilot gate` section — 4 of 7 items now `[x]`, 3 remain `[ ]`. The `pilot` stage itself stays
+active; `current_stage` is not advanced.
+
+| # | Item | Status |
+|---|---|---|
+| 1 | Compare synthetic vs. real operator data/dispatcher review | `[ ]` still open — external dependency |
+| 2 | Run the complete human workflow on representative and pilot data | `[x]` |
+| 3 | Confirm zero independently validated hard-constraint violations | `[x]` |
+| 4 | Confirm every assignment/exception is understandable to a dispatcher | `[ ]` still open — automated structural sub-gate passed, human comprehension review required |
+| 5 | Confirm no consequential action occurs without approval + audit trail | `[x]` |
+| 6 | Confirm the operator can import/review/adjust/approve/export without hidden repair | `[x]` (workflow correctness proven via integration/API/frontend coverage; complete live-browser click-through against the real provider remains blocked by item 7) |
+| 7 | Run the opt-in live Google Routes provider smoke test | `[ ]` BLOCKED — external credential unavailable |
 
 ## Overall readiness classification
 

@@ -948,6 +948,42 @@ planning. These decisions are binding unless a human explicitly changes this fil
       "section": "Exports",
       "decision": "The optimizer/constraint benchmark suite was not run this stage. Exports introduced no changes to optimizer.py, constraints.py, travel.py, independent_validator.py, or explanations.py (confirmed by git status against the pre-stage commit), so no benchmark claim is made either way.",
       "rationale": "Matches the same explicit-absence-over-silence discipline already applied at the approval-workflow stage (approval-benchmark-not-run) -- a stage touching none of the benchmarked code paths has no obligation to re-run an unrelated, costly verification, but must say so rather than stay silent."
+    },
+    {
+      "id": "pilot-synthetic-not-substitute-for-real-operator-validation",
+      "section": "Pilot readiness",
+      "decision": "Representative synthetic pilot-dataset verification (the pilot dataset, 23 trips/6 pairings) proves TECHNICAL PILOT READINESS only -- it is never described as operator-reviewed, real-world validated, or a substitute for MVP pilot-gate item 1 (anonymized real operator data / actual operator workflows / direct dispatcher review). That item stays open until real, anonymized/minimized operator data is imported through the existing CSV connector and reviewed by an actual dispatcher/operator, with discrepancies and required model changes recorded as their own follow-up decision(s).",
+      "rationale": "Synthetic engineering data, however representative and technically rigorous, cannot prove that this project's domain assumptions (vehicle-type taxonomy, capacity ranges, realistic trip volume/timing distribution) match a real operator's actual data -- only real data and real human review can, and CLAUDE.md's no-fake-functionality principle forbids presenting the former as proof of the latter."
+    },
+    {
+      "id": "pilot-automated-completeness-not-substitute-for-dispatcher-comprehension",
+      "section": "Pilot readiness",
+      "decision": "Automated structural verification (every unscheduled trip has deterministic reason codes, structured facts exist, deterministic explanation text is present where expected, UI/backend/export agree exactly, no fabricated causal claim found) proves only that explanations are structurally complete -- it does not, and cannot, prove MVP pilot-gate item 4's literal requirement that every assignment/exception is \"understandable to a dispatcher.\" That requires an actual human dispatcher/operator review and stays open regardless of how thorough the automated evidence is.",
+      "rationale": "\"Understandable\" is inherently a human-comprehension claim; a machine can verify that data exists and is not fabricated, but only a human can judge whether the resulting text is actually clear to the audience it is written for."
+    },
+    {
+      "id": "pilot-live-provider-credential-gate-stays-open",
+      "section": "Pilot readiness",
+      "decision": "MVP pilot-gate item 7 (live Google Routes provider smoke test) remains open, classified BLOCKED -- external credential unavailable, because DISPATCH_GOOGLE_ROUTES_API_KEY is not configured in this environment. A real browser session during the pilot-readiness checkpoint confirmed this exact boundary directly: CSV import succeeded live, schedule generation reached the real GoogleRoutesTravelTimeProvider composition root and raised MissingApiKeyError safely (a generic operator-facing error, no secret or internal detail leaked, no fallback or fabricated travel estimate used) -- correct, intended product behavior, not a passed live-provider smoke test and not a product defect. No fake/mocked live-provider verification was substituted. No API key is ever committed or stored in this repository.",
+      "rationale": "The provider's own design deliberately never falls back to a fake/silent estimate when unconfigured (docs/PROJECT_DECISIONS.md's travel-provider decisions) -- observing that safety behavior fire correctly is itself confirming evidence the product is safe, not evidence the live-provider gate is satisfied; conflating the two would misrepresent an unmet external dependency as a completed verification."
+    },
+    {
+      "id": "pilot-classification-is-conditional-technical-readiness",
+      "section": "Pilot readiness",
+      "decision": "The product's current classification is CONDITIONALLY READY FOR SUPERVISED PILOT -- EXTERNAL VALIDATION REMAINING, not READY FOR SUPERVISED PILOT and not FULL MVP PILOT GATE COMPLETE. TECHNICAL PILOT READINESS is achieved (4 of 7 literal BUILD_PLAN pilot-gate items are now satisfied by local verification: items 2, 3, 5, 6). SUPERVISED PILOT READINESS is reached only conditionally because three explicit external dependencies remain open (items 1, 4's human half, and 7) -- none of them are product defects. FULL MVP PILOT GATE COMPLETE requires all seven items satisfied, which this environment cannot achieve alone.",
+      "rationale": "Matches this project's own three-tier pilot-readiness hierarchy (docs/specs/pilot-readiness.md section 2) and CLAUDE.md's no-fake-functionality principle -- collapsing a partial, evidence-backed technical readiness into an unconditional \"ready\" verdict would misrepresent what was actually proven."
+    },
+    {
+      "id": "pilot-scale-envelope-evidenced-not-architectural-limit",
+      "section": "Pilot readiness",
+      "decision": "The currently evidenced supervised-pilot working range is approximately 20-30 trips with roughly 5-7 fixed driver-vehicle pairings -- the pilot dataset (23 trips/6 pairings) performs comfortably (~0.28-0.30s) well inside this range, and the small/medium optimizer benchmark tiers (5/2 and 20/4 trips/pairings) both pass. This is the currently evidenced range, not a hard architectural maximum. The 60-trip large benchmark tier has documented non-linear/flaky solve-time and OPTIMAL-status behavior in this environment (recorded during the manual-overrides stage's own PostgreSQL verification) and was deliberately not re-run during pilot verification -- no 100-150-trip production-scale claim is made, and optimizer behavior/limits were not changed to enlarge any scale claim.",
+      "rationale": "Reporting only what has actually been measured, and explicitly declining to re-chase a known-flaky benchmark result merely to produce a more favorable-looking pilot report, matches CLAUDE.md's E2E/benchmark failure blame protocol and no-fake-functionality principle."
+    },
+    {
+      "id": "pilot-stage-remains-active-pending-three-external-gates",
+      "section": "Pilot readiness",
+      "decision": "The `pilot` BUILD_PLAN stage remains the active stage (current_stage unchanged, stage status unchanged from \"planned\") after this checkpoint. Only a partial pilot-gate checklist update was made (items 2, 3, 5, 6 checked; items 1, 4, 7 remain unchecked). The stage will close only once its three remaining external requirements -- real operator/dispatcher review (item 1, also closing item 4's human half) and live Google Routes verification (item 7) -- are actually satisfied, not merely locally simulated or asserted.",
+      "rationale": "A BUILD_PLAN stage closeout is supposed to reflect repository reality, not aspiration (the same discipline already stated at the top of the master checklist) -- checking off items that require external resources this environment does not have would misrepresent the stage as closeable when three of its own literal requirements are still open."
     }
   ]
 }

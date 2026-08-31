@@ -909,25 +909,89 @@ without its own approved spec and the workflow approval gate.
 
 ### MVP pilot gate
 
+**Checkpoint, not a stage closeout** (`docs/specs/pilot-readiness.md`, `docs/PILOT_READINESS.md`,
+tested commit `7f4033e`/`b7417c9`): 4 of 7 items below are now demonstrably satisfied by local
+technical verification against the new representative `pilot` synthetic dataset (23 trips, 6
+pairings) run through the real HTTP/API/application/persistence stack, including a real
+PostgreSQL instance (29/29 `live_db` tests). The remaining 3 items require genuine external
+resources (real operator data, a real dispatcher, a real Google Routes API key) this environment
+does not have, and stay unchecked. Overall classification: **CONDITIONALLY READY FOR SUPERVISED
+PILOT -- EXTERNAL VALIDATION REMAINING**, never the unconditional "ready" tier -- see
+`docs/PILOT_READINESS.md` for full evidence. `current_stage` remains `pilot`; this checkpoint does
+not close the stage.
+
 - [ ] Compare representative/synthetic sample datasets and their scheduling assumptions against
   anonymized real operator data, actual operator workflows, or direct dispatcher/operator review.
   Internally reviewed synthetic datasets (see the sample-datasets closeout above) are not a
-  substitute for this validation.
-- [ ] Run the complete human workflow on representative and pilot data.
-- [ ] Confirm zero independently validated hard-constraint violations.
-- [ ] Confirm every assignment and exception is understandable to a dispatcher.
-- [ ] Confirm no consequential action occurs without human approval and a complete audit trail.
-- [ ] Confirm the operator can import, review, adjust, approve, and export without hidden repair.
+  substitute for this validation. **Status: still open, external dependency.** The new `pilot`
+  dataset (23 trips/6 pairings) provides representative *synthetic technical rehearsal* evidence
+  only -- explicitly not operator-reviewed, real-world validated, or a substitute for this item.
+  Exact remaining procedure: obtain anonymized/minimized representative operator data; import it
+  through the existing `dispatch_api.connectors.csv` connector; compare canonical
+  fields/constraints/workflow assumptions against the real source; review the resulting
+  schedule/exceptions with an actual dispatcher/operator; record mismatches/model gaps; resolve
+  any pilot-blocking discrepancies. No real operator PII may enter this repository.
+- [x] Run the complete human workflow on representative and pilot data. Proven end to end on the
+  representative *synthetic* `pilot` dataset (23 trips, 6 pairings -- 4 AMBULATORY, 2 WHEELCHAIR;
+  22/23 scheduled, 1 legitimate unscheduled trip, one `return_trip_id` relationship; ~0.28-0.30s
+  generation) through the real HTTP/API/application/persistence stack and a real PostgreSQL
+  instance: CSV import -> canonical request -> generate -> independent validation -> deterministic
+  explanations -> manual override -> simulation -> comparison -> explicit candidate approval ->
+  approved export -> persistence/audit continuity -> idempotent retries
+  (`apps/api/tests/api/test_pilot_e2e.py`, `apps/api/tests/api/live_db/test_pilot_e2e_postgres.py`).
+  This is representative **synthetic** pilot data, explicitly not real operator validation -- see
+  the still-open item immediately above for that distinction.
+- [x] Confirm zero independently validated hard-constraint violations. `validate_schedule()` run
+  directly against the pilot dataset's real generated proposal reports zero violations. HC1-HC6 and
+  HC8-HC12 were applicable and passed against the actual pilot proposal; HC7 (no trip sets
+  `dropoff_window`) and HC13 (no trip sets `max_ride_minutes`) were not applicable to this specific
+  dataset, with their own correctness still covered by `apps/api/tests/test_constraints.py`'s
+  existing dedicated valid/invalid regression tests -- not every HC was triggered by the pilot
+  dataset itself, and this item does not claim otherwise.
+- [ ] Confirm every assignment and exception is understandable to a dispatcher. **Status: still
+  open, external dependency -- not partially checked.** The automated *structural* sub-gate
+  passed: every unscheduled trip has deterministic reason code(s), structured facts exist,
+  deterministic explanation text is present where expected, the UI/backend/export agree exactly,
+  and no fabricated causal claim was found. The literal requirement -- "understandable to a
+  dispatcher" -- requires actual human dispatcher/operator review, which this environment cannot
+  supply; see the still-open real-operator-data item above for the same dependency.
+- [x] Confirm no consequential action occurs without human approval and a complete audit trail.
+  Proven directly against the pilot workflow: an unapproved proposal cannot export (`409
+  PROPOSAL_NOT_APPROVED`, checked both before and after a sibling proposal's approval, proving no
+  leakage); approval is exact-proposal-bound; a candidate derived from an approved baseline does
+  not inherit its approval; override/approval/export each have a durable audit/persistence path,
+  verified end to end on real PostgreSQL. `ApprovedScheduleWritebackPort` has zero concrete
+  implementations and zero production callers (re-verified via the existing static AST tripwire);
+  no external mutation/write-back path exists anywhere in the codebase (direct inspection); the one
+  outbound HTTP call in the entire codebase (`production_travel/client.py`) is a read-only Google
+  Routes routing lookup, never a consequential write-back. No execution capability is implied to
+  exist.
+- [x] Confirm the operator can import, review, adjust, approve, and export without hidden repair.
+  Proven end to end through the real product interfaces/application paths (backend HTTP
+  integration test plus the existing `apps/web` `Workspace.test.tsx` integration suite exercising
+  the identical UI flow): import, review, generate, inspect, manually override, simulate, compare,
+  approve, export -- no hidden repair occurred at any step. **Important limitation, not glossed
+  over**: a real browser click-through (`gstack`'s `browse` skill, genuinely connected tooling)
+  reached CSV import successfully live, but schedule generation was blocked by the intentionally
+  required, currently-missing Google Routes credential (see the still-open item below) -- workflow
+  *correctness* is proven through integration/API/frontend automated coverage; a complete
+  live-browser click-through against the real production travel provider remains blocked by
+  pilot-gate item 7, and is not claimed to have passed.
 - [ ] Run the opt-in live Google Routes provider smoke test with an authorized API key and confirm
   real request/response compatibility before any pilot or production workflow relies on
   `GoogleRoutesTravelTimeProvider`. Mocked-transport coverage (29 tests) and optimizer-regression
   coverage (5 tests) are complete; live-provider verification is still pending -- the absence of a
   locally configured API key during the travel-provider stage is not, and must never be represented
-  as, successful live validation. This remains true through the frontend stage: `apps/web`'s
-  Next.js rewrite proxy was verified live against a real running FastAPI backend (real `/healthz`
-  and a real multipart CSV import), but a real browser `/generate` call against the live Google
-  Routes provider was not performed for the same reason (no authorized API key available) -- not
-  full live end-to-end verification, and must not be represented as such.
+  as, successful live validation. This remains true through the frontend and pilot-readiness
+  stages: `apps/web`'s Next.js rewrite proxy was verified live against a real running FastAPI
+  backend (real `/healthz` and a real multipart CSV import), and the pilot-readiness checkpoint's
+  own real browser session confirmed the exact boundary again -- CSV import succeeded, "Generate"
+  reached the real `GoogleRoutesTravelTimeProvider` composition path and raised
+  `MissingApiKeyError` safely (a generic operator-facing error, no secret/internal detail leaked,
+  no fallback or fabricated travel estimate used) -- this is correct, intended product behavior,
+  **not** a passed live-provider smoke test. **Status: BLOCKED -- external credential unavailable**
+  (`DISPATCH_GOOGLE_ROUTES_API_KEY` is not set in this environment). Do not re-run this item
+  without a valid key.
 
 ### Post-MVP external agent access
 
