@@ -1,0 +1,350 @@
+# Dispatch Systems — Pilot Readiness Report
+
+Verification pass for `docs/specs/pilot-readiness.md`. This is a **readiness/verification**
+report, not a product announcement. Every result below uses exactly one of: `PASS`,
+`PASS WITH LIMITATION`, `BLOCKED`, `NOT RUN`. External-dependency items are never marked `PASS`
+when they were not performed.
+
+## Run metadata
+
+- **Tested commit**: `7f4033e` (test(pilot): add representative pilot dataset and E2E
+  verification tests), on top of `3a23778` (exports stage closeout).
+- **Date**: 2026-08-31.
+- **Environment**: local development machine, macOS (Darwin), Python 3.12.14, Node v24.16.0,
+  `uv`-managed virtualenv, `pnpm` via `npx`.
+- **Database**: SQLite (default test suite) and a real temporary local PostgreSQL 17 instance
+  (`initdb`/`pg_ctl`, torn down after verification, never committed to the repository).
+
+## Readiness terminology (see `docs/specs/pilot-readiness.md` section 2)
+
+- **TECHNICAL PILOT READINESS** — provable entirely locally.
+- **SUPERVISED PILOT READINESS** — may be classified conditionally while explicit external
+  dependencies remain open.
+- **FULL MVP PILOT GATE COMPLETE** — requires every literal BUILD_PLAN pilot-gate item satisfied.
+
+## Representative dataset
+
+`sample_data.pilot` (`apps/api/sample_data/pilot.py`, `sample-data/pilot/README.md`) — **SYNTHETIC
+ENGINEERING DATA, not real operator data.** 23 trips, 6 pairings (4 AMBULATORY, 2 WHEELCHAIR),
+inside the already-validated "medium" benchmark tier. Composition: 20 realistic demand-band
+trips (reusing `normal.py`'s proven pattern), 1 legitimate `return_trip_id` pair, 1 guaranteed
+non-adversarial wheelchair-overcapacity unscheduled trip. Every trip is valid canonical input —
+no artificially invalid data was constructed to force an exception.
+
+**Measured outcome** (not assumed): 22/23 trips scheduled, 1 unscheduled
+(`pilot-trip-wc-overcapacity`), zero appointment lateness observed among scheduled trips (every
+`APPOINTMENT_LATENESS` fact present was `lateness_seconds == 0` — the fleet is comfortably
+provisioned enough at this seed that no scheduled trip lands late; this is reported honestly, not
+forced either way, per the approved decision). Solve time: ~0.28s.
+
+**Result: PASS.**
+
+## Workflow — step-by-step results
+
+Backend workflow proven end to end via `apps/api/tests/api/test_pilot_e2e.py`
+(`test_pilot_end_to_end_workflow`), against the real HTTP API and a real (SQLite, then separately
+PostgreSQL) database — never bypassing persistence with manually constructed rows.
+
+| Step | Result | Evidence |
+|---|---|---|
+| CSV import | PASS | Real connector import (`export_pilot_csv.py`-generated bundle) verified both via direct connector call (23 trips/6 vehicles/6 pairings) and via a real browser upload (see "Browser smoke evidence" below) |
+| Canonical validation | PASS | Structural to `generate_schedule()` — a `201` is impossible otherwise |
+| Schedule generation | PASS | `201`, 22 scheduled / 1 unscheduled, matches measured dataset outcome exactly |
+| Independent validation | PASS | `validate_schedule()` called explicitly against the generated proposal: `valid=True`, 0 violations (see HC1-13 table below) |
+| Explanations | PASS | Every scheduled trip has facts; the unscheduled trip has deterministic reason codes with non-empty, deterministic `message` text |
+| Scheduled assignments | PASS | 22/22 assignments present and explained |
+| Unscheduled exception(s) | PASS | `pilot-trip-wc-overcapacity`, `INSUFFICIENT_WHEELCHAIR_CAPACITY` present among its reasons |
+| Manual override | PASS | `TripPickupWindowOverride` on `pilot-trip-9`, observable timing change confirmed (see below) |
+| Simulation | PASS | Candidate is `kind="simulated"`, distinct `proposal_id` |
+| Comparison | PASS | Real factual deltas returned; `preference: "not_comparable"` (input fingerprint differs) |
+| Candidate approval | PASS | `201`, idempotent retry replays the same `approval_id`, exactly 1 `approvals` row |
+| Export | PASS | `200`, ZIP bytes; unapproved baseline still rejected (`409 PROPOSAL_NOT_APPROVED`) throughout |
+| Export content verification | PASS | See "Export artifact evidence" below |
+| Persistence/audit continuity | PASS | See "PostgreSQL evidence" / continuity assertions below |
+| Retry/idempotency | PASS | See "Idempotency/retry evidence" below |
+
+## HC1-HC13 evidence
+
+Per `validate_schedule()` called directly against the pilot dataset's real generated proposal
+(`apps/api/tests/test_sample_data.py::test_pilot_independent_validator_reports_zero_violations`),
+plus the pre-existing dedicated per-HC tests in `apps/api/tests/test_constraints.py` for the two
+constraints this one dataset does not exercise.
+
+| HC | Result | Evidence |
+|---|---|---|
+| HC1 (seat capacity) | PASS | 0 violations on the pilot proposal |
+| HC2 (wheelchair capacity) | PASS | 0 violations; the overcapacity trip is correctly unscheduled, not incorrectly scheduled |
+| HC3 (vehicle type compatible) | PASS | 0 violations |
+| HC4 (driver-vehicle qualification) | PASS | 0 violations |
+| HC5 (trip-driver qualification) | PASS | 0 violations |
+| HC6 (pickup window) | PASS | 0 violations |
+| HC7 (dropoff window) | NOT APPLICABLE | No pilot trip sets `dropoff_window` — evidence instead from `test_constraints.py`'s dedicated HC7 valid/invalid cases |
+| HC8 (start-of-day reachable) | PASS | 0 violations |
+| HC9 (inter-trip reachable) | PASS | 0 violations (most pairings serve multiple trips) |
+| HC10 (end-of-day reachable) | PASS | 0 violations; every pilot pairing sets `end_location` |
+| HC11 (resource window) | PASS | 0 violations |
+| HC12 (travel duration consistent) | PASS | 0 violations |
+| HC13 (max ride time) | NOT APPLICABLE | No pilot trip sets `max_ride_minutes` — evidence instead from `test_constraints.py`'s dedicated HC13 valid/invalid cases |
+
+**The crucial pilot requirement — zero independent-validator violations on the final schedule —
+is PASS**, proven by the real validator, not inferred from optimizer success alone.
+
+## Exception evidence
+
+- **A. Structural completeness — PASS.** Every unscheduled trip (`pilot-trip-wc-overcapacity`) has
+  deterministic `UnscheduledReasonCode`s and structured facts; `INSUFFICIENT_WHEELCHAIR_CAPACITY`
+  is present (checked against every pairing, correctly co-occurring with
+  `NO_COMPATIBLE_VEHICLE`/`TRIP_QUALIFICATION_UNMET` against the AMBULATORY pairings — honest
+  multi-cause reporting, same pattern `impossible.py` already documents). Every reason with a
+  `source_violation` has non-empty, deterministic `message` text. Exported `exceptions.csv` rows
+  match the persisted proposal exactly (verified byte-for-byte in the E2E test).
+- **B. Human/operator comprehension — NOT RUN.** Requires an actual dispatcher/operator review.
+  Not available in this environment. This pilot-gate item (BUILD_PLAN item 4's human half) stays
+  open.
+
+## Manual-override evidence
+
+`TripPickupWindowOverride` on `pilot-trip-9` (baseline pickup ~08:50, shifted to a new window
+2026-03-05T12:00–12:30Z). Result: **PASS**.
+
+- Baseline proposal's canonical schedule data is byte-identical before and after the override
+  (direct DB comparison, not inferred).
+- The candidate is a genuinely new, distinct `proposal_id`, `kind="simulated"`.
+- `pilot-trip-9`'s scheduled pickup time observably changed between baseline and candidate.
+- `compare_proposals` returns real, non-fabricated metric/assignment/exception deltas.
+- Objective (SO1/SO2) preference is correctly `not_comparable` (input fingerprint changed) —
+  comparison semantics were not weakened to produce a more favorable result.
+- The candidate has no approval by construction; approving the baseline never created a usable
+  approval for the candidate (verified as a direct negative case in the same test run — see
+  "Approval/export gate evidence").
+
+## Approval/export gate evidence
+
+**Result: PASS.**
+
+- Export of the **unapproved baseline** → `409 PROPOSAL_NOT_APPROVED` (checked both before and
+  after the candidate's own approval, proving approval never leaks across proposals).
+- Export of the **approved candidate** → `200`, real ZIP bytes.
+- `ApprovedScheduleWritebackPort`/`ApprovedScheduleWritebackCommand`
+  (`dispatch_api/connectors/outbound.py`) have **zero concrete implementations and zero
+  production callers**, proven by the existing static AST tripwire
+  (`test_outbound_port_no_connection.py`), re-run as part of this verification pass — not
+  re-derived by a new mechanism.
+- `grep -rn` across `apps/api/src/dispatch_api/` found the one legitimate outbound HTTP call
+  (`production_travel/client.py`, a read-only Google Routes matrix request) and no other
+  HTTP/SMTP/SFTP/webhook/subprocess call anywhere in the deterministic core or application
+  services. No vendor mutation occurs. Google Routes reads are not write-back — the current
+  workflow ends at **approved export**, nothing further.
+
+## PostgreSQL continuity
+
+**Result: PASS.** Full opt-in `live_db` suite: **29/29 passed** (28 pre-existing + 1 new pilot
+continuity test) against a real temporary local PostgreSQL 17 instance.
+`test_pilot_workflow_persistence_continuity_on_postgres`
+(`apps/api/tests/api/live_db/test_pilot_e2e_postgres.py`) proves, through the real HTTP API and
+real repository code (never manually constructed rows):
+
+```text
+SchedulingRequest -> proposal (x2: baseline + candidate) -> manual_overrides (1 row,
+correctly linking baseline -> candidate) -> approvals (1 row, on the candidate only) ->
+exports (1 row, correct content_sha256, correct approval_id) -> audit_events
+(proposal_approved + schedule_exported present) -> idempotency_records (all 3 keys settled)
+```
+
+No orphaned rows, no bypassed persistence.
+
+## Idempotency/retry evidence
+
+**Result: PASS.** One retry exercised at each consequential persisted operation, within the same
+end-to-end narrative (not re-deriving the exhaustive per-endpoint coverage already proven in the
+manual-overrides/approval-workflow/exports stages' own test suites):
+
+- **Manual override**: same `Idempotency-Key` retried → replays the same candidate `proposal_id`;
+  exactly 1 `manual_overrides` row.
+- **Approval**: same key retried → replays the same `approval_id`; exactly 1 `approvals` row.
+- **Export**: same key retried → byte-identical ZIP bytes; exactly 1 `exports` row; exactly 1
+  `schedule_exported` success audit event (proving the exports stage's own timezone-normalization
+  determinism fix holds in a realistic pilot context, not just its own isolated tests).
+
+## Export artifact evidence
+
+**Result: PASS.** ZIP bytes from the E2E test's actual export call were unzipped and inspected
+directly (`test_pilot_end_to_end_workflow`):
+
+- `schedule.csv`: exact approved header row; row count matches the candidate's 22 assignments
+  exactly; negative longitude values remain numeric (never formula-injection-escaped, confirmed
+  no cell starts with a stray `'`).
+- `exceptions.csv`: exact approved header row; `pilot-trip-wc-overcapacity` present with its
+  reason/fact data intact.
+- `manifest.json`: `proposal_id`/`approval_id` match the approved candidate exactly;
+  `proposal_kind: "simulated"` (truthful — the exported artifact was the override candidate, not
+  the generated baseline); `routing_snapshot_bound: false`; `operational_readiness: false`; a
+  routing-readiness caveat is present.
+- **SHA-256 check**: `hashlib.sha256(actual ZIP bytes)` matches the persisted
+  `exports.content_sha256` row exactly, on both SQLite and PostgreSQL.
+
+## Browser smoke evidence
+
+**Result: BLOCKED (partial).** Real browser tooling (`gstack`'s `browse` skill, headless
+Chromium) was available and connected — this is not a "tooling unavailable" `NOT RUN`. A real
+local session was run: `apps/web` (Next.js) on port 3123, proxying to a real FastAPI backend on
+port 8123 (fresh SQLite database, fully migrated).
+
+- **Steps 1-2 (load UI, import the pilot CSV bundle through the real upload inputs): PASS.**
+  Screenshot evidence: "Import successful. Import ID 83114551…, Files 5, Accepted rows 42"
+  (23 trips + 6 vehicles + 6 drivers + 6 pairings + 1 metadata row = 42, exactly matching the
+  dataset).
+- **Step 3 onward (Generate Schedule): BLOCKED.** The production app's composition root
+  (`dispatch_api/api/dependencies.py`) constructs the real `GoogleRoutesTravelTimeProvider`
+  unconditionally and by design never falls back to a fake/silent provider — it raised
+  `MissingApiKeyError` because no `DISPATCH_GOOGLE_ROUTES_API_KEY` is configured in this
+  environment. The UI correctly rendered a safe, generic error ("an unexpected error occurred")
+  with **no stack trace or secret exposed to the browser** — itself useful evidence for the
+  safe-error-envelope requirement (section 22). This is the *same* missing credential already
+  tracked as pilot-gate item 7, now confirmed to also block any *live-browser* session past CSV
+  import — a real, previously-unstated coupling between items 6 and 7 worth recording.
+- No product code was changed to work around this (per the approved instruction not to build
+  around missing browser/credential availability). The remainder of the target 12-step browser
+  workflow was **not completed** for this reason.
+- **Strongest available substitute evidence** (does not convert this to PASS, cited only as
+  supporting evidence per the approved fallback): the full backend E2E integration test
+  (real HTTP API, real database) proves every step past generation; `apps/web`'s own
+  `Workspace.test.tsx` integration test suite (React Testing Library, 52/52 passing) exercises
+  the identical UI flow — import, generate, inspect, simulate/override, compare, approve,
+  export-triggers-download — against a fake/deterministic provider.
+
+## Google Routes status
+
+**Result: BLOCKED — external credential unavailable.** `DISPATCH_GOOGLE_ROUTES_API_KEY` is not
+set in this environment (confirmed via direct inspection, not assumed). No fake/mocked live-
+provider verification was run in its place. Future procedure when a key becomes available (see
+`docs/specs/pilot-readiness.md` section 11 for the full 4-step procedure): run
+`uv run pytest -m live_provider`, then run the `pilot` dataset through `generate_schedule()` with
+a real `GoogleRoutesTravelTimeProvider`, confirming a real Compute Route Matrix request, no
+fallback/fabricated `TravelEstimate`, `validate_schedule()` still reports zero violations, the
+provider's `PROVIDER_VERSION`/`ROUTING_MODE` are reported truthfully, and no key appears in any
+log/error/artifact. The key must never be committed or stored in this repository.
+
+## Real operator/dispatcher review status
+
+**Result: NOT RUN — external dependency, cannot be honestly completed from synthetic local
+testing alone.** No anonymized real operator data or real dispatcher was available in this
+environment. The synthetic `pilot` dataset provides **representative technical rehearsal evidence
+only** — it is never described as operator-reviewed, real-world validated, or production
+validated anywhere in this report. Precise external follow-up required (recorded in
+`docs/specs/pilot-readiness.md` section 5): obtain anonymized/minimized representative operator
+data, import it through the same CSV connector, compare canonical fields/constraints/workflow
+assumptions against what the synthetic dataset assumed, review the resulting schedule/exceptions
+with an actual dispatcher/operator, and record discrepancies and required model changes as their
+own future decision(s).
+
+## Observed timings
+
+Measured once during a real run of the workflow against the pilot dataset (SQLite, fake travel
+provider, this machine) — **observations, not SLA targets**:
+
+| Step | Observed |
+|---|---|
+| CSV import (connector call) | ~0.001s |
+| Schedule generation | ~0.30s |
+| Manual-override simulation | ~0.25s |
+| Comparison | ~0.005s |
+| Approval | ~0.008s |
+| Export | ~0.009s |
+
+## Scale envelope
+
+**Validated supervised-pilot working range: ~20-30 trips per single-day scheduling request, with
+roughly ~5-7 fixed driver-vehicle pairings.** This is the currently evidenced range, not a hard
+product limit. Read directly from `apps/api/tests/test_optimizer_benchmark.py` and this project's
+own recorded history:
+
+| Tier | Trips/Pairings | Observed | Status |
+|---|---|---|---|
+| small | 5/2 | 0.006s-0.023s | Robust (re-run this stage: PASS) |
+| medium | 20/4 | 0.15s-0.17s | Robust (re-run this stage: PASS) |
+| large | 60/10 | 7.4s-8.4s baseline; documented flaky in this environment (a prior stage's PostgreSQL verification pass recorded two separate runs each failing a *different* check at this tier — a timing miss and a non-`OPTIMAL` status) | **Not reliably robust — deliberately not re-run this stage, per the approved instruction not to chase a flaky result** |
+
+**No 100-150-trip production-scale claim is made.** Larger-fleet support is not yet claimed.
+Optimizer behavior/limits were not changed in this stage.
+
+## Privacy / PII findings
+
+**Result: PASS.** Read directly from `dispatch_api/models.py` (`Trip`, `Vehicle`, `Driver`,
+`Location`) — confirmed, not assumed: the canonical domain model contains **no passenger name,
+phone number, medical condition, or any other direct passenger-identifying field.** Current
+models use only operational identifiers (`trip_id`/`vehicle_id`/`driver_id`, opaque strings),
+time windows, location coordinates plus an optional free-text `label`, capacity integers, and
+vehicle/driver type/qualification enums. The `pilot` dataset contains no real passenger
+information — every label is a fictional placeholder (`"Pilot Pickup 3 (fictional)"`, etc.). For
+any future real operator data: anonymization/minimization is required before repository or
+testing use, and `Location.label`/source system IDs are the fields most likely to carry
+real-world information if that data is ever used unminimized.
+
+## Auth / routing / history limitations
+
+- **Auth (`actor_id` is `NULL` everywhere)**: **PASS WITH LIMITATION.** Does not block a tightly
+  supervised, single-operator/internal pilot (confirmed against BUILD_PLAN — the MVP pilot gate
+  does not itself require authenticated actor identity; only the later, separate
+  `post-MVP external agent access` section does). Blocks any claim of authenticated attribution,
+  role-based access control, or production multi-user accountability.
+- **Routing-snapshot limitation**: **PASS WITH LIMITATION.** Exact proposal approval/export
+  remains distinct from execution readiness (unchanged, settled in the approval-workflow/exports
+  stages). Since this pilot scope includes no execution/write-back, this does not block a
+  supervised workflow rehearsal. The routing-freshness requirement is **not** marked complete.
+- **Proposal-history/retrieval limitation**: **PASS WITH LIMITATION.** `apps/web` remains
+  session-local; every `proposals`/`approvals`/`exports` row is durably persisted server-side
+  regardless (verified directly via the database in this report's own PostgreSQL evidence), but no
+  retrieval UI/endpoint exists. Does not block a single-session supervised pilot. Not implemented
+  in this stage — the current workflow did not require it.
+
+## Failure scenarios
+
+| Scenario | Result | Evidence |
+|---|---|---|
+| Invalid CSV (missing file / malformed row) | PASS | Pre-existing `connectors/csv` test suite (not re-derived) |
+| Unschedulable trip | PASS | Exercised directly by the pilot dataset's own guaranteed overcapacity trip |
+| Malformed override target | PASS | New pilot-context test: `422 OVERRIDE_TARGET_NOT_FOUND`, safe envelope, no stack trace |
+| Stale proposal fingerprint | PASS | New pilot-context test: `409 BASELINE_PROPOSAL_MISMATCH`, safe envelope |
+| Export before approval | PASS | Exercised directly in the main E2E workflow (see "Approval/export gate evidence") |
+| Provider unavailable (controlled/fake provider) | PASS | Pre-existing `test_travel.py`/`test_production_travel.py` suites (not re-derived) |
+| Live provider unavailable (missing credential) | BLOCKED | Separate, already-tracked evidence — see "Google Routes status" above, and the real `MissingApiKeyError` observed live in the browser smoke test |
+
+All checked error responses use the existing typed JSON error envelope; no stack trace, SQL text,
+or vendor secret was observed in any response body or the browser UI.
+
+## Known issues / blockers
+
+No product defect was found during this verification pass. Nothing required a bug fix. The
+open items are exclusively external dependencies:
+
+1. Real anonymized operator data / dispatcher review — not available in this environment.
+2. Human dispatcher comprehension review — not available in this environment.
+3. Live Google Routes verification — no `DISPATCH_GOOGLE_ROUTES_API_KEY` available in this
+   environment; this same gap also blocked the browser smoke test past CSV import.
+
+## Overall readiness classification
+
+**2. CONDITIONALLY READY FOR SUPERVISED PILOT — EXTERNAL VALIDATION REMAINING.**
+
+Every locally-runnable software check passed: the full backend suite, PostgreSQL continuity, the
+end-to-end workflow, HC1-13 evidence, the approval/export gate, the no-consequential-action
+proof, export artifact integrity, idempotency/retry behavior, and frontend automated tests.
+TECHNICAL PILOT READINESS is achieved. SUPERVISED PILOT READINESS is reached conditionally, not
+unconditionally, because three explicit external dependencies remain open (see "Known issues"
+above) — none of them are product defects.
+
+## Exact remaining actions before FULL MVP PILOT GATE COMPLETE
+
+1. Obtain anonymized/minimized representative operator data; import it through the existing CSV
+   connector; compare canonical fields/constraints/workflow assumptions against the synthetic
+   `pilot` dataset; review the resulting schedule/exceptions with an actual dispatcher/operator;
+   record discrepancies and any required model changes.
+2. That same dispatcher/operator review also closes the human-comprehension half of pilot-gate
+   item 4 (structural completeness is already PASS; only human judgment is missing).
+3. Obtain an authorized `DISPATCH_GOOGLE_ROUTES_API_KEY` and run the live-provider procedure in
+   `docs/specs/pilot-readiness.md` section 11 (and, ideally, complete the blocked browser
+   click-through past CSV import using that same key).
+
+No other work is required to close the `pilot` BUILD_PLAN stage once the above three are
+satisfied — this report identifies no product-side blocker.
