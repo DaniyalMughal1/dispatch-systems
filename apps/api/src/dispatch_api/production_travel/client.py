@@ -162,6 +162,15 @@ def _build_request_body(origins: list[Location], destinations: list[Location]) -
 
 
 def _parse_response(data: object, num_origins: int, num_destinations: int) -> list[MatrixCell]:
+    """Parse a matrix response into one MatrixCell per returned element.
+
+    Failure granularity is deliberate. A problem that prevents associating an element with a
+    specific origin/destination pair (a non-list body, a non-object element, a missing or
+    out-of-range index) invalidates the whole response and raises -- the caller cannot know
+    which pairs the response was even about. A problem confined to an element whose identity
+    IS known degrades only that one pair to unavailable, so sibling pairs returned in the same
+    response keep their valid estimates.
+    """
     if not isinstance(data, list):
         raise ValueError(f"expected a JSON array, got {type(data).__name__}")
 
@@ -177,29 +186,65 @@ def _parse_response(data: object, num_origins: int, num_destinations: int) -> li
         if not (0 <= origin_index < num_origins) or not (0 <= destination_index < num_destinations):
             raise ValueError("matrix element index out of range")
 
-        condition = raw_element.get("condition")
-        status = raw_element.get("status") or {}
-        if not isinstance(status, dict):
-            raise ValueError("matrix element status is not an object")
-        ok = condition == "ROUTE_EXISTS" and not status.get("code")
-
-        if ok:
-            duration_seconds = _parse_duration_seconds(raw_element["duration"])
-            distance_meters = raw_element["distanceMeters"]
-            if not isinstance(distance_meters, int):
-                raise ValueError("distanceMeters is not an integer")
+        # Identity is known from here on, so any further problem is contained to this pair.
+        try:
+            cells.append(_parse_identified_element(raw_element, origin_index, destination_index))
+        except (ValueError, KeyError, TypeError) as exc:
             cells.append(
                 MatrixCell(
-                    origin_index, destination_index, True, duration_seconds, distance_meters, None
+                    origin_index,
+                    destination_index,
+                    False,
+                    None,
+                    None,
+                    f"malformed response: {exc}",
                 )
-            )
-        else:
-            reason = status.get("message") or condition or "route not found"
-            cells.append(
-                MatrixCell(origin_index, destination_index, False, None, None, str(reason))
             )
 
     return cells
+
+
+def _parse_identified_element(
+    raw_element: dict[str, object], origin_index: int, destination_index: int
+) -> MatrixCell:
+    """Parse one element whose origin/destination identity is already established. Raises for
+    an unparseable payload; the caller degrades that to an unavailable cell for this pair only."""
+    condition = raw_element.get("condition")
+    status = raw_element.get("status") or {}
+    if not isinstance(status, dict):
+        raise ValueError("matrix element status is not an object")
+
+    if condition != "ROUTE_EXISTS" or status.get("code"):
+        reason = status.get("message") or condition or "route not found"
+        return MatrixCell(origin_index, destination_index, False, None, None, str(reason))
+
+    duration_seconds = _parse_duration_seconds(raw_element["duration"])
+    distance_meters = _parse_distance_meters(raw_element)
+    return MatrixCell(
+        origin_index, destination_index, True, duration_seconds, distance_meters, None
+    )
+
+
+def _parse_distance_meters(raw_element: dict[str, object]) -> int:
+    """Read distanceMeters from a ROUTE_EXISTS element.
+
+    Google serialises proto3 JSON, which omits scalar fields holding their default value. On an
+    element that already declares ROUTE_EXISTS, an absent `distanceMeters` therefore carries a
+    real meaning -- the distance is exactly zero -- rather than indicating a truncated response.
+    This is the identity-route case (origin == destination), which arises normally from a round
+    trip whose return leg starts where the outbound leg ended. Verified against a real Compute
+    Route Matrix response: `{"originIndex":0,"destinationIndex":0,"status":{},"duration":"0s",
+    "condition":"ROUTE_EXISTS"}`.
+
+    Only this field is defaulted, and only on the zero-value path. A present-but-wrong-typed
+    `distanceMeters`, and an absent `duration`, both remain malformed.
+    """
+    if "distanceMeters" not in raw_element:
+        return 0
+    distance_meters = raw_element["distanceMeters"]
+    if not isinstance(distance_meters, int):
+        raise ValueError("distanceMeters is not an integer")
+    return distance_meters
 
 
 def _parse_duration_seconds(duration: object) -> int:

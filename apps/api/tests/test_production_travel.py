@@ -461,3 +461,147 @@ def test_no_construction_attempts_a_network_call_before_first_use() -> None:
         raise AssertionError("no network call should happen at construction time")
 
     _provider(handler)  # must not raise
+
+
+# --- Proto3 zero-value omission (identity routes) -----------------------------
+
+
+_IDENTITY_ELEMENT_OMITTING_DISTANCE = {
+    "originIndex": 0,
+    "destinationIndex": 0,
+    "status": {},
+    "duration": "0s",
+    "condition": "ROUTE_EXISTS",
+}
+"""The exact element shape a real Compute Route Matrix response returns for an identity route
+(origin == destination), captured live on 2026-09-01. Google serialises proto3 JSON, which omits
+scalar fields holding their default value, so `distanceMeters` is absent rather than `0`."""
+
+
+def test_identity_route_omitting_distance_meters_parses_as_zero() -> None:
+    """A ROUTE_EXISTS element with distanceMeters omitted is a valid zero-distance route, not a
+    malformed response. Regression for the live-provider defect found during pilot verification:
+    the previous parser raised KeyError -> MalformedResponseError here, which negative-cached the
+    pair and silently dropped every round trip whose return leg started at the outbound dropoff."""
+    handler, _ = _counting_handler(
+        [httpx.Response(200, json=[_IDENTITY_ELEMENT_OMITTING_DISTANCE])]
+    )
+    provider = _provider(handler)
+
+    estimate = provider.get_travel_estimate(_ORIGIN, _ORIGIN)
+
+    assert estimate.duration_seconds == 0
+    assert estimate.distance_meters == 0
+
+
+def test_identity_route_zero_distance_is_the_proto3_default_not_a_fabricated_value() -> None:
+    """The zero is the semantically correct proto3 default for an omitted scalar -- nothing else
+    is defaulted. An explicit distanceMeters is still honoured verbatim, and a present-but-wrong
+    type is still malformed."""
+    explicit = dict(_IDENTITY_ELEMENT_OMITTING_DISTANCE, distanceMeters=7)
+    handler, _ = _counting_handler([httpx.Response(200, json=[explicit])])
+    assert _provider(handler).get_travel_estimate(_ORIGIN, _ORIGIN).distance_meters == 7
+
+    wrong_type = dict(_IDENTITY_ELEMENT_OMITTING_DISTANCE, distanceMeters="120")
+    handler, _ = _counting_handler([httpx.Response(200, json=[wrong_type])])
+    with pytest.raises(TravelTimeUnavailableError) as exc_info:
+        _provider(handler).get_travel_estimate(_ORIGIN, _ORIGIN)
+    assert "malformed response" in exc_info.value.reason
+
+
+def test_omitted_duration_is_still_malformed_only_distance_meters_defaults() -> None:
+    """`duration` is not subject to the same defaulting -- an absent duration remains malformed,
+    so the fix cannot be read as 'treat any missing field as zero'."""
+    no_duration = {
+        "originIndex": 0,
+        "destinationIndex": 0,
+        "status": {},
+        "condition": "ROUTE_EXISTS",
+    }
+    handler, _ = _counting_handler([httpx.Response(200, json=[no_duration])])
+
+    with pytest.raises(TravelTimeUnavailableError) as exc_info:
+        _provider(handler).get_travel_estimate(_ORIGIN, _ORIGIN)
+    assert "malformed response" in exc_info.value.reason
+
+
+# --- Element-level failure containment ----------------------------------------
+
+
+def test_one_malformed_element_does_not_poison_sibling_valid_elements() -> None:
+    """A parse failure on one element must not invalidate pairs the vendor answered correctly in
+    the same response. Regression for the chunk-wide negative-cache poisoning found during pilot
+    verification, where one unparseable cell cost up to MAX_ELEMENTS_PER_REQUEST valid arcs."""
+    destination_2 = Location(latitude=43.70, longitude=-79.42, label="destination-2")
+    destination_3 = Location(latitude=43.71, longitude=-79.43, label="destination-3")
+    elements = [
+        _ok_element(destination_index=0, duration_seconds=50, distance_meters=500),
+        # Identity is intact; only this element's own payload is unparseable.
+        {
+            "originIndex": 0,
+            "destinationIndex": 1,
+            "status": {},
+            "condition": "ROUTE_EXISTS",
+            "duration": "not-a-duration",
+            "distanceMeters": 100,
+        },
+        _ok_element(destination_index=2, duration_seconds=70, distance_meters=700),
+    ]
+    handler, calls = _counting_handler([httpx.Response(200, json=elements)])
+    provider = _provider(handler)
+
+    provider.prefetch([(_ORIGIN, _DESTINATION), (_ORIGIN, destination_2), (_ORIGIN, destination_3)])
+    assert len(calls) == 1
+
+    # Both valid siblings survive, with their real values, and need no extra network call.
+    assert provider.get_travel_estimate(_ORIGIN, _DESTINATION).duration_seconds == 50
+    assert provider.get_travel_estimate(_ORIGIN, destination_3).duration_seconds == 70
+    assert len(calls) == 1
+
+    # The one bad element stays unavailable, per existing negative-cache policy.
+    with pytest.raises(TravelTimeUnavailableError) as exc_info:
+        provider.get_travel_estimate(_ORIGIN, destination_2)
+    assert "malformed response" in exc_info.value.reason
+
+
+def test_unassociable_response_still_fails_the_whole_request() -> None:
+    """When an element cannot be tied to a specific pair, the response says nothing trustworthy
+    about ANY pair, so request-level failure remains correct and deliberately broad."""
+    destination_2 = Location(latitude=43.70, longitude=-79.42, label="destination-2")
+    # originIndex out of range -- this element cannot be associated with any requested pair.
+    elements = [
+        _ok_element(destination_index=0),
+        {
+            "originIndex": 99,
+            "destinationIndex": 0,
+            "status": {},
+            "condition": "ROUTE_EXISTS",
+            "duration": "1s",
+            "distanceMeters": 1,
+        },
+    ]
+    handler, _ = _counting_handler([httpx.Response(200, json=elements)])
+    provider = _provider(handler)
+    provider.prefetch([(_ORIGIN, _DESTINATION), (_ORIGIN, destination_2)])
+
+    for destination in (_DESTINATION, destination_2):
+        with pytest.raises(TravelTimeUnavailableError) as exc_info:
+            provider.get_travel_estimate(_ORIGIN, destination)
+        assert "malformed response" in exc_info.value.reason
+
+
+def test_whole_request_network_failure_still_marks_every_pair_unavailable() -> None:
+    """Transport-level failure returns no element identities at all, so chunk-wide negative
+    caching remains the correct behaviour there."""
+    destination_2 = Location(latitude=43.70, longitude=-79.42, label="destination-2")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused")
+
+    provider = _provider(handler)
+    provider.prefetch([(_ORIGIN, _DESTINATION), (_ORIGIN, destination_2)])
+
+    for destination in (_DESTINATION, destination_2):
+        with pytest.raises(TravelTimeUnavailableError) as exc_info:
+            provider.get_travel_estimate(_ORIGIN, destination)
+        assert "transient failure" in exc_info.value.reason
