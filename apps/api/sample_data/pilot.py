@@ -58,6 +58,26 @@ _NUM_WHEELCHAIR_PAIRINGS = 2
 _SHIFT = TimeWindow(
     start=datetime(2026, 3, 5, 6, 0, tzinfo=UTC), end=datetime(2026, 3, 5, 20, 0, tzinfo=UTC)
 )
+_PICKUP_ROUTABILITY_CORRECTIONS = {
+    "pilot-trip-4": (43.680, -79.310),
+}
+"""Pickup coordinates substituted after generation because the random draw produced a point a
+real routing provider cannot reach.
+
+Prompted by live Google Routes validation on 2026-09-01, not by any desire to change the
+scheduling outcome. The generation box below (43.65 +/- 0.08, -79.38 +/- 0.08) extends roughly
+9km south of 43.65, which crosses the Toronto shoreline, so a draw can legitimately land on open
+water. `pilot-trip-4`'s pickup drew 43.5825, -79.3031 -- in Lake Ontario -- and the real Compute
+Route Matrix correctly returned ROUTE_NOT_FOUND for every arc touching it. A live 1xN probe
+confirmed this was the only unroutable point of the dataset's 50 (49/50 routable).
+
+The replacement is a road-accessible point inside that same generation box (Danforth/Coxwell
+area, east-side Toronto), chosen to keep the trip's east-side character. The random draw is still
+performed for every trip, so every other value in this dataset is byte-identical; only this one
+location is substituted. This changes what the dataset can prove against a live provider -- it is
+not tuned toward any particular scheduled/unscheduled count.
+"""
+
 _MORNING_BAND = (7 * 60, 9 * 60)  # minutes-from-midnight
 _AFTERNOON_BAND = (15 * 60, 17 * 60)
 
@@ -147,9 +167,16 @@ def build_dataset() -> SampleDataset:
         )
 
         is_wheelchair = rng.random() < 0.2
+        pickup_latitude = 43.65 + rng.uniform(-0.08, 0.08)
+        pickup_longitude = -79.38 + rng.uniform(-0.08, 0.08)
+        # The draw always happens, so substituting a correction never shifts the RNG stream
+        # for any other trip.
+        correction = _PICKUP_ROUTABILITY_CORRECTIONS.get(f"pilot-trip-{i}")
+        if correction is not None:
+            pickup_latitude, pickup_longitude = correction
         pickup = Location(
-            latitude=43.65 + rng.uniform(-0.08, 0.08),
-            longitude=-79.38 + rng.uniform(-0.08, 0.08),
+            latitude=pickup_latitude,
+            longitude=pickup_longitude,
             label=f"Pilot Pickup {i} (fictional)",
         )
         dropoff = Location(
