@@ -216,7 +216,9 @@ port 8123 (fresh SQLite database, fully migrated).
 
 ## Google Routes status
 
-**Result: BLOCKED — external credential unavailable.** `DISPATCH_GOOGLE_ROUTES_API_KEY` is not
+**Result (superseded — see "Live Google Routes attempt (2026-09-01)" below, which records both a
+Google Cloud configuration block and, once cleared, a product defect): BLOCKED — external
+credential unavailable.** `DISPATCH_GOOGLE_ROUTES_API_KEY` is not
 set in this environment (confirmed via direct inspection, not assumed). No fake/mocked live-
 provider verification was run in its place. Future procedure when a key becomes available (see
 `docs/specs/pilot-readiness.md` section 11 for the full 4-step procedure): run
@@ -225,6 +227,120 @@ a real `GoogleRoutesTravelTimeProvider`, confirming a real Compute Route Matrix 
 fallback/fabricated `TravelEstimate`, `validate_schedule()` still reports zero violations, the
 provider's `PROVIDER_VERSION`/`ROUTING_MODE` are reported truthfully, and no key appears in any
 log/error/artifact. The key must never be committed or stored in this repository.
+
+## Live Google Routes attempt (2026-09-01)
+
+Two attempts were made on 2026-09-01, in sequence. The first was blocked by Google Cloud
+configuration; after that was corrected, the second reached the live API and surfaced a **product
+defect**. Pilot-gate item 7 therefore remains `[ ]`.
+
+### Attempt 1 — BLOCKED (Google Cloud configuration)
+
+`403 PERMISSION_DENIED`, `reason: SERVICE_DISABLED`, `service: routes.googleapis.com` — the Routes
+API was not enabled on the credential's Google Cloud project. Not a rejected key, not a product
+defect. Recorded here because section 11 step 4 requires the attempt be recorded either way.
+
+### Attempt 2 — smoke test PASS, pilot dataset run FAILED on a product defect
+
+Environment: 2026-09-01, working tree at `182b8a2`, macOS, Python 3.12.14. Routes API enabled on
+the same project; key restricted to Routes API. `DISPATCH_GOOGLE_ROUTES_API_KEY` confirmed present
+by existence check only — never printed, logged, or written to any file.
+
+| Section 11 step | Result |
+|---|---|
+| 2 — `pytest -m live_provider` (minimum 1x1 request) | **PASS** |
+| 3 — `pilot` dataset through the real provider | **FAILED — product defect (see below)** |
+| 3 — `validate_schedule()` zero violations | **PASS** (`valid=True`, 0 violations) |
+| 3 — no fabricated `TravelEstimate` on failure | **PASS** |
+| 3 — `PROVIDER_VERSION`/`ROUTING_MODE` truthful | **PASS** (`google-routes-v1` / `TRAFFIC_UNAWARE`) |
+| 3 — no secret in any log/error/artifact | **PASS** |
+| 4 (browser workflow) | **NOT RUN** — deliberately not attempted; see "Why the remaining steps were not run" |
+
+**Measured live outcome**: 18 scheduled / 5 unscheduled, against the **22 scheduled / 1
+unscheduled** recorded for the same dataset under the fake provider. 48 real Compute Route Matrix
+requests, 534 billable elements, of which 21 cells returned `ROUTE_NOT_FOUND`.
+
+### Product defect found: identity-pair responses fail to parse
+
+**This is a genuine product defect, not a vendor or configuration problem.** It is invisible to
+every existing test because the fake haversine provider computes a self-pair distance of `0`
+without complaint, and the mocked-transport tests never encode the real vendor's zero-value
+omission behaviour.
+
+Google's Compute Route Matrix serialises proto3 JSON, which **omits zero-valued fields**. For an
+identity pair (origin == destination) it returns:
+
+```json
+{"originIndex":0,"destinationIndex":0,"status":{},"duration":"0s","condition":"ROUTE_EXISTS"}
+```
+
+`distanceMeters` is absent. `client.py`'s `_parse_response` reads `raw_element["distanceMeters"]`
+directly, raising `KeyError` -> `MalformedResponseError`. Verified against the exact captured
+vendor payload: the parser raises `KeyError: 'distanceMeters'` on that element, and parses the
+same payload cleanly once the identity row is removed.
+
+**Blast radius is larger than one arc.** `provider._fetch_and_cache_chunk` catches
+`MalformedResponseError` and calls `_negative_cache_all(origin, destinations, ...)`, so a single
+unparseable identity cell negative-caches **every destination for that origin** — up to
+`MAX_ELEMENTS_PER_REQUEST` (625) arcs lost per poisoned chunk.
+
+**Operational significance**: identity pairs arise from the most ordinary pattern in
+non-emergency medical transport — a round trip whose return leg begins where the outbound leg
+ended. The optimizer's between-arc enumeration adds `(trip_a.dropoff, trip_b.pickup)`, which for a
+round trip is exactly `(clinic, clinic)`. Both pilot return-trip legs
+(`pilot-trip-return-outbound`, `pilot-trip-return-leg`) were dropped for this reason, with the
+honest but misleading operator-facing message `malformed response: could not parse response:
+'distanceMeters'`. A real operator dataset would hit this on essentially every round trip.
+
+**Not fixed in this pass**, per the standing instruction to report the sanitized error before
+changing any product code. The apparent fix is one line (tolerate an absent zero-valued
+`distanceMeters`), but it needs its own change, a regression test encoding the real vendor payload
+shape above, and a review of whether chunk-wide negative caching is the right failure granularity.
+
+### Correctly-behaving results worth recording
+
+- **`ROUTE_NOT_FOUND` handling — PASS.** One synthetic coordinate, `Pilot Pickup 4 (fictional)` at
+  `43.5825, -79.3031`, lies in Lake Ontario, south of the Toronto shoreline, and is genuinely
+  unroutable. A 1xN probe from Union Station confirmed **49 of 50** distinct pilot locations are
+  routable and only this one is not. The system dropped `pilot-trip-4` with the accurate reason
+  `ROUTE_NOT_FOUND`. This is a **dataset** flaw (randomly generated coordinates were never checked
+  against real road geometry), not a product flaw.
+- **No fabrication — PASS.** Across every real vendor failure the provider raised
+  `TravelTimeUnavailableError` and produced no fallback or invented `TravelEstimate`.
+- **Independent validation — PASS.** `validate_schedule()` reported `valid=True`, 0 violations
+  against the real-provider schedule. The core pilot requirement holds under live routing.
+- **Determinism — PASS within a provider instance, UNVERIFIED across processes.** Three
+  consecutive runs on one cached provider returned identical results (runs 2 and 3 consumed 0 new
+  elements). However, two separate fresh-process runs returned **17/6** and **18/5** respectively.
+  That cross-process variance is consistent with chunk-poisoning granularity interacting with
+  chunk composition, but it was **not** isolated to a proven cause and must not be reported as
+  understood.
+
+### Secret handling
+
+**PASS.** The key appears only in the `X-Goog-Api-Key` request header. Every diagnostic script
+scrubbed it from all output and asserted its absence before writing. Confirmed by direct search
+that the key value appears in neither the git diff nor anywhere in the working tree. All
+diagnostic scripts were written to a scratchpad outside the repository.
+
+### Why the remaining steps were not run
+
+The browser workflow (import -> generate -> inspect -> override -> compare -> approve -> export)
+and the manifest check were **not** attempted. Running them would have exercised the same defective
+parse path and produced an export whose unscheduled set is contaminated by the identity-pair bug —
+misleading evidence, at additional API cost. Pilot-gate item 7 is **not** marked complete.
+
+### Exact remaining actions to close pilot-gate item 7
+
+1. Fix the identity-pair parse defect in `production_travel/client.py`, with a regression test
+   encoding the real vendor payload shape recorded above.
+2. Decide whether `_negative_cache_all` should poison a whole chunk on a single malformed cell.
+3. Correct `Pilot Pickup 4`'s coordinate in `sample_data/pilot.py` so the synthetic dataset is
+   routable against real road geometry, and re-baseline the documented 22/1 outcome — the
+   fake-provider figure does not survive contact with real routing.
+4. Isolate the cross-process 17/6 vs 18/5 variance to a proven cause.
+5. Re-run section 11 steps 2 and 3, then the browser workflow.
+
 
 ## Real operator/dispatcher review status
 
@@ -309,7 +425,7 @@ real-world information if that data is ever used unminimized.
 | Stale proposal fingerprint | PASS | New pilot-context test: `409 BASELINE_PROPOSAL_MISMATCH`, safe envelope |
 | Export before approval | PASS | Exercised directly in the main E2E workflow (see "Approval/export gate evidence") |
 | Provider unavailable (controlled/fake provider) | PASS | Pre-existing `test_travel.py`/`test_production_travel.py` suites (not re-derived) |
-| Live provider unavailable (missing credential) | BLOCKED | Separate, already-tracked evidence — see "Google Routes status" above, and the real `MissingApiKeyError` observed live in the browser smoke test |
+| Live provider unavailable (missing credential) | BLOCKED | Separate, already-tracked evidence — see "Google Routes status" and "Live Google Routes attempt (2026-09-01)" above, and the real `MissingApiKeyError` observed live in the browser smoke test |
 
 All checked error responses use the existing typed JSON error envelope; no stack trace, SQL text,
 or vendor secret was observed in any response body or the browser UI.
@@ -321,8 +437,11 @@ open items are exclusively external dependencies:
 
 1. Real anonymized operator data / dispatcher review — not available in this environment.
 2. Human dispatcher comprehension review — not available in this environment.
-3. Live Google Routes verification — no `DISPATCH_GOOGLE_ROUTES_API_KEY` available in this
-   environment; this same gap also blocked the browser smoke test past CSV import.
+3. Live Google Routes verification — as of 2026-09-01 the credential and the Routes API are both
+   working and the 1x1 smoke test passes, but the full section 11 procedure does not. Running the
+   `pilot` dataset against the real provider exposed a product defect (identity-pair responses
+   omit `distanceMeters` and fail to parse) plus one unroutable synthetic coordinate. See "Live
+   Google Routes attempt (2026-09-01)". This item also still blocks the browser smoke test.
 
 ## BUILD_PLAN pilot-gate checklist status (checkpoint, not a stage closeout)
 
@@ -338,7 +457,7 @@ active; `current_stage` is not advanced.
 | 4 | Confirm every assignment/exception is understandable to a dispatcher | `[ ]` still open — automated structural sub-gate passed, human comprehension review required |
 | 5 | Confirm no consequential action occurs without approval + audit trail | `[x]` |
 | 6 | Confirm the operator can import/review/adjust/approve/export without hidden repair | `[x]` (workflow correctness proven via integration/API/frontend coverage; complete live-browser click-through against the real provider remains blocked by item 7) |
-| 7 | Run the opt-in live Google Routes provider smoke test | `[ ]` BLOCKED — external credential unavailable |
+| 7 | Run the opt-in live Google Routes provider smoke test | `[ ]` The 1x1 smoke test itself PASSES against the live API as of 2026-09-01, but the full section 11 procedure does not: running the `pilot` dataset through the real provider exposed an identity-pair response-parsing defect. Not marked complete. |
 
 ## Overall readiness classification
 
@@ -359,7 +478,9 @@ above) — none of them are product defects.
    record discrepancies and any required model changes.
 2. That same dispatcher/operator review also closes the human-comprehension half of pilot-gate
    item 4 (structural completeness is already PASS; only human judgment is missing).
-3. Obtain an authorized `DISPATCH_GOOGLE_ROUTES_API_KEY` and run the live-provider procedure in
+3. Fix the identity-pair parse defect and the unroutable synthetic coordinate recorded in "Live
+   Google Routes attempt (2026-09-01)" (the credential and Routes API themselves now work), then
+   re-run the live-provider procedure in
    `docs/specs/pilot-readiness.md` section 11 (and, ideally, complete the blocked browser
    click-through past CSV import using that same key).
 
