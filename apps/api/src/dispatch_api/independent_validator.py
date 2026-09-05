@@ -27,6 +27,7 @@ convention.
 from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import Enum
 from itertools import pairwise
 
@@ -208,6 +209,23 @@ def _from_constraint_violation(
         pairing_id=pairing_id,
         source_violation=violation,
         message=violation.message,
+    )
+
+
+def _route_order_key(assignment: Assignment) -> tuple[datetime, datetime, str]:
+    """Reconstruct a pairing's physical route order from assignments alone.
+
+    Primary key is the pickup instant. Two assignments on one pairing can share a pickup
+    instant only when the earlier one has zero duration (its dropoff equals its pickup, which
+    equals the next pickup), so the dropoff instant is the correct secondary key; trip_id is a
+    final deterministic tie-break for two zero-duration trips at the same instant. Ordering by
+    trip_id before dropoff would reconstruct an impossible route for a legal schedule and
+    reject it.
+    """
+    return (
+        assignment.scheduled_pickup_time,
+        assignment.scheduled_dropoff_time,
+        str(assignment.trip_id),
     )
 
 
@@ -422,7 +440,7 @@ def _check_pairings(
 ) -> None:
     """Phase 4: independently reconstruct each pairing's route from usable_assignments
     (grouped by vehicle_id -- pairings are keyed by vehicle_id per IV7, see
-    ValidationViolation.pairing_id's docstring), sort by (scheduled_pickup_time, trip_id),
+    ValidationViolation.pairing_id's docstring), sort by _route_order_key,
     determine first/last position, and re-verify HC1-HC13 plus timing sanity and vehicle
     exclusivity directly against that reconstruction -- never through
     evaluate_pairing_sequence. Iterates request.pairings in list order, never dict/set
@@ -440,7 +458,7 @@ def _check_pairings(
 
         driver = driver_by_id[pairing.driver_id]
         vehicle = vehicle_by_id[pairing.vehicle_id]
-        ordered = sorted(group, key=lambda a: (a.scheduled_pickup_time, str(a.trip_id)))
+        ordered = sorted(group, key=_route_order_key)
 
         for assignment in ordered:
             if assignment.scheduled_dropoff_time < assignment.scheduled_pickup_time:
@@ -568,7 +586,7 @@ def _check_driver_exclusivity(
         group = by_driver.get(driver.driver_id)
         if not group or len(group) < 2:
             continue
-        ordered = sorted(group, key=lambda a: (a.scheduled_pickup_time, str(a.trip_id)))
+        ordered = sorted(group, key=_route_order_key)
         for prior, following in pairwise(ordered):
             if following.scheduled_pickup_time < prior.scheduled_dropoff_time:
                 violations.append(

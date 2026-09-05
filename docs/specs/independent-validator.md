@@ -74,7 +74,7 @@ logic, and must not become a thin wrapper that re-invokes `schedule()`'s own ver
 never asserts correctness — it explains an already-trusted result). Its `_explain_assignments`
 helper already establishes a pattern worth reusing in spirit for this stage: it groups
 `result.assignments` by `vehicle_id` (`defaultdict(list)`), sorts each group by
-`(scheduled_pickup_time, str(trip_id))`, and derives first/last position purely from that
+`(scheduled_pickup_time, scheduled_dropoff_time, str(trip_id))`, and derives first/last position purely from that
 regrouping — never from any optimizer-internal state. This stage's own sequence reconstruction
 (section 4) follows the same shape, coded fresh in the new module (not imported from
 `explanations.py`, which has its own unrelated concerns and is not a dependency of this stage).
@@ -231,7 +231,9 @@ Instead, this stage writes its **own**, separately-coded orchestration:
 
 - Independently reconstructs each pairing's ordered trip sequence purely from
   `SchedulingResult.assignments` — grouped by `assignment.vehicle_id`, sorted by
-  `(scheduled_pickup_time, str(trip_id))` — mirroring the *pattern* `explanations.py`'s
+  `(scheduled_pickup_time, scheduled_dropoff_time, str(trip_id))` (the dropoff key is what
+  recovers the physical order when a zero-duration trip shares its pickup instant with the
+  next pickup; trip_id is only a final deterministic tie-break) — mirroring the *pattern* `explanations.py`'s
   `_explain_assignments` already uses, but coded fresh in this new module (no import from
   `explanations.py`).
 - Independently determines first/last/middle position per trip from that reconstruction — a

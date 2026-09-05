@@ -708,9 +708,13 @@ def _assemble_result(
         driver = driver_by_id[pairing.driver_id]
         vehicle = vehicle_by_id[pairing.vehicle_id]
 
+        # Route order is (pickup, dropoff, trip_id). Two trips on one pairing share a pickup
+        # instant only when the earlier one has zero duration (dropoff == pickup == the next
+        # pickup), so the dropoff key recovers the physical order; trip_id alone would put the
+        # later departure first and fail verification on a legal schedule.
         ordered_trip_ids = sorted(
             solved.trip_ids,
-            key=lambda t: (solved.pickup_seconds[t], str(t)),
+            key=lambda t: (solved.pickup_seconds[t], solved.dropoff_seconds[t], str(t)),
         )
 
         sequence: list[ScheduledTrip] = []

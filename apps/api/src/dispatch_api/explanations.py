@@ -175,7 +175,10 @@ def _explain_assignments(
 
     position: dict[TripId, tuple[bool, bool]] = {}
     for assignments in by_vehicle.values():
-        ordered = sorted(assignments, key=lambda a: (a.scheduled_pickup_time, str(a.trip_id)))
+        ordered = sorted(
+            assignments,
+            key=lambda a: (a.scheduled_pickup_time, a.scheduled_dropoff_time, str(a.trip_id)),
+        )
         last_index = len(ordered) - 1
         for index, assignment in enumerate(ordered):
             position[assignment.trip_id] = (index == 0, index == last_index)
