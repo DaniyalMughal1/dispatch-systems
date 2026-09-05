@@ -352,7 +352,32 @@ this environment (existence check only, never printed), so nothing in this table
 | 2. Chunk-wide negative caching on one malformed cell | **DECIDED and FIXED** (`9e3703f`). Failure granularity follows element identity: an element whose pair is known degrades only that pair; a response whose elements cannot be associated with pairs still fails whole. Regression-tested. |
 | 3. Unroutable `Pilot Pickup 4` coordinate | **FIXED** (`511a27e`). The point, in Lake Ontario, was replaced by a road-accessible point inside the same generation box; the RNG stream is unchanged and every other dataset value is byte-identical. The fake-provider outcome is unchanged at 22/1. **The live re-baseline has not been run** — the 18/5 figure recorded above predates all of these fixes and must not be cited as the current live outcome. |
 | 4. Cross-process 17/6 vs 18/5 variance | **ISOLATED to a proven cause, and FIXED.** `optimizer._enumerate_travel_pairs` returns a `set`, and `Location` is a frozen dataclass whose hash covers its `str` label, so set iteration order — and therefore which pairs shared one matrix request — changed with each process's hash seed. Demonstrated directly on the pilot input, not inferred: `PYTHONHASHSEED=1` and `PYTHONHASHSEED=2` produced different origin orders and different per-origin destination orders for the same 805 pairs. Under the pre-fix chunk-wide negative caching, which valid pairs were poisoned alongside an identity cell therefore differed per process. `prefetch()` now sorts pairs by their own coordinates before grouping (`production_travel/provider.py`, `_canonical_pair_order`), so the request sequence is a function of the pair set alone; `test_prefetch_request_sequence_is_independent_of_pair_iteration_order` fails against the previous code and passes now. Schedule output for a fully successful run is unchanged (cache lookups do not depend on request order); partial-failure outcomes and the billed request sequence are now reproducible. |
-| 5. Re-run section 11 steps 2–3, then the browser workflow | **NOT RUN — BLOCKED, no key in this environment.** Still required before item 7 can be marked complete. Expected on re-run against the fixed code: both identity pairs resolve, `Pilot Pickup 4` routes, and two fresh-process runs return the same scheduled/unscheduled split. That split becomes the dataset's live baseline; it is not predicted here. |
+| 5. Re-run section 11 steps 2–3, then the browser workflow | **NOT RUN — BLOCKED, no key in this environment.** Still required before item 7 can be marked complete. The exact command now exists and is documented in `docs/SHADOW_PILOT.md` ("Live Google Routes verification"): `uv run pytest tests/test_pilot_live_provider.py -v -m live_provider -s`, which runs the `pilot` dataset through the real product path with the real provider in this process and in a fresh child process and asserts a valid schedule, matching proposal fingerprints, truthful provider provenance, and no key material in any artifact. Expected on re-run against the fixed code: both identity pairs resolve, `Pilot Pickup 4` routes, and both processes return the same scheduled/unscheduled split. That split becomes the dataset's live baseline; it is not predicted here. |
+
+### Shadow-pilot readiness pass (2026-09-04) — one product defect found and fixed
+
+Probing pilot-shaped inputs at 30-50 trips (to size a realistic rehearsal day) found that on 4 of
+5 larger variants the optimizer returned one assignment whose `scheduled_dropoff_time` preceded its
+`scheduled_pickup_time` by 24 seconds. The independent validator rejected it
+(`INVALID_ASSIGNMENT_TIMING`), so `generate_schedule()` failed loud (`SCHEDULE_VALIDATION_FAILED`,
+HTTP 500) on valid input; no invalid schedule ever reached a caller. Cause: `dropoff_time`'s
+domain is the HC12 band `[nominal - 60s, nominal + 60s]`, and when dwell + travel for a trip's own
+leg is shorter than 60s (a ~400 m hop; a real routing provider returns similarly short legs for
+near-identical stops) the band's lower edge lies before the pickup, which SO2 then selects.
+**FIXED**: the validator's existing invariant (a dropoff never precedes its pickup) is transcribed
+into the model as a lower bound; HC7/HC12 semantics, SO1/SO2, and every other constraint are
+unchanged, the `pilot` dataset still measures 22/1, and the regression test fails against the
+previous code. After the fix every probed size validates (23/6 0.14s, 30/7 0.5s, 40/8 1.8s,
+45/10 2.7s, 50/10 3.5-4.7s, all `valid=True`).
+
+The same pass added the `shadow` dataset (42 trips / 8 pairings, mixed shifts, wheelchair dwell
+time, HC7/HC13 fields, tight appointments, three constructed unschedulable trips; measured 39/3,
+~1.5s) and the shadow-pilot runner (`apps/api/shadow_pilot/`, `docs/SHADOW_PILOT.md`), which runs
+a CSV bundle through the real product path in-process and reports counts, reasons, independent
+validation, SO1/SO2 metrics, loaded/deadhead travel, fingerprints, and in-process plus
+fresh-process reproducibility. Measured on `shadow` with the synthetic provider: 39/42 assigned,
+validator valid, both reproducibility checks identical, ~7s wall clock including the child process.
+None of this is live-provider or operator evidence; items 1, 4, and 7 remain exactly as recorded.
 
 
 ## Real operator/dispatcher review status

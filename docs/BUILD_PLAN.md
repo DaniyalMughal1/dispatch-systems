@@ -999,7 +999,8 @@ not close the stage.
   process hash seed (two fresh-process runs returned different schedules). All four are fixed
   at HEAD with regression tests (`docs/PILOT_READINESS.md`, "Follow-up (2026-09-04)"). The
   section 11 procedure has not been re-run against the fixed code; this item stays open until
-  it is.
+  it is. The exact re-run command is `uv run pytest tests/test_pilot_live_provider.py -v -m
+  live_provider -s` from `apps/api` with the key exported (`docs/SHADOW_PILOT.md`).
 
 ### Post-MVP external agent access
 
