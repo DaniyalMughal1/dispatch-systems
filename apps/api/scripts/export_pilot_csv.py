@@ -94,7 +94,9 @@ def _write_vehicles(out_dir: Path, request: SchedulingRequest) -> None:
 def _write_drivers(out_dir: Path, request: SchedulingRequest) -> None:
     with (out_dir / "drivers.csv").open("w", newline="") as f:
         writer = csv.writer(f)
-        writer.writerow(["driver_id", "shift_start", "shift_end", "qualifications", "qualified_vehicle_types"])
+        writer.writerow(
+            ["driver_id", "shift_start", "shift_end", "qualifications", "qualified_vehicle_types"]
+        )
         for d in request.drivers:
             writer.writerow(
                 [
