@@ -261,7 +261,23 @@ def _explain_exceptions(
         reasons: list[UnscheduledTripReason] = []
         for violation in exception.violated_constraints:
             if violation.constraint_type == ConstraintType.NO_STATICALLY_ELIGIBLE_PAIRING:
-                reasons.extend(_static_breakdown(trip, request, driver_by_id, vehicle_by_id))
+                breakdown = _static_breakdown(trip, request, driver_by_id, vehicle_by_id)
+                if not breakdown:
+                    # The request has no pairings at all (IV7 quantifies over drivers, so an
+                    # empty fleet is valid input): there is nothing to break down per pairing,
+                    # yet the trip must still carry a structured reason. It is confirmed
+                    # infeasible alone -- there is no pairing for the single-trip re-solve to
+                    # find either.
+                    breakdown = [
+                        UnscheduledTripReason(
+                            code=UnscheduledReasonCode.NO_FEASIBLE_PAIRING,
+                            trip_id=trip.trip_id,
+                            candidate_driver_id=None,
+                            candidate_vehicle_id=None,
+                            source_violation=violation,
+                        )
+                    ]
+                reasons.extend(breakdown)
             elif violation.constraint_type == ConstraintType.RESOURCE_CONTENTION:
                 reasons.append(_resolve_contention_reason(trip, request, travel_time_provider))
             elif violation.constraint_type in _DIRECT_PASSTHROUGH:
