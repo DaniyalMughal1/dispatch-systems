@@ -20,6 +20,7 @@ between the two (Python module names can't contain hyphens).
 | [`impossible/`](impossible/README.md) | `sample_data.impossible` | Independently diagnosable failure/explanation coverage |
 | [`stress/`](stress/README.md) | `sample_data.stress` | Larger opt-in performance/regression engineering scenario |
 | [`pilot/`](pilot/README.md) | `sample_data.pilot` | Representative single-day scenario for MVP pilot-readiness verification |
+| [`shadow/`](shadow/README.md) | `sample_data.shadow` | Realistic operating-day shape (42 trips/8 pairings) for shadow-pilot rehearsal |
 
 ## Loading a dataset
 
@@ -28,7 +29,7 @@ From `apps/api`, any dataset is one import away — no file parsing, no schema:
 ```python
 import sample_data
 
-dataset = sample_data.load_dataset("tiny")  # or "normal", "wheelchair_heavy", "impossible", "stress", "pilot"
+dataset = sample_data.load_dataset("tiny")  # or "normal", "wheelchair_heavy", "impossible", "stress", "pilot", "shadow"
 # dataset.request               -- a real SchedulingRequest
 # dataset.travel_time_provider  -- a deterministic synthetic TravelTimeProvider
 # dataset.expectation           -- safely-assertable facts about its outcome (never one exact schedule)

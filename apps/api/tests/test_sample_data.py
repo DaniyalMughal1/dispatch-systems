@@ -1,21 +1,22 @@
 """Tests for the representative sample datasets (docs/specs/sample-datasets.md,
 docs/specs/pilot-readiness.md).
 
-Covers tiny/normal/wheelchair_heavy/impossible/pilot -- the fast, default-CI tier. stress lives in
-test_sample_data_stress.py, opt-in via the `benchmark` marker.
+Covers tiny/normal/wheelchair_heavy/impossible/pilot/shadow -- the fast, default-CI tier.
+stress lives in test_sample_data_stress.py, opt-in via the `benchmark` marker.
 """
 
+import functools
 import inspect
 from pathlib import Path
 
 import sample_data
 from dispatch_api.explanations import UnscheduledReasonCode, explain_result
 from dispatch_api.independent_validator import validate_schedule
-from dispatch_api.models import TripId
+from dispatch_api.models import SchedulingResult, TripId
 from dispatch_api.optimizer import OptimizerInternalError, schedule
 from dispatch_api.validation import validate_scheduling_request
 
-_FAST_DATASETS = ["tiny", "normal", "wheelchair_heavy", "impossible", "pilot"]
+_FAST_DATASETS = ["tiny", "normal", "wheelchair_heavy", "impossible", "pilot", "shadow"]
 
 
 def test_sample_data_package_does_not_import_from_tests() -> None:
@@ -30,7 +31,7 @@ def test_sample_data_package_does_not_import_from_tests() -> None:
         )
 
 
-def test_dataset_registry_covers_all_six_names() -> None:
+def test_dataset_registry_covers_all_seven_names() -> None:
     assert set(sample_data.DATASETS) == {
         "tiny",
         "normal",
@@ -38,6 +39,7 @@ def test_dataset_registry_covers_all_six_names() -> None:
         "impossible",
         "stress",
         "pilot",
+        "shadow",
     }
 
 
@@ -178,6 +180,68 @@ def test_pilot_independent_validator_reports_zero_violations() -> None:
     section 6)."""
     dataset = sample_data.load_dataset("pilot")
     result = schedule(dataset.request, dataset.travel_time_provider)
+    validation = validate_schedule(dataset.request, result, dataset.travel_time_provider)
+    assert validation.valid is True
+    assert validation.violations == ()
+
+
+@functools.cache
+def _shadow_schedule() -> tuple[sample_data.SampleDataset, SchedulingResult]:
+    """One solve shared by the shadow tests below (~1.5s); the dataset is deterministic."""
+    dataset = sample_data.load_dataset("shadow")
+    return dataset, schedule(dataset.request, dataset.travel_time_provider)
+
+
+def test_shadow_generation_is_deterministic() -> None:
+    first = sample_data.shadow.build_dataset()
+    second = sample_data.shadow.build_dataset()
+    assert first.request == second.request
+
+
+def test_shadow_exercises_optional_trip_fields_and_mixed_shifts() -> None:
+    """The shadow day must actually carry the contract features it claims (docs/SHADOW_PILOT.md),
+    otherwise a rehearsal on it proves less than documented."""
+    dataset = sample_data.load_dataset("shadow")
+    trips = dataset.request.trips
+    assert sum(1 for t in trips if t.wheelchair_passenger_count) >= 5
+    assert all(t.dwell_time_minutes == 5 for t in trips if t.wheelchair_passenger_count)
+    assert sum(1 for t in trips if t.max_ride_minutes is not None) >= 3
+    assert sum(1 for t in trips if t.dropoff_window is not None) >= 1
+    assert sum(1 for t in trips if t.appointment_time is not None) >= 10
+    assert any(t.return_trip_id is not None for t in trips)
+    shifts = {(d.shift.start, d.shift.end) for d in dataset.request.drivers}
+    assert len(shifts) == 3  # full day, morning only, afternoon only
+    assert any(p.end_location is None for p in dataset.request.pairings)
+    assert validate_scheduling_request(dataset.request) == []
+
+
+def test_shadow_three_constructed_trips_are_the_only_unscheduled_ones() -> None:
+    dataset, result = _shadow_schedule()
+    unscheduled_ids = {e.trip_id for e in result.exceptions}
+    assert unscheduled_ids == {
+        TripId("shadow-trip-wc-overcapacity"),
+        TripId("shadow-trip-group-overcapacity"),
+        TripId("shadow-trip-after-hours"),
+    }
+    explanation = explain_result(dataset.request, result, dataset.travel_time_provider)
+    codes_by_trip = {
+        e.trip_id: {r.code for r in e.reasons} for e in explanation.exception_explanations
+    }
+    assert (
+        UnscheduledReasonCode.INSUFFICIENT_WHEELCHAIR_CAPACITY
+        in codes_by_trip[TripId("shadow-trip-wc-overcapacity")]
+    )
+    assert (
+        UnscheduledReasonCode.INSUFFICIENT_SEAT_CAPACITY
+        in codes_by_trip[TripId("shadow-trip-group-overcapacity")]
+    )
+    assert codes_by_trip[TripId("shadow-trip-after-hours")] == {
+        UnscheduledReasonCode.NO_FEASIBLE_PAIRING
+    }
+
+
+def test_shadow_independent_validator_reports_zero_violations() -> None:
+    dataset, result = _shadow_schedule()
     validation = validate_schedule(dataset.request, result, dataset.travel_time_provider)
     assert validation.valid is True
     assert validation.violations == ()
