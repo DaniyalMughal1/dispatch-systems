@@ -53,5 +53,6 @@ markers = [
     "benchmark: representative-scale solver timing benchmarks (slow, real seconds) — excluded by default via addopts, run with `-m benchmark`",
     "live_provider: opt-in smoke test against a real production travel provider (real network call, real billable request) — excluded by default via addopts, run with `-m live_provider`",
     "live_db: opt-in integration test against a real PostgreSQL database (DISPATCH_TEST_POSTGRES_URL) — excluded by default via addopts, run with `-m live_db`",
+    "public_benchmark: opt-in run over downloaded public benchmark inputs (python -m sample_data.corpus.benchmarks.download) — excluded by default via addopts, run with `-m public_benchmark`",
 ]
-addopts = "-m 'not benchmark and not live_provider and not live_db'"
+addopts = "-m 'not benchmark and not live_provider and not live_db and not public_benchmark'"
