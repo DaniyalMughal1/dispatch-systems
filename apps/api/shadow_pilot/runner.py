@@ -6,11 +6,13 @@ explicit check on the persisted proposal), or explanations for the schedule it e
 """
 
 import hashlib
+import io
 import json
 import os
 import subprocess
 import sys
 import uuid
+import zipfile
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -53,7 +55,6 @@ from .metrics import (
 ProviderChoice = Literal["sample", "google"]
 
 _API_ROOT = Path(__file__).resolve().parents[1]
-_ALEMBIC_INI = _API_ROOT / "alembic.ini"
 _MIGRATIONS_DIR = _API_ROOT / "migrations"
 _CHILD_HASH_SEEDS = ("4242", "4243")
 
@@ -160,7 +161,10 @@ def _build_database(
     options: ShadowPilotOptions, out_dir: Path
 ) -> tuple[sessionmaker[Session], str]:
     url = options.database_url or f"sqlite:///{out_dir / 'shadow_pilot.sqlite'}"
-    config = Config(str(_ALEMBIC_INI))
+    # No ini file on purpose: migrations/env.py only applies alembic.ini's logging config when
+    # one is given, and its INFO lines are not part of this tool's output. The real migration
+    # chain is still what runs -- script_location points at the same migrations directory.
+    config = Config()
     config.set_main_option("script_location", str(_MIGRATIONS_DIR))
     config.set_main_option("sqlalchemy.url", url)
     command.upgrade(config, "head")
@@ -325,10 +329,15 @@ def _approve_and_export(
         raise _StageFailure("export", _error_envelope(export.status_code, export.json()))
     export_path = out_dir / "export.zip"
     export_path.write_bytes(export.content)
+    export_id: str | None = None
+    with zipfile.ZipFile(io.BytesIO(export.content)) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+    if isinstance(manifest, dict) and manifest.get("export_id") is not None:
+        export_id = str(manifest["export_id"])
     return rpt.ExportSummary(
         requested=True,
         approval_id=approval_id,
-        export_id=export.headers.get("X-Export-Id"),
+        export_id=export_id,
         file=str(export_path),
         content_sha256=hashlib.sha256(export.content).hexdigest(),
         note=note,

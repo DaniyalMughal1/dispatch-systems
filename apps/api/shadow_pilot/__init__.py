@@ -26,7 +26,13 @@ Run from apps/api:
 See docs/SHADOW_PILOT.md for the full runbook and the meaning of every reported number.
 """
 
-from .report import ShadowPilotReport
-from .runner import ProviderChoice, ShadowPilotOptions, run_shadow_pilot
+import warnings
+
+# fastapi.testclient warns about the httpx-backed starlette TestClient at import time; it is the
+# in-process transport this tool deliberately uses, and the warning is not actionable here.
+warnings.filterwarnings("ignore", message="Using `httpx` with `starlette.testclient`")
+
+from .report import ShadowPilotReport  # noqa: E402
+from .runner import ProviderChoice, ShadowPilotOptions, run_shadow_pilot  # noqa: E402
 
 __all__ = ["ProviderChoice", "ShadowPilotOptions", "ShadowPilotReport", "run_shadow_pilot"]
