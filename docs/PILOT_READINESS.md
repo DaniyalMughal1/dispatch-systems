@@ -217,7 +217,8 @@ port 8123 (fresh SQLite database, fully migrated).
 ## Google Routes status
 
 **Result (superseded — see "Live Google Routes attempt (2026-09-01)" below, which records both a
-Google Cloud configuration block and, once cleared, a product defect): BLOCKED — external
+Google Cloud configuration block and, once cleared, a product defect, and then "Live Google
+Routes verification (2026-09-04)", which records the PASS): BLOCKED — external
 credential unavailable.** `DISPATCH_GOOGLE_ROUTES_API_KEY` is not
 set in this environment (confirmed via direct inspection, not assumed). No fake/mocked live-
 provider verification was run in its place. Future procedure when a key becomes available (see
@@ -379,6 +380,73 @@ fresh-process reproducibility. Measured on `shadow` with the synthetic provider:
 validator valid, both reproducibility checks identical, ~7s wall clock including the child process.
 None of this is live-provider or operator evidence; items 1, 4, and 7 remain exactly as recorded.
 
+### Live Google Routes verification (2026-09-04) — PASS, pilot-gate item 7 closed
+
+Section 11 steps 2 and 3 re-run against the fixed code, at `0f4f0f9` (clean working tree), on
+2026-09-04 local time (run timestamps 2026-09-05T03:27:26Z to 03:27:35Z). The credential was
+present in the shell environment only (existence check; never printed, logged, passed in argv,
+or written to any file) and the Routes API was enabled on its project. Nothing in the product,
+the tests, or the dataset was changed to obtain this result.
+
+| Section 11 step | Result |
+|---|---|
+| 2 — `uv run pytest tests/test_production_travel_live.py -v -m live_provider` (1x1 smoke) | **PASS** (1 passed, 0.25s) |
+| 3 — `uv run pytest tests/test_pilot_live_provider.py -v -m live_provider -s` (`pilot` dataset through the runner, `--provider google --fresh-process`) | **PASS** (1 passed, 10.59s; runner outcome `ok`) |
+| 3 — real Compute Route Matrix requests reach Google | **PASS** — every leg of every assigned sequence was estimated by the real provider (48 legs, 0 `unavailable_legs`); no fallback path exists and none ran |
+| 3 — no fabricated `TravelEstimate` | **PASS** — zero `travel_estimate_unavailable` reasons; every pilot location, including the corrected `Pilot Pickup 4`, routed |
+| 3 — `validate_schedule()` zero violations against real routing | **PASS** (`valid=True`, 0 violations, re-run on the proposal reloaded from the database) |
+| 3 — `PROVIDER_VERSION`/`ROUTING_MODE` truthful | **PASS** (`google-routes` / `google-routes-v1` / `TRAFFIC_UNAWARE`, `synthetic=false`, recorded in both processes' reports) |
+| 3 — no secret in any log, error, or artifact | **PASS** — the test asserts the key is absent from every `.json`/`.md`/`.csv`; a separate byte-level sweep of all 22 artifact files (including both SQLite databases) found 0 occurrences; all pytest output was piped through a scrubber that reported 0 redactions |
+| Two fresh-process runs agree | **PASS** — parent (random `PYTHONHASHSEED`) and child (`PYTHONHASHSEED=4242`) produced the identical proposal fingerprint; the in-process repeat also matched |
+
+**Live baseline for the `pilot` dataset** (23 trips / 6 pairings, provider `google-routes-v1`,
+`TRAFFIC_UNAWARE`):
+
+| Fact | Value |
+|---|---|
+| Scheduled / unresolved | **21 / 2** (91.3% coverage), 6 of 6 pairings used |
+| Proposal fingerprint (both processes) | `65051327a68633324e3fb52365065e11f187909daa88d282ab4e0e2ffc101432` |
+| Input fingerprint | `c12b379175f39019b7a764076d1e640fa7dac6f2eaaed6adaca056a6ce4d597a` |
+| Bundle fingerprint | `c8b809d7a975b3aec66e65c1857d97d60364fd3a0234eb7c73a8ab76464c3187` |
+| Objective set | `dispatch-scheduling-so1-so2-v1` |
+| SO2 | 7 trips with an appointment, 6 assigned; 1 late trip (`pilot-trip-0`, 2514s); every other appointment met |
+| Travel (provider estimates, not an objective) | loaded 10h03m / 256.3 km over 21 legs; deadhead 8h59m / 235.8 km over 27 legs |
+| Timings | generate 4.37s (cold cache), repeat 0.31s (warm cache), fresh-process check 4.49s |
+
+Unresolved-trip reasons, both structured and deterministic:
+
+| Trip | Reason codes | Reason text |
+|---|---|---|
+| `pilot-trip-wc-overcapacity` | `insufficient_wheelchair_capacity` (+ `no_compatible_vehicle`, `trip_qualification_unmet` against the AMBULATORY pairings) | `trip.wheelchair_passenger_count (3) exceeds vehicle.wheelchair_capacity (2)` — the constructed unschedulable trip, exactly as under the fake provider |
+| `pilot-trip-11` | `global_scheduling_contention` | `trip 'pilot-trip-11' had at least one statically eligible pairing but was not selected in the optimal solution due to resource contention with other trips` (`schedule.exceptions[].violated_constraints[].message`, constraint type `resource_contention`) |
+
+The live split differs from the fake-provider 22/1 by exactly one trip: real road travel times
+are longer than the synthetic straight-line estimate, so `pilot-trip-11` loses to contention.
+This is the expected effect of real routing, not a defect; the fake-provider figure remains the
+default-suite regression value and this 21/2 is the dataset's **live baseline** from now on. Both
+`return_trip_id` legs (`pilot-trip-return-outbound`, `pilot-trip-return-leg`) scheduled, proving
+the identity-pair fix against the real vendor payload.
+
+Two honest limits of this record. The runner does not count billed matrix elements, so no
+element count is recorded for this run (the 2026-09-01 attempt measured 534 per cold run; this
+run made two cold runs). And the shadow report's Markdown "Reasons" column renders only
+`source_violation` text, so `pilot-trip-11`'s contention message appears blank in that table
+even though it is present in `proposal.json`, the API response, and the export's
+`exceptions.csv`; this is a report-presentation gap in the developer runner, not missing product
+data, and it is recorded here rather than changed in this pass.
+
+**Shadow rehearsal re-run at the same HEAD** (`uv run python -m shadow_pilot --dataset shadow
+--fresh-process --approve`, synthetic provider, no network): 42 trips, 39 assigned, 3 unresolved,
+exactly the three constructed trips (`shadow-trip-wc-overcapacity` HC2,
+`shadow-trip-group-overcapacity` HC1, `shadow-trip-after-hours` HC11 surfaced as
+`no_feasible_pairing`); validator `valid=True`; 0 late trips; in-process and fresh-process
+fingerprints identical (`b08445f50e4e6b164ec218c512c613fdc670da4d675acc53af549d3b51a7b2f2`);
+`export.zip` inspected directly: `schedule.csv` 39 rows equal to the proposal's assignments,
+`exceptions.csv` 31 reason rows over the 3 unresolved trips, `manifest.json` carrying the same
+`proposal_id`/`proposal_fingerprint`/`input_fingerprint`/`approval_id`, and the ZIP's SHA-256
+equal to the `exports.content_sha256` row; audit events `schedule_generate_succeeded` x2,
+`proposal_approved` x1, `schedule_exported` x1. Wall clock ~6.5s.
+
 
 ## Real operator/dispatcher review status
 
@@ -478,16 +546,16 @@ dependencies:
 
 1. Real anonymized operator data / dispatcher review — not available in this environment.
 2. Human dispatcher comprehension review — not available in this environment.
-3. Live Google Routes verification — on 2026-09-01 the credential and the Routes API were both
-   working and the 1x1 smoke test passed, but the pilot-dataset run failed on the defects above.
-   The full section 11 procedure has not been re-run since those fixes landed, and no key is
-   present in this environment. See "Live Google Routes attempt (2026-09-01)" and its
-   "Follow-up (2026-09-04)". This item also still blocks the browser smoke test past CSV import.
+3. ~~Live Google Routes verification~~ — **closed 2026-09-04**: section 11 steps 2 and 3 passed
+   against the fixed code (see "Live Google Routes verification (2026-09-04)"). What remains
+   from the original item is only the live-browser click-through past CSV import (section 11
+   step 4 / section 12), which is a supervised UI rehearsal, not a product gate, and was not run
+   in this pass.
 
 ## BUILD_PLAN pilot-gate checklist status (checkpoint, not a stage closeout)
 
 This report's evidence supports a **partial** checklist update to `docs/BUILD_PLAN.md`'s `### MVP
-pilot gate` section — 4 of 7 items now `[x]`, 3 remain `[ ]`. The `pilot` stage itself stays
+pilot gate` section — 5 of 7 items now `[x]`, 2 remain `[ ]`. The `pilot` stage itself stays
 active; `current_stage` is not advanced.
 
 | # | Item | Status |
@@ -498,7 +566,7 @@ active; `current_stage` is not advanced.
 | 4 | Confirm every assignment/exception is understandable to a dispatcher | `[ ]` still open — automated structural sub-gate passed, human comprehension review required |
 | 5 | Confirm no consequential action occurs without approval + audit trail | `[x]` |
 | 6 | Confirm the operator can import/review/adjust/approve/export without hidden repair | `[x]` (workflow correctness proven via integration/API/frontend coverage; complete live-browser click-through against the real provider remains blocked by item 7) |
-| 7 | Run the opt-in live Google Routes provider smoke test | `[ ]` The 1x1 smoke test PASSED against the live API on 2026-09-01. The pilot-dataset run that day exposed an identity-pair parsing defect, chunk-wide negative caching, an unroutable synthetic coordinate, and a hash-seed-dependent request order; all four are fixed at HEAD with regression tests. The section 11 procedure has not been re-run against the fixed code. Not marked complete. |
+| 7 | Run the opt-in live Google Routes provider smoke test | `[x]` Closed 2026-09-04: the 1x1 smoke test and the full `pilot` dataset run both PASSED against the live API through the real provider at `0f4f0f9`; validator `valid=True`, provenance truthful, two fresh processes returned the same proposal fingerprint, no key material in any artifact. Live baseline 21/2. See "Live Google Routes verification (2026-09-04)". |
 
 ## Overall readiness classification
 
@@ -508,9 +576,10 @@ Every locally-runnable software check passed: the full backend suite, PostgreSQL
 end-to-end workflow, HC1-13 evidence, the approval/export gate, the no-consequential-action
 proof, export artifact integrity, idempotency/retry behavior, and frontend automated tests.
 TECHNICAL PILOT READINESS is achieved. SUPERVISED PILOT READINESS is reached conditionally, not
-unconditionally, because three explicit external dependencies remain open (see "Known issues"
-above). The product defects the 2026-09-01 live attempt found are fixed at HEAD; none of the
-remaining items is a product defect.
+unconditionally, because two explicit external dependencies remain open (see "Known issues"
+above): real operator data and a real dispatcher review. The live Google Routes dependency closed
+on 2026-09-04. The product defects the 2026-09-01 live attempt found are fixed at HEAD and were
+re-verified live; none of the remaining items is a product defect.
 
 ## Exact remaining actions before FULL MVP PILOT GATE COMPLETE
 
@@ -520,13 +589,10 @@ remaining items is a product defect.
    record discrepancies and any required model changes.
 2. That same dispatcher/operator review also closes the human-comprehension half of pilot-gate
    item 4 (structural completeness is already PASS; only human judgment is missing).
-3. With a real key, re-run the live-provider procedure in `docs/specs/pilot-readiness.md`
-   section 11 against the fixed code (the identity-pair parse defect, the chunk-wide negative
-   caching, the unroutable synthetic coordinate, and the hash-seed-dependent request order
-   recorded in "Live Google Routes attempt (2026-09-01)" are all fixed at HEAD); record the live
-   scheduled/unscheduled outcome as the dataset's live baseline; confirm two fresh-process runs
-   agree; and, ideally, complete the blocked browser click-through past CSV import using that
-   same key.
+3. Done 2026-09-04 — the live-provider procedure passed against the fixed code and the live
+   baseline (21/2, fingerprint `65051327…`) is recorded above. Optional, not a gate: the
+   supervised browser click-through past CSV import (section 12) with the same key, ideally as
+   part of the first dispatcher review session rather than as a separate exercise.
 
-No other work is required to close the `pilot` BUILD_PLAN stage once the above three are
+No other work is required to close the `pilot` BUILD_PLAN stage once items 1 and 2 are
 satisfied — this report identifies no product-side blocker.

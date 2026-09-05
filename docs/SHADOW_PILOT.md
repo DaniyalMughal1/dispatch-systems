@@ -153,8 +153,9 @@ Pass criteria, all asserted by the test:
    `sample_data/pilot.py` the way the existing correction documents), and the billed element
    count.
 
-If the key is absent the test skips and item 7 stays open. Do not mark it complete without this
-run.
+If the key is absent the test skips. Item 7 was closed by this exact run on 2026-09-04
+(`docs/PILOT_READINESS.md`, "Live Google Routes verification (2026-09-04)"); re-run it after any
+change to `production_travel/` or `sample_data/pilot.py` and re-baseline if the split moves.
 
 ## Real operator data — what to request
 
@@ -196,7 +197,7 @@ to record, not something to approximate.
 
 | Dataset | Size | Use |
 |---|---|---|
-| `pilot` | 23 trips / 6 pairings | pilot-readiness verification dataset; measured 22/1 |
+| `pilot` | 23 trips / 6 pairings | pilot-readiness verification dataset; measured 22/1 with the synthetic provider, **21/2 live** against Google Routes (`google-routes-v1`, 2026-09-04, fingerprint `65051327…`, see `docs/PILOT_READINESS.md`) |
 | `shadow` | 42 trips / 8 pairings | realistic day shape: mixed shifts, wheelchair dwell, HC7/HC13 fields, tight appointments, three constructed unschedulable trips; measured 39/3, ~1.5s solve |
 
 Measured on the development machine, `--dataset shadow --fresh-process --approve`: ~7s wall

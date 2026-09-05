@@ -910,12 +910,13 @@ without its own approved spec and the workflow approval gate.
 ### MVP pilot gate
 
 **Checkpoint, not a stage closeout** (`docs/specs/pilot-readiness.md`, `docs/PILOT_READINESS.md`,
-tested commit `7f4033e`/`b7417c9`): 4 of 7 items below are now demonstrably satisfied by local
-technical verification against the new representative `pilot` synthetic dataset (23 trips, 6
-pairings) run through the real HTTP/API/application/persistence stack, including a real
-PostgreSQL instance (29/29 `live_db` tests). The remaining 3 items require genuine external
-resources (real operator data, a real dispatcher, a real Google Routes API key) this environment
-does not have, and stay unchecked. Overall classification: **CONDITIONALLY READY FOR SUPERVISED
+tested commit `7f4033e`/`b7417c9`, live-provider item closed at `0f4f0f9`): 5 of 7 items below are
+now demonstrably satisfied -- four by local technical verification against the representative
+`pilot` synthetic dataset (23 trips, 6 pairings) run through the real HTTP/API/application/
+persistence stack, including a real PostgreSQL instance (29/29 `live_db` tests), and the
+live-provider item by a real Google Routes run on 2026-09-04. The remaining 2 items require
+genuine external resources (real operator data, a real dispatcher) this environment does not
+have, and stay unchecked. Overall classification: **CONDITIONALLY READY FOR SUPERVISED
 PILOT -- EXTERNAL VALIDATION REMAINING**, never the unconditional "ready" tier -- see
 `docs/PILOT_READINESS.md` for full evidence. `current_stage` remains `pilot`; this checkpoint does
 not close the stage.
@@ -977,7 +978,7 @@ not close the stage.
   *correctness* is proven through integration/API/frontend automated coverage; a complete
   live-browser click-through against the real production travel provider remains blocked by
   pilot-gate item 7, and is not claimed to have passed.
-- [ ] Run the opt-in live Google Routes provider smoke test with an authorized API key and confirm
+- [x] Run the opt-in live Google Routes provider smoke test with an authorized API key and confirm
   real request/response compatibility before any pilot or production workflow relies on
   `GoogleRoutesTravelTimeProvider`. Mocked-transport coverage (29 tests) and optimizer-regression
   coverage (5 tests) are complete; live-provider verification is still pending -- the absence of a
@@ -998,9 +999,15 @@ not close the stage.
   synthetic pickup coordinate was in Lake Ontario, and the batch request order depended on the
   process hash seed (two fresh-process runs returned different schedules). All four are fixed
   at HEAD with regression tests (`docs/PILOT_READINESS.md`, "Follow-up (2026-09-04)"). The
-  section 11 procedure has not been re-run against the fixed code; this item stays open until
-  it is. The exact re-run command is `uv run pytest tests/test_pilot_live_provider.py -v -m
-  live_provider -s` from `apps/api` with the key exported (`docs/SHADOW_PILOT.md`).
+  re-run command is `uv run pytest tests/test_pilot_live_provider.py -v -m live_provider -s`
+  from `apps/api` with the key exported (`docs/SHADOW_PILOT.md`). **Closed 2026-09-04:** that
+  command and the 1x1 smoke test were run against the live API at `0f4f0f9` with the key
+  present only in the shell environment: both passed, the
+  independent validator reported zero violations against real routing, provenance was
+  truthful (`google-routes-v1` / `TRAFFIC_UNAWARE`), two fresh processes produced the same
+  proposal fingerprint, and a byte-level sweep found no key material in any artifact. The
+  `pilot` dataset's live baseline is 21 scheduled / 2 unresolved (`docs/PILOT_READINESS.md`,
+  "Live Google Routes verification (2026-09-04)").
 
 ### Post-MVP external agent access
 
