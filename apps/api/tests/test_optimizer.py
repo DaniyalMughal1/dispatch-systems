@@ -17,6 +17,7 @@ import pytest
 
 import dispatch_api.optimizer as optimizer
 from dispatch_api.constraints import HC12_TOLERANCE_SECONDS
+from dispatch_api.independent_validator import validate_schedule
 from dispatch_api.models import (
     Assignment,
     ConstraintType,
@@ -739,3 +740,34 @@ def test_batching_touch_does_not_change_the_schedule_produced() -> None:
 
     assert baseline == with_batching
     assert len(recording.prefetch_calls) == 1
+
+
+# --- Regression: dropoff must never precede pickup ----------------------------
+
+
+def test_dropoff_never_precedes_pickup_when_own_leg_is_shorter_than_hc12_tolerance() -> None:
+    """Regression found on pilot-shaped inputs at 30-50 trips (2026-09-04): when dwell +
+    travel for a trip's own leg is shorter than HC12_TOLERANCE_SECONDS, the HC12-legal dropoff
+    band's lower edge lies before the pickup itself, and SO2 selected a dropoff that preceded
+    its own pickup. The independent validator rejects that as INVALID_ASSIGNMENT_TIMING, so
+    generate_schedule() failed loud on valid input. An appointment at the window start makes
+    the earliest dropoff the SO2-optimal one, which forces the illegal choice pre-fix."""
+    pickup = Location(latitude=43.65, longitude=-79.38)
+    dropoff = Location(latitude=43.6536, longitude=-79.38)  # ~400m north, ~36s at 11 m/s
+    own_leg = _PROVIDER.get_travel_estimate(pickup, dropoff)
+    assert own_leg.duration_seconds < HC12_TOLERANCE_SECONDS  # premise of the regression
+
+    trip = replace(
+        _valid_trip(),
+        pickup_location=pickup,
+        dropoff_location=dropoff,
+        pickup_window=_window(_instant(8, 0), _instant(8, 30)),
+        appointment_time=_instant(8, 0),
+    )
+    request = _request([trip])
+    result = schedule(request, _PROVIDER)
+
+    assert len(result.assignments) == 1
+    assignment = result.assignments[0]
+    assert assignment.scheduled_dropoff_time >= assignment.scheduled_pickup_time
+    assert validate_schedule(request, result, _PROVIDER).valid is True

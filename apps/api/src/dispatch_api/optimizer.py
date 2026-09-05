@@ -443,14 +443,22 @@ def _solve(
         nominal_lo = pickup_lo + dwell_seconds + own_duration
         nominal_hi = pickup_hi + dwell_seconds + own_duration
         dropoff_upper_bound[trip_id] = nominal_hi + HC12_TOLERANCE_SECONDS
+        # The HC12 band alone is not enough when dwell + travel is shorter than the
+        # tolerance (a sub-minute hop): nominal - HC12_TOLERANCE_SECONDS then lies before the
+        # pickup itself, and SO2 happily selects a dropoff that precedes its own pickup. That
+        # is never a legal assignment -- the independent validator rejects it as
+        # INVALID_ASSIGNMENT_TIMING and the service boundary fails loud -- so the same
+        # invariant is transcribed here: a dropoff never precedes its pickup. This narrows
+        # nothing HC7/HC12 permit; it only removes assignments the validator already refuses.
         dropoff_time[trip_id] = model.new_int_var(
-            nominal_lo - HC12_TOLERANCE_SECONDS,
+            max(nominal_lo - HC12_TOLERANCE_SECONDS, pickup_lo),
             dropoff_upper_bound[trip_id],
             f"dropoff[{trip_id}]",
         )
         nominal = pickup_time[trip_id] + dwell_seconds + own_duration
         model.add(dropoff_time[trip_id] >= nominal - HC12_TOLERANCE_SECONDS)
         model.add(dropoff_time[trip_id] <= nominal + HC12_TOLERANCE_SECONDS)
+        model.add(dropoff_time[trip_id] >= pickup_time[trip_id])
 
     _build_pairing_circuits(
         model,
