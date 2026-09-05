@@ -143,7 +143,7 @@ def schedule(
         exceptions_by_trip,
     )
 
-    solved_sequences = _solve(
+    solved_sequences, modeled_trip_ids = _solve(
         request.pairings,
         candidate_pairings,
         trip_by_id,
@@ -158,6 +158,7 @@ def schedule(
         driver_by_id,
         vehicle_by_id,
         solved_sequences,
+        modeled_trip_ids,
         exceptions_by_trip,
         travel_time_provider,
     )
@@ -417,7 +418,9 @@ def _solve(
     driver_by_id: dict[DriverId, Driver],
     vehicle_by_id: dict[VehicleId, Vehicle],
     arcs_by_pairing: dict[VehicleId, _PairingArcs],
-) -> dict[VehicleId, _SolvedPairing]:
+) -> tuple[dict[VehicleId, _SolvedPairing], frozenset[TripId]]:
+    """Returns the solved sequences and the set of trip ids that entered the model at all (at
+    least one statically eligible pairing, a resolved own leg, a schedulable pickup window)."""
     model = cp_model.CpModel()
 
     # assign[trip_id, vehicle_id] — one bool per surviving (trip, pairing)
@@ -545,7 +548,7 @@ def _solve(
             pairing_result.pickup_seconds[trip_id] = solver.value(pickup_time[trip_id])
             pairing_result.dropoff_seconds[trip_id] = solver.value(dropoff_time[trip_id])
 
-    return solved
+    return solved, frozenset(trip_id for trip_id, _vehicle_id in assign)
 
 
 def _build_lateness_terms(
@@ -694,6 +697,7 @@ def _assemble_result(
     driver_by_id: dict[DriverId, Driver],
     vehicle_by_id: dict[VehicleId, Vehicle],
     solved_sequences: dict[VehicleId, _SolvedPairing],
+    modeled_trip_ids: frozenset[TripId],
     exceptions_by_trip: dict[TripId, list[ConstraintViolation]],
     travel_time_provider: TravelTimeProvider,
 ) -> SchedulingResult:
@@ -761,9 +765,14 @@ def _assemble_result(
     for trip in request.trips:
         if trip.trip_id in scheduled_trip_ids:
             continue
-        violations = exceptions_by_trip.get(trip.trip_id)
-        if not violations:
-            violations = [
+        violations = list(exceptions_by_trip.get(trip.trip_id, ()))
+        if trip.trip_id in modeled_trip_ids or not violations:
+            # The trip entered the CP-SAT model and was not selected. Any leg-level
+            # TRAVEL_ESTIMATE_UNAVAILABLE collected above describes one depot or between arc
+            # the model could not use, never why the trip lost; without this marker the
+            # explanation layer would present that arc failure as the whole reason for a
+            # trip that in fact lost to contention on a fully routable pairing.
+            violations.append(
                 ConstraintViolation(
                     constraint_type=ConstraintType.RESOURCE_CONTENTION,
                     trip_id=trip.trip_id,
@@ -773,7 +782,7 @@ def _assemble_result(
                         "contention with other trips"
                     ),
                 )
-            ]
+            )
         exceptions.append(
             SchedulingException(trip_id=trip.trip_id, violated_constraints=violations)
         )

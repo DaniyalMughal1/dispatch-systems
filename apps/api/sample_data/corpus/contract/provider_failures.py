@@ -70,7 +70,9 @@ def one_between_leg_unavailable_other_order_works() -> Scenario:
 def depot_leg_unavailable_trip_lost_to_contention_reports_contention() -> Scenario:
     """Pairing B's depot cannot reach anything (its start is unroutable), so every trip is
     effectively served by pairing A alone. Two pinned 9:00 trips then compete for A: the loser
-    lost to contention and must say so -- the unroutable depot on B is not why it failed."""
+    lost to contention and must say so. The unroutable depot on B is a true fact about the
+    loser's options too, so a travel_estimate_unavailable reason naming depot-b may accompany
+    the contention reason -- but it must never be the only reason."""
     plane = Plane()
     fleet = Fleet()
     depot_a = plane.loc(0, 0, "depot-a")
@@ -88,13 +90,19 @@ def depot_leg_unavailable_trip_lost_to_contention_reports_contention() -> Scenar
         travel_time_provider=provider,
         provenance=provenance("depot_leg_unavailable_loser_reports_contention"),
         challenges=frozenset({"PROVIDER_FAILURE", "EXPLANATION", "SO1"}),
-        expect=Expectation(
-            min_scheduled=1,
-            max_scheduled=1,
-            every_unscheduled_has=CONTENTION,
-            forbidden_reason_codes={TripId("t1"): UNAVAILABLE, TripId("t2"): UNAVAILABLE},
-        ),
+        expect=Expectation(min_scheduled=1, max_scheduled=1, every_unscheduled_has=CONTENTION),
+        checks=(_unavailable_reasons_name_only_depot_b,),
     )
+
+
+def _unavailable_reasons_name_only_depot_b(request_: object, result: object) -> None:
+    from dispatch_api.models import ConstraintType, SchedulingRequest, SchedulingResult
+
+    assert isinstance(request_, SchedulingRequest) and isinstance(result, SchedulingResult)
+    for exception in result.exceptions:
+        for violation in exception.violated_constraints:
+            if violation.constraint_type is ConstraintType.TRAVEL_ESTIMATE_UNAVAILABLE:
+                assert "depot-b" in violation.message, violation.message
 
 
 def entire_provider_unavailable() -> Scenario:
