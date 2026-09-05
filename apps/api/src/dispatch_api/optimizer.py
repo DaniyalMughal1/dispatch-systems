@@ -21,6 +21,7 @@ zero duplicated arithmetic, and these candidates never reach the CP-SAT
 model at all.
 """
 
+import calendar
 from collections import defaultdict
 from datetime import UTC, datetime
 
@@ -83,6 +84,26 @@ class OptimizerInternalError(Exception):
     always expressed as a SchedulingException, never an exception raised to
     the caller.
     """
+
+
+def _floor_seconds(instant: datetime) -> int:
+    """Whole epoch seconds at or before `instant` (exact: no float timestamp)."""
+    return calendar.timegm(instant.utctimetuple())
+
+
+def _ceil_seconds(instant: datetime) -> int:
+    """Whole epoch seconds at or after `instant`.
+
+    The CP-SAT model works in whole seconds while the contract's datetimes carry microseconds.
+    Every window is therefore rounded *inward* -- starts up, ends down -- so any instant the
+    solver can choose lies inside the real window; truncating a window start down would let the
+    solver pick an instant a fraction of a second before the window, which HC6/HC7/HC8/HC11
+    (evaluated on the real datetimes) rightly reject. A window that contains no whole second
+    (`ceil(start) > floor(end)`) is simply unschedulable here, exactly as the contract implies
+    for a solver that only emits whole-second instants.
+    """
+    whole = calendar.timegm(instant.utctimetuple())
+    return whole + 1 if instant.microsecond else whole
 
 
 def schedule(
@@ -415,6 +436,12 @@ def _solve(
         for trip_id in candidate_pairings[pairing.vehicle_id]:
             if trip_id not in arcs.own:
                 continue
+            window = trip_by_id[trip_id].pickup_window
+            if _ceil_seconds(window.start) > _floor_seconds(window.end):
+                # No whole-second instant lies inside the pickup window (see _ceil_seconds):
+                # the trip cannot enter the model at all. It stays unscheduled and the
+                # explanation layer's single-trip re-solve reports NO_FEASIBLE_PAIRING.
+                continue
             assign[(trip_id, pairing.vehicle_id)] = model.new_bool_var(
                 f"assign[{trip_id},{pairing.vehicle_id}]"
             )
@@ -424,8 +451,8 @@ def _solve(
         model.add(sum(assign[(trip_id, v)] for v in vehicle_ids) <= 1)
 
         trip = trip_by_id[trip_id]
-        pickup_lo = int(trip.pickup_window.start.timestamp())
-        pickup_hi = int(trip.pickup_window.end.timestamp())
+        pickup_lo = _ceil_seconds(trip.pickup_window.start)
+        pickup_hi = _floor_seconds(trip.pickup_window.end)
         pickup_time[trip_id] = model.new_int_var(pickup_lo, pickup_hi, f"pickup[{trip_id}]")
 
         # dropoff_time is bounded to exactly the HC12-legal range around the
@@ -545,7 +572,11 @@ def _build_lateness_terms(
         trip = trip_by_id[trip_id]
         if trip.appointment_time is None:
             continue
-        appointment_seconds = int(trip.appointment_time.timestamp())
+        # Rounded up: for a whole-second dropoff, dropoff - ceil(appointment) equals
+        # floor(dropoff - appointment), which is exactly the lateness the explanation layer
+        # reports (int() of the real difference). Rounding down would overstate lateness by one
+        # second for every sub-second appointment.
+        appointment_seconds = _ceil_seconds(trip.appointment_time)
         upper_bound = max(0, dropoff_upper_bound[trip_id] - appointment_seconds)
         late_var = model.new_int_var(0, upper_bound, f"late[{trip_id}]")
         for vehicle_id in vehicle_ids:
@@ -573,7 +604,9 @@ def _build_pairing_circuits(
         arcs = arcs_by_pairing.get(pairing.vehicle_id)
         if arcs is None:
             continue
-        candidates = [t for t in candidate_pairings[pairing.vehicle_id] if t in arcs.own]
+        candidates = [
+            t for t in candidate_pairings[pairing.vehicle_id] if (t, pairing.vehicle_id) in assign
+        ]
         if not candidates:
             continue
 
@@ -581,8 +614,8 @@ def _build_pairing_circuits(
         vehicle = vehicle_by_id[pairing.vehicle_id]
         window_start = max(driver.shift.start, vehicle.availability_window.start)
         window_end = min(driver.shift.end, vehicle.availability_window.end)
-        window_start_seconds = int(window_start.timestamp())
-        window_end_seconds = int(window_end.timestamp())
+        window_start_seconds = _ceil_seconds(window_start)
+        window_end_seconds = _floor_seconds(window_end)
 
         candidate_assigns = [assign[(t, pairing.vehicle_id)] for t in candidates]
         pairing_used = model.new_bool_var(f"pairing_used[{pairing.vehicle_id}]")
@@ -644,10 +677,10 @@ def _build_pairing_circuits(
             assign_lit = assign[(trip_id, pairing.vehicle_id)]
             if trip.dropoff_window is not None:
                 model.add(
-                    dropoff_time[trip_id] >= int(trip.dropoff_window.start.timestamp())
+                    dropoff_time[trip_id] >= _ceil_seconds(trip.dropoff_window.start)
                 ).only_enforce_if(assign_lit)
                 model.add(
-                    dropoff_time[trip_id] <= int(trip.dropoff_window.end.timestamp())
+                    dropoff_time[trip_id] <= _floor_seconds(trip.dropoff_window.end)
                 ).only_enforce_if(assign_lit)
             model.add(pickup_time[trip_id] >= window_start_seconds).only_enforce_if(assign_lit)
             model.add(pickup_time[trip_id] <= window_end_seconds).only_enforce_if(assign_lit)
