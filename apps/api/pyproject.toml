@@ -45,7 +45,7 @@ extend-immutable-calls = ["fastapi.Depends", "fastapi.Header", "fastapi.Query", 
 [tool.mypy]
 python_version = "3.12"
 strict = true
-files = ["src", "tests", "sample_data"]
+files = ["src", "tests", "sample_data", "shadow_pilot"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
