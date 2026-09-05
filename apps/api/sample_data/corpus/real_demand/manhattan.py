@@ -60,7 +60,16 @@ from random import Random
 from dispatch_api.models import DriverQualification, Location, TravelEstimate, Trip
 from dispatch_api.travel import TravelTimeUnavailableError
 
-from ..builders import AMBULATORY, WHEELCHAIR, Fleet, at, request, trip, window
+from ..builders import (
+    AMBULATORY,
+    WHEELCHAIR,
+    WHEELCHAIR_SERVES_BOTH,
+    Fleet,
+    at,
+    request,
+    trip,
+    window,
+)
 from ..provenance import ALL_FIELDS, FieldOrigin, Provenance
 from ..scenario import Category, Expectation, Scenario
 
@@ -375,7 +384,9 @@ def build_scenario(
             f"requests from the slice start, {len(fleet_rows)} vehicles, OSRM stop-to-stop "
             "durations. Taxi demand used for geography/timing only; not NEMT data."
         ),
-        request=request(trips, fleet, timezone="America/New_York"),
+        request=request(
+            trips, fleet, compatibility=WHEELCHAIR_SERVES_BOTH, timezone="America/New_York"
+        ),
         travel_time_provider=StopMatrixProvider(matrix, stop_of),
         provenance=Provenance(
             source="Manhattan Dial-a-Ride Benchmark Dataset (NYC TLC 2015-2016), v1.0",

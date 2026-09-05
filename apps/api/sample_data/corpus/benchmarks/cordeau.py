@@ -39,7 +39,8 @@ Mapping to V1 (per-field provenance is recorded on every scenario's Provenance):
   seeded enrichment (`Enrichment`), never from the instance |
 | trip.appointment_time, return_trip_id | not mapped | None |
 | vehicle.seat_capacity | ORIGINAL_PUBLIC_DATA | Q |
-| vehicle.vehicle_type, wheelchair_capacity, driver qualifications | SYNTHETIC | seeded enrichment |
+| vehicle.vehicle_type, wheelchair_capacity, driver qualifications | SYNTHETIC | seeded enrichment;
+  accessible vehicles serve both trip types (WHEELCHAIR_SERVES_BOTH) |
 | driver.shift / vehicle.availability_window | DERIVED |
   the whole day [0, 1440]; the route-duration limit T has no V1 equivalent and is NOT enforced |
 | pairing.start_location / end_location | ORIGINAL_PUBLIC_DATA / DERIVED |
@@ -61,7 +62,17 @@ from random import Random
 
 from dispatch_api.models import DriverQualification, Trip
 
-from ..builders import AMBULATORY, WHEELCHAIR, Fleet, Plane, at, request, trip, window
+from ..builders import (
+    AMBULATORY,
+    WHEELCHAIR,
+    WHEELCHAIR_SERVES_BOTH,
+    Fleet,
+    Plane,
+    at,
+    request,
+    trip,
+    window,
+)
 from ..provenance import ALL_FIELDS, FieldOrigin, Provenance
 from ..scenario import Category, Expectation, Scenario
 
@@ -241,7 +252,7 @@ def to_scenario(
             f"{instance.requests} requests, Q={instance.capacity}, L={instance.max_ride_minutes} "
             f"min, T={instance.route_duration_minutes} min (T not enforced in V1)."
         ),
-        request=request(trips, fleet),
+        request=request(trips, fleet, compatibility=WHEELCHAIR_SERVES_BOTH),
         travel_time_provider=plane.provider(meters_per_second=METERS_PER_SECOND),
         provenance=Provenance(
             source=f"Cordeau DARP benchmark {instance.name} ({family})",
