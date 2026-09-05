@@ -991,7 +991,15 @@ not close the stage.
   no fallback or fabricated travel estimate used) -- this is correct, intended product behavior,
   **not** a passed live-provider smoke test. **Status: BLOCKED -- external credential unavailable**
   (`DISPATCH_GOOGLE_ROUTES_API_KEY` is not set in this environment). Do not re-run this item
-  without a valid key.
+  without a valid key. **Update (2026-09-01 / 2026-09-04):** with a key configured, the 1x1 smoke
+  test passed against the live API, and running the `pilot` dataset through the real provider
+  exposed four product-side problems -- identity-pair responses (proto3 zero-value omission of
+  `distanceMeters`) failed to parse, one malformed cell negative-cached a whole chunk, one
+  synthetic pickup coordinate was in Lake Ontario, and the batch request order depended on the
+  process hash seed (two fresh-process runs returned different schedules). All four are fixed
+  at HEAD with regression tests (`docs/PILOT_READINESS.md`, "Follow-up (2026-09-04)"). The
+  section 11 procedure has not been re-run against the fixed code; this item stays open until
+  it is.
 
 ### Post-MVP external agent access
 
@@ -1032,9 +1040,10 @@ a "Simulate change" manual-override form, a deliberate "Approve this proposal" c
 (`docs/specs/frontend.md`, `docs/specs/manual-overrides.md`, `docs/specs/approval-workflow.md`,
 `docs/specs/exports.md`). A contract-only, unconnected `ApprovedScheduleWritebackPort` Protocol
 exists (`dispatch_api/connectors/outbound.py`) with zero implementations and zero callers. The
-newly active `pilot` stage's exact scope is not yet defined by an approved spec and is not
-authorized to begin without one. Until that spec exists, the following remain out of scope
-regardless of stage:
+active `pilot` stage's scope is defined by the approved `docs/specs/pilot-readiness.md`: a
+readiness/verification stage (representative dataset, end-to-end verification tests, the
+readiness report, and only the smallest fix for a genuine defect found during verification), never
+feature development. The following remain out of scope regardless of stage:
 
 - Forced driver/vehicle assignment, locked assignment, exact-pickup-time locks, location editing,
   pairing-level overrides, new-trip creation, drag/drop, or spreadsheet-style inline table editing,

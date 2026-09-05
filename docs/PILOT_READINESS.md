@@ -341,6 +341,19 @@ misleading evidence, at additional API cost. Pilot-gate item 7 is **not** marked
 4. Isolate the cross-process 17/6 vs 18/5 variance to a proven cause.
 5. Re-run section 11 steps 2 and 3, then the browser workflow.
 
+### Follow-up (2026-09-04) — product-side actions closed, live re-run still pending
+
+Working tree at `511a27e` plus the fixes below. `DISPATCH_GOOGLE_ROUTES_API_KEY` is **not** set in
+this environment (existence check only, never printed), so nothing in this table is a live result.
+
+| Remaining action | Status |
+|---|---|
+| 1. Identity-pair parse defect | **FIXED** (`9e3703f`). An absent `distanceMeters` on a `ROUTE_EXISTS` element parses as exactly zero (proto3 zero-value omission); an absent `duration`, or a present-but-wrong-typed `distanceMeters`, stays malformed. Regression tests encode the captured vendor payload verbatim. |
+| 2. Chunk-wide negative caching on one malformed cell | **DECIDED and FIXED** (`9e3703f`). Failure granularity follows element identity: an element whose pair is known degrades only that pair; a response whose elements cannot be associated with pairs still fails whole. Regression-tested. |
+| 3. Unroutable `Pilot Pickup 4` coordinate | **FIXED** (`511a27e`). The point, in Lake Ontario, was replaced by a road-accessible point inside the same generation box; the RNG stream is unchanged and every other dataset value is byte-identical. The fake-provider outcome is unchanged at 22/1. **The live re-baseline has not been run** — the 18/5 figure recorded above predates all of these fixes and must not be cited as the current live outcome. |
+| 4. Cross-process 17/6 vs 18/5 variance | **ISOLATED to a proven cause, and FIXED.** `optimizer._enumerate_travel_pairs` returns a `set`, and `Location` is a frozen dataclass whose hash covers its `str` label, so set iteration order — and therefore which pairs shared one matrix request — changed with each process's hash seed. Demonstrated directly on the pilot input, not inferred: `PYTHONHASHSEED=1` and `PYTHONHASHSEED=2` produced different origin orders and different per-origin destination orders for the same 805 pairs. Under the pre-fix chunk-wide negative caching, which valid pairs were poisoned alongside an identity cell therefore differed per process. `prefetch()` now sorts pairs by their own coordinates before grouping (`production_travel/provider.py`, `_canonical_pair_order`), so the request sequence is a function of the pair set alone; `test_prefetch_request_sequence_is_independent_of_pair_iteration_order` fails against the previous code and passes now. Schedule output for a fully successful run is unchanged (cache lookups do not depend on request order); partial-failure outcomes and the billed request sequence are now reproducible. |
+| 5. Re-run section 11 steps 2–3, then the browser workflow | **NOT RUN — BLOCKED, no key in this environment.** Still required before item 7 can be marked complete. Expected on re-run against the fixed code: both identity pairs resolve, `Pilot Pickup 4` routes, and two fresh-process runs return the same scheduled/unscheduled split. That split becomes the dataset's live baseline; it is not predicted here. |
+
 
 ## Real operator/dispatcher review status
 
@@ -432,16 +445,19 @@ or vendor secret was observed in any response body or the browser UI.
 
 ## Known issues / blockers
 
-No product defect was found during this verification pass. Nothing required a bug fix. The
-open items are exclusively external dependencies:
+The 2026-08-31 verification pass found no product defect. The 2026-09-01 live Google Routes
+attempt then found two (identity-pair parsing, chunk-wide negative caching), plus one unroutable
+synthetic coordinate and one unexplained cross-process variance; all four are fixed at HEAD with
+regression tests (see "Follow-up (2026-09-04)"). The open items are again exclusively external
+dependencies:
 
 1. Real anonymized operator data / dispatcher review — not available in this environment.
 2. Human dispatcher comprehension review — not available in this environment.
-3. Live Google Routes verification — as of 2026-09-01 the credential and the Routes API are both
-   working and the 1x1 smoke test passes, but the full section 11 procedure does not. Running the
-   `pilot` dataset against the real provider exposed a product defect (identity-pair responses
-   omit `distanceMeters` and fail to parse) plus one unroutable synthetic coordinate. See "Live
-   Google Routes attempt (2026-09-01)". This item also still blocks the browser smoke test.
+3. Live Google Routes verification — on 2026-09-01 the credential and the Routes API were both
+   working and the 1x1 smoke test passed, but the pilot-dataset run failed on the defects above.
+   The full section 11 procedure has not been re-run since those fixes landed, and no key is
+   present in this environment. See "Live Google Routes attempt (2026-09-01)" and its
+   "Follow-up (2026-09-04)". This item also still blocks the browser smoke test past CSV import.
 
 ## BUILD_PLAN pilot-gate checklist status (checkpoint, not a stage closeout)
 
@@ -457,7 +473,7 @@ active; `current_stage` is not advanced.
 | 4 | Confirm every assignment/exception is understandable to a dispatcher | `[ ]` still open — automated structural sub-gate passed, human comprehension review required |
 | 5 | Confirm no consequential action occurs without approval + audit trail | `[x]` |
 | 6 | Confirm the operator can import/review/adjust/approve/export without hidden repair | `[x]` (workflow correctness proven via integration/API/frontend coverage; complete live-browser click-through against the real provider remains blocked by item 7) |
-| 7 | Run the opt-in live Google Routes provider smoke test | `[ ]` The 1x1 smoke test itself PASSES against the live API as of 2026-09-01, but the full section 11 procedure does not: running the `pilot` dataset through the real provider exposed an identity-pair response-parsing defect. Not marked complete. |
+| 7 | Run the opt-in live Google Routes provider smoke test | `[ ]` The 1x1 smoke test PASSED against the live API on 2026-09-01. The pilot-dataset run that day exposed an identity-pair parsing defect, chunk-wide negative caching, an unroutable synthetic coordinate, and a hash-seed-dependent request order; all four are fixed at HEAD with regression tests. The section 11 procedure has not been re-run against the fixed code. Not marked complete. |
 
 ## Overall readiness classification
 
@@ -468,7 +484,8 @@ end-to-end workflow, HC1-13 evidence, the approval/export gate, the no-consequen
 proof, export artifact integrity, idempotency/retry behavior, and frontend automated tests.
 TECHNICAL PILOT READINESS is achieved. SUPERVISED PILOT READINESS is reached conditionally, not
 unconditionally, because three explicit external dependencies remain open (see "Known issues"
-above) — none of them are product defects.
+above). The product defects the 2026-09-01 live attempt found are fixed at HEAD; none of the
+remaining items is a product defect.
 
 ## Exact remaining actions before FULL MVP PILOT GATE COMPLETE
 
@@ -478,11 +495,13 @@ above) — none of them are product defects.
    record discrepancies and any required model changes.
 2. That same dispatcher/operator review also closes the human-comprehension half of pilot-gate
    item 4 (structural completeness is already PASS; only human judgment is missing).
-3. Fix the identity-pair parse defect and the unroutable synthetic coordinate recorded in "Live
-   Google Routes attempt (2026-09-01)" (the credential and Routes API themselves now work), then
-   re-run the live-provider procedure in
-   `docs/specs/pilot-readiness.md` section 11 (and, ideally, complete the blocked browser
-   click-through past CSV import using that same key).
+3. With a real key, re-run the live-provider procedure in `docs/specs/pilot-readiness.md`
+   section 11 against the fixed code (the identity-pair parse defect, the chunk-wide negative
+   caching, the unroutable synthetic coordinate, and the hash-seed-dependent request order
+   recorded in "Live Google Routes attempt (2026-09-01)" are all fixed at HEAD); record the live
+   scheduled/unscheduled outcome as the dataset's live baseline; confirm two fresh-process runs
+   agree; and, ideally, complete the blocked browser click-through past CSV import using that
+   same key.
 
 No other work is required to close the `pilot` BUILD_PLAN stage once the above three are
 satisfied — this report identifies no product-side blocker.
