@@ -79,6 +79,31 @@ def _chunk(items: list[Location], size: int) -> Iterable[list[Location]]:
         yield items[start : start + size]
 
 
+def _canonical_pair_order(
+    pair: tuple[Location, Location],
+) -> tuple[float, float, str, float, float, str]:
+    """Process-independent sort key for the pairs handed to prefetch().
+
+    The optimizer enumerates travel pairs into a set, and Location's hash covers its str label,
+    so set iteration order -- and therefore which pairs share one matrix request -- changed with
+    each process's hash seed. Any whole-request failure (transport error, rejected request,
+    prefetch budget exceeded) then marked a different subset of pairs unavailable from one run to
+    the next, and two fresh-process runs of the same input against the live API produced
+    different schedules (docs/PILOT_READINESS.md, "Live Google Routes attempt (2026-09-01)").
+    Ordering by the pair's own coordinates makes the request sequence a function of the pair
+    set alone. The label is only a tie-breaker; it never changes which pairs are requested.
+    """
+    origin, destination = pair
+    return (
+        origin.latitude,
+        origin.longitude,
+        origin.label or "",
+        destination.latitude,
+        destination.longitude,
+        destination.label or "",
+    )
+
+
 class GoogleRoutesTravelTimeProvider:
     def __init__(
         self,
@@ -132,9 +157,10 @@ class GoogleRoutesTravelTimeProvider:
         config.max_operation_seconds -- once exceeded, every not-yet-fetched pair is
         negatively cached so a later get_travel_estimate call fails fast rather than
         re-attempting individually or hanging. Never fabricates a value for a pair it could
-        not resolve in time."""
+        not resolve in time. The request sequence depends only on the set of pairs, never on
+        the order they arrive in (see _canonical_pair_order)."""
         deadline = self._now_fn() + self._config.max_operation_seconds
-        grouped = self._dedupe_and_group(pairs)
+        grouped = self._dedupe_and_group(sorted(pairs, key=_canonical_pair_order))
 
         for origin, destinations in grouped.items():
             for chunk in _chunk(destinations, MAX_ELEMENTS_PER_REQUEST):

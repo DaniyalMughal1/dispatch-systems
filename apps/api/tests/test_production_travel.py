@@ -6,6 +6,8 @@ travel-provider.md section 12/N). See test_production_travel_live.py for the opt
 live-provider smoke test.
 """
 
+import json
+import random
 from collections.abc import Callable
 
 import httpx
@@ -356,6 +358,66 @@ def test_prefetch_groups_pairs_by_different_origins_independently() -> None:
     provider.prefetch([(_ORIGIN, _DESTINATION), (origin_2, _DESTINATION)])
 
     assert len(calls) == 2
+
+
+def test_prefetch_request_sequence_is_independent_of_pair_iteration_order() -> None:
+    """Regression for the cross-process variance recorded in docs/PILOT_READINESS.md ("Live
+    Google Routes attempt (2026-09-01)"): the optimizer hands prefetch() a set of Location
+    pairs, and Location's hash covers its str label, so set iteration order -- and therefore
+    which pairs shared one matrix request -- changed with each process's hash seed. Two
+    fresh-process runs of the same pilot input returned 17/6 and 18/5. The sequence of matrix
+    requests must be a function of the pair set alone, never of arrival order."""
+    origins = [
+        Location(latitude=43.60 + i * 0.01, longitude=-79.40, label=f"origin-{i}") for i in range(3)
+    ]
+    destinations = [
+        Location(latitude=43.70, longitude=-79.30 + j * 0.01, label=None if j == 0 else f"dest-{j}")
+        for j in range(4)
+    ]
+    pairs = [(origin, destination) for origin in origins for destination in destinations]
+
+    # One matrix request, reduced to the coordinates it asked for, in the order it asked.
+    Request = tuple[tuple[float, float], tuple[tuple[float, float], ...]]
+
+    def lat_lng(waypoint: object) -> tuple[float, float]:
+        assert isinstance(waypoint, dict)
+        point = waypoint["waypoint"]["location"]["latLng"]
+        return (float(point["latitude"]), float(point["longitude"]))
+
+    def run(ordered_pairs: list[tuple[Location, Location]]) -> list[Request]:
+        requests: list[Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            payload = json.loads(request.read())
+            assert isinstance(payload, dict)
+            requested_origins = payload["origins"]
+            requested_destinations = payload["destinations"]
+            assert isinstance(requested_origins, list)
+            assert isinstance(requested_destinations, list)
+            requests.append(
+                (
+                    lat_lng(requested_origins[0]),
+                    tuple(lat_lng(waypoint) for waypoint in requested_destinations),
+                )
+            )
+            size = len(requested_destinations)
+            return httpx.Response(200, json=[_ok_element(destination_index=i) for i in range(size)])
+
+        provider = _provider(handler)
+        provider.prefetch(ordered_pairs)
+        return requests
+
+    forward = run(list(pairs))
+    backward = run(list(reversed(pairs)))
+    shuffled = run(random.Random(7).sample(pairs, len(pairs)))
+
+    assert forward == backward == shuffled
+    assert len(forward) == len(origins)
+
+    # The order is the pairs' own coordinates, ascending -- not whatever a hash seed produced.
+    assert [origin for origin, _ in forward] == sorted(origin for origin, _ in forward)
+    for _, requested_destinations in forward:
+        assert list(requested_destinations) == sorted(requested_destinations)
 
 
 # --- Rate-limit pacing and bounded operation budget --------------------------
