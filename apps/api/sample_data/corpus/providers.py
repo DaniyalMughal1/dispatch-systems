@@ -11,7 +11,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 
 from dispatch_api.models import Location, TravelEstimate
-from dispatch_api.travel import TravelTimeUnavailableError
+from dispatch_api.travel import TravelTimeProvider, TravelTimeUnavailableError
 
 Pair = tuple[Location, Location]
 
@@ -161,7 +161,7 @@ class CountingFailureProvider:
 
     def __init__(
         self,
-        inner: MatrixTravelTimeProvider | PlanarTravelTimeProvider,
+        inner: TravelTimeProvider,
         *,
         fail_from: int,
         fail_to: int,
@@ -191,7 +191,7 @@ class CachingBatchProvider:
 
     def __init__(
         self,
-        inner: MatrixTravelTimeProvider | PlanarTravelTimeProvider,
+        inner: TravelTimeProvider,
         *,
         prefetch_order: Callable[[list[Pair]], list[Pair]] | None = None,
     ) -> None:

@@ -25,6 +25,8 @@ class Category(Enum):
     PUBLIC_BENCHMARK = "C. public benchmark adaptation"
     REAL_DEMAND = "D. real-demand-derived day"
     SCALE = "E. scale / stress"
+    GENERATIVE = "F. generative (seeded random)"
+    REPRESENTATIVE = "representative sample dataset (sample_data)"
 
 
 @dataclass(frozen=True)
