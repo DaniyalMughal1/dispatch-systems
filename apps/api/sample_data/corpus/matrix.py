@@ -45,7 +45,9 @@ def _expectation_text(scenario: Scenario) -> str:
     for trip_id, codes in e.reason_codes.items():
         parts.append(f"{trip_id}: " + "+".join(sorted(c.value for c in codes)))
     if e.every_unscheduled_has:
-        parts.append("all unscheduled: " + "+".join(sorted(c.value for c in e.every_unscheduled_has)))
+        parts.append(
+            "all unscheduled: " + "+".join(sorted(c.value for c in e.every_unscheduled_has))
+        )
     if e.exact_total_lateness_seconds is not None:
         parts.append(f"lateness = {e.exact_total_lateness_seconds}s")
     parts.append("validator valid; every trip accounted; deterministic")
@@ -109,7 +111,10 @@ def main() -> int:
         f"{len(PROFILES)} generative profiles."
     )
     origins = Counter(o for s in scenarios for o in s.provenance.fields.values())
-    print("Field-origin tags across the registry: " + ", ".join(f"{k.value}={v}" for k, v in origins.items()))
+    print(
+        "Field-origin tags across the registry: "
+        + ", ".join(f"{k.value}={v}" for k, v in origins.items())
+    )
     assert FieldOrigin.ORIGINAL_PUBLIC_DATA not in origins  # public data lives in C/D only
     return 0
 
