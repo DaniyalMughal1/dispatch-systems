@@ -38,6 +38,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/schedules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Schedule Proposals Endpoint */
+        get: operations["listScheduleProposalsV1"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/schedules/compare": {
         parameters: {
             query?: never;
@@ -83,6 +100,23 @@ export interface paths {
         put?: never;
         /** Simulate Schedule Endpoint */
         post: operations["simulateScheduleV1"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/schedules/{proposal_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Schedule Proposal Endpoint */
+        get: operations["getScheduleProposalV1"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -476,6 +510,27 @@ export interface components {
             /** Old Value */
             old_value: string;
         };
+        /** ProposalAuditEventDTO */
+        ProposalAuditEventDTO: {
+            /** Correlation Id */
+            correlation_id: string;
+            /** Error Code */
+            error_code: string | null;
+            /**
+             * Event Id
+             * Format: uuid
+             */
+            event_id: string;
+            /** Event Type */
+            event_type: string;
+            /**
+             * Occurred At
+             * Format: date-time
+             */
+            occurred_at: string;
+            /** Outcome */
+            outcome: string;
+        };
         /** ProposalComparisonResponseDTO */
         ProposalComparisonResponseDTO: {
             /** Assignment Changes */
@@ -518,6 +573,92 @@ export interface components {
             same_objective_set: boolean;
             /** Same Operating Day */
             same_operating_day: boolean;
+        };
+        /** ProposalDetailResponseDTO */
+        ProposalDetailResponseDTO: {
+            /** Api Version */
+            api_version: string;
+            approval: components["schemas"]["ApprovalResponseDTO"] | null;
+            /** Audit Events */
+            audit_events: components["schemas"]["ProposalAuditEventDTO"][];
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            explanation: components["schemas"]["SchedulingExplanationDTO"];
+            /** Exports */
+            exports: components["schemas"]["ProposalExportSummaryDTO"][];
+            /** Fingerprint Schema Version */
+            fingerprint_schema_version: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "generated" | "simulated";
+            lineage: components["schemas"]["ProposalLineageDTO"] | null;
+            metadata: components["schemas"]["ScheduleMetadataDTO"];
+            metrics: components["schemas"]["ProposalMetricsDTO"];
+            /**
+             * Operating Day
+             * Format: date
+             */
+            operating_day: string;
+            /**
+             * Proposal Id
+             * Format: uuid
+             */
+            proposal_id: string;
+            /** Proposal Version */
+            proposal_version: number;
+            routing_snapshot: components["schemas"]["RoutingSnapshotSummaryDTO"] | null;
+            schedule: components["schemas"]["SchedulingResultDTO"];
+            validation: components["schemas"]["ValidationStateDTO"];
+        };
+        /** ProposalExportSummaryDTO */
+        ProposalExportSummaryDTO: {
+            /** Content Sha256 */
+            content_sha256: string;
+            /**
+             * Export Id
+             * Format: uuid
+             */
+            export_id: string;
+            /** Export Schema Version */
+            export_schema_version: string;
+            /** Export Type */
+            export_type: string;
+            /**
+             * Generated At
+             * Format: date-time
+             */
+            generated_at: string;
+            /** Outcome */
+            outcome: string;
+        };
+        /** ProposalLineageDTO */
+        ProposalLineageDTO: {
+            /** Baseline Proposal Fingerprint */
+            baseline_proposal_fingerprint: string;
+            /**
+             * Baseline Proposal Id
+             * Format: uuid
+             */
+            baseline_proposal_id: string;
+            /**
+             * Override Id
+             * Format: uuid
+             */
+            override_id: string;
+        };
+        /** ProposalListResponseDTO */
+        ProposalListResponseDTO: {
+            /** Limit */
+            limit: number;
+            /** Proposals */
+            proposals: components["schemas"]["ProposalSummaryDTO"][];
+            /** Truncated */
+            truncated: boolean;
         };
         /** ProposalMetricsDTO */
         ProposalMetricsDTO: {
@@ -564,6 +705,85 @@ export interface components {
             unscheduled_count_delta: number;
             /** Vehicles Used Count Delta */
             vehicles_used_count_delta: number;
+        };
+        /** ProposalSummaryDTO */
+        ProposalSummaryDTO: {
+            /** Approval Id */
+            approval_id: string | null;
+            /**
+             * Approval Status
+             * @enum {string}
+             */
+            approval_status: "approved" | "not_approved";
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Input Fingerprint */
+            input_fingerprint: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "generated" | "simulated";
+            /** Objective Set */
+            objective_set: string;
+            /**
+             * Operating Day
+             * Format: date
+             */
+            operating_day: string;
+            /** Proposal Fingerprint */
+            proposal_fingerprint: string;
+            /**
+             * Proposal Id
+             * Format: uuid
+             */
+            proposal_id: string;
+            /** Proposal Version */
+            proposal_version: number;
+            /** Provider Name */
+            provider_name: string | null;
+            /** Provider Version */
+            provider_version: string | null;
+            /** Routing Mode */
+            routing_mode: string | null;
+            /** Routing Snapshot Fingerprint */
+            routing_snapshot_fingerprint: string | null;
+            /** Scheduled Count */
+            scheduled_count: number;
+            /** Total Trip Count */
+            total_trip_count: number;
+            /** Unscheduled Count */
+            unscheduled_count: number;
+        };
+        /** RoutingSnapshotSummaryDTO */
+        RoutingSnapshotSummaryDTO: {
+            /** Leg Count */
+            leg_count: number;
+            /** Provider Name */
+            provider_name: string;
+            /** Provider Version */
+            provider_version: string;
+            /**
+             * Resolved At
+             * Format: date-time
+             */
+            resolved_at: string;
+            /** Routing Mode */
+            routing_mode: string;
+            /** Routing Snapshot Fingerprint */
+            routing_snapshot_fingerprint: string;
+            /**
+             * Routing Snapshot Id
+             * Format: uuid
+             */
+            routing_snapshot_id: string;
+            /** Routing Snapshot Schema Version */
+            routing_snapshot_schema_version: string;
+            /** Unavailable Leg Count */
+            unavailable_leg_count: number;
         };
         /** RowProvenanceEntryDTO */
         RowProvenanceEntryDTO: {
@@ -830,6 +1050,26 @@ export interface components {
             /** Error Type */
             type: string;
         };
+        /**
+         * ValidationStateDTO
+         * @description Every persisted proposal passed the independent-validation gate before it could be
+         *     written (docs/specs/scheduling-api.md section 3's documented invariant); this block states
+         *     that invariant explicitly for a client reopening a proposal it did not just create.
+         */
+        ValidationStateDTO: {
+            /**
+             * Valid
+             * @constant
+             */
+            valid: true;
+            /**
+             * Validated At Generation
+             * @constant
+             */
+            validated_at_generation: true;
+            /** Violations */
+            violations: null[];
+        };
         /** VehicleAvailabilityWindowOverrideDTO */
         VehicleAvailabilityWindowOverrideDTO: {
             /**
@@ -914,6 +1154,49 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    listScheduleProposalsV1: {
+        parameters: {
+            query?: {
+                operating_day?: string | null;
+                limit?: number;
+            };
+            header?: {
+                "Correlation-ID"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProposalListResponseDTO"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponseDTO"];
                 };
             };
         };
@@ -1084,6 +1367,57 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorResponseDTO"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponseDTO"];
+                };
+            };
+        };
+    };
+    getScheduleProposalV1: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Correlation-ID"?: string | null;
+            };
+            path: {
+                proposal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProposalDetailResponseDTO"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponseDTO"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
             /** @description Internal Server Error */
