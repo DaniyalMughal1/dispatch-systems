@@ -22,7 +22,9 @@ model at all.
 """
 
 import calendar
+import time
 from collections import defaultdict
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from ortools.sat.python import cp_model
@@ -78,6 +80,48 @@ representative-scale input ever triggers under the real MAX_SOLVE_SECONDS.
 Production code must never set this."""
 
 
+@dataclass
+class SolveDiagnostics:
+    """Model-size and solver statistics for the most recent schedule() call.
+
+    Diagnostic only -- never part of the public result, never read by any application path.
+    Populated into `_LAST_DIAGNOSTICS` so benchmarks and the differential harness can quantify
+    where model size comes from (docs/STRESS_TEST_MATRIX.md, dense-demand stage). Filled in
+    even when the solve fails, so a non-OPTIMAL status, its bound and best objective are
+    observable.
+    """
+
+    trips: int = 0
+    pairings: int = 0
+    statically_eligible_pairs: int = 0
+    assignment_variables: int = 0
+    between_arcs_considered: int = 0
+    between_arcs_kept: int = 0
+    depot_out_arcs_considered: int = 0
+    depot_out_arcs_kept: int = 0
+    depot_in_arcs_considered: int = 0
+    depot_in_arcs_kept: int = 0
+    travel_lookups: int = 0
+    pruned: dict[str, int] = field(default_factory=dict)
+    symmetry_groups: int = 0
+    symmetry_constraints: int = 0
+    cp_variables: int = 0
+    cp_constraints: int = 0
+    build_seconds: float = 0.0
+    phase_a_seconds: float = 0.0
+    phase_a_status: str = ""
+    phase_a_objective: float | None = None
+    phase_a_bound: float | None = None
+    phase_b_seconds: float = 0.0
+    phase_b_status: str = ""
+    phase_b_objective: float | None = None
+    phase_b_bound: float | None = None
+
+
+_LAST_DIAGNOSTICS: SolveDiagnostics | None = None
+"""Diagnostics of the most recent schedule() call in this process (see SolveDiagnostics)."""
+
+
 class OptimizerInternalError(Exception):
     """Raised when the solver's own invariants are violated — a modeling bug,
     never a legitimate scheduling infeasibility. Scheduling infeasibility is
@@ -113,6 +157,11 @@ def schedule(
     of scheduled Trips. `request` must already have passed
     validate_scheduling_request — this function does not re-validate it.
     """
+    global _LAST_DIAGNOSTICS
+    diagnostics = SolveDiagnostics(trips=len(request.trips), pairings=len(request.pairings))
+    _LAST_DIAGNOSTICS = diagnostics
+    build_started = time.perf_counter()
+
     trip_by_id = {trip.trip_id: trip for trip in request.trips}
     driver_by_id = {driver.driver_id: driver for driver in request.drivers}
     vehicle_by_id = {vehicle.vehicle_id: vehicle for vehicle in request.vehicles}
@@ -134,6 +183,7 @@ def schedule(
     candidate_pairings: dict[VehicleId, list[TripId]] = defaultdict(list)
     for trip_id, vehicle_id in eligible_pairs:
         candidate_pairings[vehicle_id].append(trip_id)
+    diagnostics.statically_eligible_pairs = len(eligible_pairs)
 
     arcs_by_pairing = _precompute_travel_arcs(
         trip_by_id,
@@ -141,6 +191,7 @@ def schedule(
         candidate_pairings,
         travel_time_provider,
         exceptions_by_trip,
+        diagnostics,
     )
 
     solved_sequences, modeled_trip_ids = _solve(
@@ -150,6 +201,8 @@ def schedule(
         driver_by_id,
         vehicle_by_id,
         arcs_by_pairing,
+        diagnostics,
+        build_started,
     )
 
     return _assemble_result(
@@ -307,6 +360,7 @@ def _precompute_travel_arcs(
     candidate_pairings: dict[VehicleId, list[TripId]],
     travel_time_provider: TravelTimeProvider,
     exceptions_by_trip: dict[TripId, list[ConstraintViolation]],
+    diagnostics: SolveDiagnostics,
 ) -> dict[VehicleId, _PairingArcs]:
     if isinstance(travel_time_provider, BatchTravelTimeProvider):
         travel_time_provider.prefetch(
@@ -327,6 +381,7 @@ def _precompute_travel_arcs(
             trip = trip_by_id[trip_id]
 
             if trip_id not in own_leg_cache:
+                diagnostics.travel_lookups += 1
                 own_leg_cache[trip_id] = _resolve_duration(
                     trip.pickup_location,
                     trip.dropoff_location,
@@ -339,6 +394,8 @@ def _precompute_travel_arcs(
                 continue
             arcs.own[trip_id] = own_duration
 
+            diagnostics.depot_out_arcs_considered += 1
+            diagnostics.travel_lookups += 1
             depot_out_duration = _resolve_duration(
                 pairing.start_location,
                 trip.pickup_location,
@@ -348,8 +405,11 @@ def _precompute_travel_arcs(
             )
             if depot_out_duration is not None:
                 arcs.depot_out[trip_id] = depot_out_duration
+                diagnostics.depot_out_arcs_kept += 1
 
             if pairing.end_location is not None:
+                diagnostics.depot_in_arcs_considered += 1
+                diagnostics.travel_lookups += 1
                 depot_in_duration = _resolve_duration(
                     trip.dropoff_location,
                     pairing.end_location,
@@ -359,6 +419,7 @@ def _precompute_travel_arcs(
                 )
                 if depot_in_duration is not None:
                     arcs.depot_in[trip_id] = depot_in_duration
+                    diagnostics.depot_in_arcs_kept += 1
 
         usable_candidates = [t for t in candidates if t in arcs.own]
         for trip_a_id in usable_candidates:
@@ -370,6 +431,8 @@ def _precompute_travel_arcs(
                 key = (trip_a_id, trip_b_id)
                 if key in arcs.between:
                     continue
+                diagnostics.between_arcs_considered += 1
+                diagnostics.travel_lookups += 1
                 duration = _resolve_duration(
                     trip_a.dropoff_location,
                     trip_b.pickup_location,
@@ -379,6 +442,7 @@ def _precompute_travel_arcs(
                 )
                 if duration is not None:
                     arcs.between[key] = duration
+                    diagnostics.between_arcs_kept += 1
 
     return arcs_by_pairing
 
@@ -418,6 +482,8 @@ def _solve(
     driver_by_id: dict[DriverId, Driver],
     vehicle_by_id: dict[VehicleId, Vehicle],
     arcs_by_pairing: dict[VehicleId, _PairingArcs],
+    diagnostics: SolveDiagnostics,
+    build_started: float,
 ) -> tuple[dict[VehicleId, _SolvedPairing], frozenset[TripId]]:
     """Returns the solved sequences and the set of trip ids that entered the model at all (at
     least one statically eligible pairing, a resolved own leg, a schedulable pickup window)."""
@@ -503,6 +569,11 @@ def _solve(
         dropoff_time,
     )
 
+    diagnostics.assignment_variables = len(assign)
+    diagnostics.cp_variables = len(model.proto.variables)
+    diagnostics.cp_constraints = len(model.proto.constraints)
+    diagnostics.build_seconds = time.perf_counter() - build_started
+
     solver = cp_model.CpSolver()
     solver.parameters.num_search_workers = 1
     solver.parameters.random_seed = OPTIMIZER_RANDOM_SEED
@@ -514,7 +585,13 @@ def _solve(
 
     # Phase A (SO1): maximize the count of scheduled trips.
     model.maximize(sum(assign.values()))
+    started = time.perf_counter()
     status = solver.solve(model)
+    diagnostics.phase_a_seconds = time.perf_counter() - started
+    diagnostics.phase_a_status = solver.status_name(status)
+    if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+        diagnostics.phase_a_objective = solver.objective_value
+        diagnostics.phase_a_bound = solver.best_objective_bound
     if status != cp_model.OPTIMAL:
         raise OptimizerInternalError(
             "CP-SAT phase-A (max trip count) solve did not reach OPTIMAL "
@@ -531,7 +608,13 @@ def _solve(
     model.add(sum(assign.values()) == max_scheduled_count)
     late = _build_lateness_terms(model, trip_by_id, assign, dropoff_time, dropoff_upper_bound)
     model.minimize(sum(late.values()) if late else 0)
+    started = time.perf_counter()
     status = solver.solve(model)
+    diagnostics.phase_b_seconds = time.perf_counter() - started
+    diagnostics.phase_b_status = solver.status_name(status)
+    if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+        diagnostics.phase_b_objective = solver.objective_value
+        diagnostics.phase_b_bound = solver.best_objective_bound
     if status != cp_model.OPTIMAL:
         raise OptimizerInternalError(
             "CP-SAT phase-B (minimize lateness) solve did not reach OPTIMAL "
