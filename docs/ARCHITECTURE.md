@@ -99,12 +99,24 @@ human-approved proposal was exported, never execution/dispatch/write-back/routin
 contract-only `ApprovedScheduleWritebackPort` Protocol (`dispatch_api/connectors/outbound.py`)
 satisfies the "define, but do not yet connect" outbound write-back port requirement -- zero
 implementations, zero callers, proven by a static tripwire. See `docs/PROJECT_DECISIONS.md`'s
-"Exports" section. `docs/BUILD_PLAN.md`'s active stage is now `pilot`.
+"Exports" section. The proposal-history stage is also complete: every proposal persisted since
+migration `0005` owns exactly one immutable `routing_snapshots` row -- the canonical resolved travel
+legs the deterministic core consumed (recorded by a wrapper around the injected provider, never
+re-fetched), truthful provider identity via the additive `DescribedTravelTimeProvider.describe()`
+capability, and a separately versioned `routing_snapshot_fingerprint` -- written atomically with
+the proposal on every creation path, fail-closed otherwise. `dispatch_api.services.replay`
+replays a persisted proposal from its stored request and snapshot only (structurally unable to
+reach a live provider) and independently re-validates it; pre-migration proposals are explicitly
+`ROUTING_SNAPSHOT_UNAVAILABLE`, never backfilled. `GET /v1/schedules/{proposal_id}` and a bounded
+`GET /v1/schedules` expose persisted facts only. `input_fingerprint`/`proposal_fingerprint` and
+approval binding are unchanged. See `docs/PROJECT_DECISIONS.md`'s "Proposal history" section.
+`docs/BUILD_PLAN.md`'s active stage remains `pilot`.
 
 A production vendor connector, a *connected* outbound write-back adapter, an operational-readiness/routing-freshness gate, agent tool interface, or MCP server does not exist
 yet, and no authenticated caller identity exists (every audit record's, including `manual_overrides`
 rows', `actor_id` is `NULL`). The operator frontend (`apps/web`) exists but is intentionally
-minimal: no route-per-step navigation, no proposal history/retrieval, and no general in-app editing
+minimal: no route-per-step navigation, no proposal history/reopen UI (the backend `GET` retrieval
+routes exist; the UI slice is proposed separately), and no general in-app editing
 capability beyond the now-complete nine-type manual-overrides workflow. The approved architecture
 below defines how those later stages fit around the implemented
 core; it does not authorize implementing them out of checklist order.

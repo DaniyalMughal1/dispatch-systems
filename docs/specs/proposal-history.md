@@ -2,8 +2,9 @@
 
 ## Status
 
-**Approved (2026-09-07) with the decisions recorded under "Approved decisions (record)" below;
-implementation authorized as the bounded `proposal-history` stage.** The approval explicitly
+**Implemented (2026-09-07). Approved the same day with the decisions recorded under "Approved
+decisions (record)" below and delivered as the bounded `proposal-history` stage; verification
+counts are recorded in `docs/PROJECT_DECISIONS.md`'s "Proposal history" section.** The approval explicitly
 supersedes, for this stage only, the `docs/specs/scheduling-api.md` §7/D7 and `docs/BUILD_PLAN.md`
 "Explicitly not in scope" exclusions of a persisted routing snapshot and a `GET` proposal
 endpoint — those exclusions were the previous stage boundary, not a permanent rule, and they are
@@ -646,7 +647,7 @@ apps/api/src/dispatch_api/api/routers/schedules.py          # EDIT: recorder + s
 apps/api/src/dispatch_api/api/routers/proposal_history.py   # NEW: GET by id, GET list (read-only, no services orchestration)
 apps/api/src/dispatch_api/api/replay.py                     # NEW: load_replay_record (persisted rows -> ReplayRecord)
 apps/api/src/dispatch_api/api/routers/overrides.py          # EDIT: recorder + snapshot write
-apps/api/src/dispatch_api/api/dto/proposal_history.py       # NEW: detail/list/summary DTOs
+apps/api/src/dispatch_api/api/dto/proposal_history.py       # NEW: detail/list/summary DTOs (as built)
 apps/api/src/dispatch_api/api/errors.py                     # EDIT: travel_provider_unidentified, routing_snapshot_inconsistent
 apps/api/migrations/versions/0005_add_routing_snapshots.py   # NEW
 apps/api/scripts/replay_proposal.py                         # NEW: developer CLI, no network

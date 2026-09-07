@@ -996,6 +996,54 @@ planning. These decisions are binding unless a human explicitly changes this fil
       "section": "Scheduling",
       "decision": "Confirmed reading of deterministic-equal-optima and the fingerprint specs: determinism is guaranteed within one code version, model build, configuration and dependency version (identical request -> identical proposal fingerprint, in-process and across fresh processes). It is NOT a promise of one canonical proposal across implementation versions: the objective set imposes no total order over equally optimal schedules, so a model reduction or solver-parameter change may return a different equally optimal schedule and a different proposal fingerprint with identical SO1, SO2, validator and explanation results. Recorded fingerprints of tie-heavy datasets (including live pilot baselines) are therefore re-recorded as new versioned records after such a change, never edited in place.",
       "rationale": "Reading the authoritative spec/tests rather than assuming: a canonical cross-version proposal identity would require a new secondary objective or tie-break layer, which deterministic-equal-optima explicitly declines; adding one silently would change the approved optimization objective."
+    },
+    {
+      "id": "proposal-history-stage-inserted",
+      "section": "Proposal history",
+      "decision": "A bounded engineering stage `proposal-history` was inserted after `pilot` and before `access-control` and closed in 2026-09 (docs/specs/proposal-history.md, decisions D1-D12). For that stage only, it supersedes docs/specs/scheduling-api.md section 7's \"no routing-snapshot table\"/D7 \"no GET-by-id\" and docs/BUILD_PLAN.md's matching exclusions; those texts stay in place as the previous stage boundary. It is not permission for general CRUD, frontend expansion, access control, or broader persistence work.",
+      "rationale": "The 2026-09-07 live Google Routes baseline v2 proved that identical code, dataset and provider produced a different proposal fingerprint because Google's estimates changed, and nothing persisted could reconstruct or re-validate the 2026-09-04 proposal. Historical reproducibility had to be solved before expanding the product further."
+    },
+    {
+      "id": "routing-snapshot-one-per-proposal",
+      "section": "Proposal history",
+      "decision": "Every proposal persisted since migration 0005 owns exactly one immutable routing_snapshots row (UNIQUE(proposal_id), FK to proposals, no existing table or column changed). The row records only normalized facts the deterministic core consumed: canonical origin/destination coordinates, availability, duration, distance, unavailable reason, provider name/version/routing mode, resolved_at, routing_snapshot_schema_version, and a separately versioned routing_snapshot_fingerprint. Never API keys, auth headers, raw vendor payloads, request headers, unrelated provider metadata, or Location.label. No content deduplication and no cache/archive subsystem. Pre-migration proposals have no row and are never backfilled from current vendor data.",
+      "rationale": "Simplicity and explicit audit ownership outrank storage deduplication (a content-keyed shared table was proposed and declined). Legs are recorded by a wrapper around the injected provider at the HTTP boundary, so the snapshot is exactly what the optimizer, independent validator and explanation re-solves consumed, not a re-fetch."
+    },
+    {
+      "id": "described-travel-provider-fail-closed",
+      "section": "Proposal history",
+      "decision": "Provider identity comes from an additive, optional DescribedTravelTimeProvider.describe() Protocol (TravelProviderIdentity: provider_name/provider_version/routing_mode). TravelTimeProvider.get_travel_estimate and TravelEstimate are unchanged (travel-provider D1 stands). GoogleRoutesTravelTimeProvider reports google-routes/google-routes-v1/TRAFFIC_UNAWARE from its existing constants; FakeTravelTimeProvider and SampleTravelTimeProvider report themselves truthfully as STRAIGHT_LINE test doubles. Every proposal-creation path fails closed with 500 TRAVEL_PROVIDER_UNIDENTIFIED before any scheduling work if the injected provider cannot describe itself; conflicting leg observations within one generation discard the result with 500 ROUTING_SNAPSHOT_INCONSISTENT.",
+      "rationale": "A snapshot that says \"provider unknown\" would be fabricated provenance (CLAUDE.md section 13). The additive-Protocol shape is the same precedent as BatchTravelTimeProvider."
+    },
+    {
+      "id": "routing-snapshot-transaction-atomic",
+      "section": "Proposal history",
+      "decision": "Proposal + routing snapshot + success audit event + idempotency settlement commit in one transaction on /generate, /simulate and /overrides/simulate. If the snapshot write (or any other write) fails, the whole transaction rolls back, no success audit row survives, and the client gets the existing PERSISTENCE_FAILED semantics. A static tripwire asserts every router function that inserts a proposal also inserts its snapshot.",
+      "rationale": "A proposal must never be reported as persisted without the snapshot required to reproduce it (proposal-history D6), preserving the existing fail-closed transaction philosophy rather than adding a second, weaker one."
+    },
+    {
+      "id": "historical-replay-service-and-cli-only",
+      "section": "Proposal history",
+      "decision": "Historical replay is dispatch_api.services.replay.replay_proposal (pure) plus the developer CLI scripts/replay_proposal.py, loading rows through dispatch_api.api.replay.load_replay_record. It runs the unmodified simulate_schedule pipeline against SnapshotTravelTimeProvider (holds no client, config or key; never implements prefetch; records legs the snapshot lacks as missing), re-validates the stored schedule independently against the same legs, compares proposal fingerprint and ProposalMetrics, and reports REPRODUCED or DIVERGED. It persists nothing and mints no proposal. Legacy proposals return the explicit ROUTING_SNAPSHOT_UNAVAILABLE outcome; a snapshot whose legs do not hash to its stored fingerprint, or whose counts disagree, is ROUTING_SNAPSHOT_CORRUPT; a request that does not hash to its input_fingerprint is PERSISTED_RECORD_INCONSISTENT. No public HTTP replay endpoint. Fresh generation/simulation keeps using the live provider and mints a new proposal with its own snapshot; nothing ever refreshes or overwrites a stored snapshot.",
+      "rationale": "Replay answers \"given the exact inputs used at generation time, does the current implementation reproduce and validate what was produced\" -- an audit/engineering question, not an operator-workflow step. Structural inability to reach a live provider (no import of production_travel, pinned by a tripwire) is stronger than a policy."
+    },
+    {
+      "id": "three-fingerprint-identities",
+      "section": "Proposal history",
+      "decision": "compute_input_fingerprint and compute_proposal_fingerprint are unchanged in preimage, value and semantics; the canonical fingerprint regression test still pins them. routing_snapshot_fingerprint (ROUTING_SNAPSHOT_SCHEMA_VERSION v1; sha256 over schema version + provider identity + sorted legs by canonical coordinates, availability, duration, distance -- unavailable_reason text excluded) is persisted on the snapshot row and exposed only on the new GET DTOs; no existing POST response DTO gained a field and no Location header was added. Approval identity is unchanged (proposal_id, proposal_version, proposal_fingerprint, input_fingerprint) and exports manifests keep routing_snapshot_bound=false.",
+      "rationale": "Same input + different routing snapshot + different proposal is provider drift (the 2026-09-04 -> 2026-09-07 case); same input + same routing snapshot + different proposal is an implementation change. Extending the proposal fingerprint preimage would have changed an approved public contract and invalidated the pilot baseline records without adding information."
+    },
+    {
+      "id": "proposal-retrieval-read-only",
+      "section": "Proposal history",
+      "decision": "GET /v1/schedules/{proposal_id} (operation getScheduleProposalV1) returns the persisted proposal: id/version/kind/created_at/operating_day/api_version/fingerprint_schema_version, metadata (generated_at is the row's created_at, as /compare already reconstructs), assignments, exceptions, explanations, the validation invariant, derived ProposalMetrics (the same pure computation /compare uses), approval, exports, override lineage, routing-snapshot summary (no individual legs) and audit events; 404 PROPOSAL_NOT_FOUND otherwise. GET /v1/schedules (listScheduleProposalsV1) returns newest-first summaries with optional operating_day, limit 1..200 (default 50) and a truncated flag. Neither route depends on a travel provider, imports a services orchestration function, or imports any write primitive (static tripwire); reads change no row and write no audit event. No cursor, search, filter/sort DSL, PATCH/DELETE, or trip/vehicle/driver CRUD.",
+      "rationale": "The smallest production-shaped retrieval surface for reopening a persisted proposal, exposing only already-persisted facts. Auditing reads is deferred to the access-control stage, when an actor identity exists to record."
+    },
+    {
+      "id": "proposal-history-frontend-deferred",
+      "section": "Proposal history",
+      "decision": "No apps/web change in the proposal-history stage. apps/api/openapi.json was regenerated (it documents the new GET routes); apps/web/src/lib/api/types.ts was deliberately not regenerated so the frontend stays byte-identical until the history/reopen UI slice is separately approved.",
+      "rationale": "Approved stage boundary: finish and validate snapshot persistence, replay, GET-by-id and the bounded list first, then propose the minimal UI slice on its own."
     }
   ]
 }
@@ -2433,3 +2481,69 @@ frontend calls the existing, separate POST /v1/schedules/compare
   paths, no claim made.
 - No bug was found in any other, previously-closed stage. One real determinism bug was found and
   fixed in this stage's own new code (timezone normalization, see above).
+
+## Proposal history
+
+- The `proposal-history` stage closes on historical reproducibility, not on new product scope:
+  every persisted proposal now owns the exact routing facts it was built from, can be replayed
+  and independently re-validated from them without any vendor call, and can be reopened through
+  a read-only retrieval surface. Access control, the frontend reopen UI, approval-binding changes
+  and solver work were deliberately excluded.
+
+### Why the stage exists
+
+- On 2026-09-07 the `pilot` dataset's live proposal fingerprint (`507eaf90…`) differed from the
+  2026-09-04 baseline (`65051327…`) with byte-identical product code, dataset, provider
+  implementation and scheduling semantics; a control run of the old tree reproduced the new
+  fingerprint, attributing the change to Google's estimates (`docs/PILOT_READINESS.md`). Nothing
+  persisted held a single `duration_seconds` value, so the 2026-09-04 proposal could neither be
+  reconstructed nor re-validated against its own routing inputs.
+
+### Routing snapshot
+
+- One immutable `routing_snapshots` row per proposal (migration `0005`, `UNIQUE(proposal_id)`):
+  canonical leg coordinates, availability, duration, distance, unavailable reason, provider
+  identity, `resolved_at`, schema version, `routing_snapshot_fingerprint`. Recorded by
+  `RecordingTravelTimeProvider` around the injected provider at the HTTP boundary -- exactly what
+  the optimizer, independent validator and explanation re-solves consumed; prefetch warming is
+  not a consumption. Written atomically with the proposal on every creation path; fail-closed on
+  an undescribed provider or conflicting observations. Never keys, headers, raw payloads, labels.
+- Provider identity via the additive `DescribedTravelTimeProvider.describe()` capability; the
+  core `TravelTimeProvider`/`TravelEstimate` contract is unchanged.
+
+### Historical replay
+
+- `replay_proposal(ReplayRecord) -> ReplayOutcome` (service) + `scripts/replay_proposal.py`
+  (CLI, exit 0/1/2). Stored request + stored snapshot -> `SnapshotTravelTimeProvider` -> the
+  unmodified pipeline -> independent re-validation of the stored schedule -> fingerprint and
+  metrics comparison. `REPRODUCED` only when the fingerprint matches, the stored schedule
+  validates and no leg was missing. Legacy rows: `ROUTING_SNAPSHOT_UNAVAILABLE`; malformed or
+  mis-hashed rows: `ROUTING_SNAPSHOT_CORRUPT`. Persists nothing; no HTTP endpoint.
+
+### Fingerprints
+
+- `input_fingerprint` and `proposal_fingerprint`: unchanged. `routing_snapshot_fingerprint`:
+  new, separately versioned, persisted on the snapshot row, exposed only on the new GET DTOs.
+  Same input + different snapshot = provider drift; same input + same snapshot + different
+  proposal = implementation change. Approval binding unchanged (D9).
+
+### Retrieval
+
+- `GET /v1/schedules/{proposal_id}` and `GET /v1/schedules?operating_day=&limit=` -- persisted
+  facts only, no optimization, no provider dependency, no writes, pinned by a static tripwire.
+
+### Measured evidence
+
+- Spec commits: proposed `66f5aa4`, approved `5eacec0`. Implementation commits: `086a585`
+  (provider identity), `35370ee` (snapshot module), `ee80428` (replay service), `00d687d`
+  (persistence + migration `0005`), `f7d5527` (router wiring + transaction tests), `2ef64d7`
+  (GET endpoints), `d772e3f` (replay loader, CLI, drift regression).
+- Backend default suite before the stage: 1121 passed, 1 skipped, 124 deselected. After:
+  1209 passed, 1 skipped, 124 deselected (`benchmark`/`live_provider`/`live_db`/`public_benchmark`; unchanged) in 95s; the corpus/stress smoke subset (`tests/corpus`, `tests/test_sample_data_stress.py`) 535 passed, 1 skipped. `ruff format --check`, `ruff check`, `mypy --strict`: clean. Alembic
+  `upgrade head -> downgrade -1 -> upgrade head` cycle: clean (`0004 <-> 0005`).
+- New tests: 26 pure routing-snapshot, 9 replay-service, 16 snapshot-persistence/transaction,
+  16 GET-by-id, 7 list, 4 drift-regression/replay-loader/CLI, 6 provider-identity, plus the
+  extended migration/OpenAPI/tripwire tests.
+- Frontend regression only (no frontend change): 52/52 Vitest tests pass.
+- Live Google Routes: not run and not required by this stage; every test uses deterministic
+  providers. The 2026-09-04 and 2026-09-07 baseline records are unchanged.

@@ -591,7 +591,10 @@ cd apps/api && uv run pytest -m live_provider --run-live-provider              #
 
 - **D1 — APPROVED.** No `TravelTimeProvider`/`TravelEstimate` contract change. No provenance,
   provider, cache-status, departure-time, or retrieval-timestamp fields added to public domain
-  models during this stage.
+  models during this stage. *(Historical note: the later `proposal-history` stage added an
+  additive, optional `DescribedTravelTimeProvider.describe()` Protocol — the same additive shape
+  as D5's `BatchTravelTimeProvider` — without changing `get_travel_estimate` or `TravelEstimate`;
+  D1 stands as this stage's decision.)*
 - **D2 — APPROVED.** Static (`TRAFFIC_UNAWARE`) Google Routes duration for V1 — preserves schedule
   reproducibility, matches the current assignment-independent travel-time model, avoids premature
   HC13/departure-time architecture changes. Traffic-aware routing remains a separately-scoped future

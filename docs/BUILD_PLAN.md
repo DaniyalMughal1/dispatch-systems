@@ -42,6 +42,7 @@ Keep stage IDs stable because the supervisor validates roadmaps against this blo
     {"id": "approval-workflow", "title": "Operational approval", "status": "complete", "summary": "dispatch_api.services.approval (approve_proposal/check_proposal_approval/require_exact_proposal_approval) binds explicit human approval to one exact, immutable, already-computed proposal -- proposal_id + proposal_version + proposal_fingerprint + input_fingerprint. POST /v1/schedules/{proposal_id}/approve requires both expected_proposal_fingerprint and expected_input_fingerprint to match the canonical persisted proposal (never recomputes or reruns anything), requires Idempotency-Key (422 IDEMPOTENCY_KEY_REQUIRED if absent), and allows at most one approval per proposal (proposal_id UNIQUE, 409 PROPOSAL_ALREADY_APPROVED on a second attempt). Both generated and simulated proposals may be approved; approval never changes kind -- a simulated-and-approved proposal still shows 'Simulation — not executed' alongside 'Approved'. Proves ONLY exact proposal approval, never operational/execution readiness: no routing/external-data snapshot is bound (TravelEstimate values, provider identity, and routing freshness are not persisted anywhere), so this closeout explicitly does not satisfy the routing-snapshot half of the still-open 'bind proposal_fingerprint and routing-snapshot versions' checklist item below. Verified against a real local PostgreSQL instance: migration cycle, FK and UNIQUE-constraint enforcement, atomic persistence, idempotency replay/conflict, duplicate-approval conflict, and rollback-orphan behavior all pass (20/20 live_db tests). See docs/PROJECT_DECISIONS.md's \"Approval workflow\" section for the complete settled design."},
     {"id": "exports", "title": "Exports and approved write-back port", "status": "complete", "summary": "dispatch_api.services.exports (build_approved_schedule_export/build_exception_report_export/build_export_manifest, pure) plus exports_csv/exports_zip build one deterministic ZIP (schedule.csv + exceptions.csv + manifest.json, fixed order) from an exact, already-approved proposal. POST /v1/schedules/{proposal_id}/exports requires both expected_proposal_fingerprint and expected_input_fingerprint to match the canonical persisted proposal, then calls require_exact_proposal_approval() before building anything -- an unapproved proposal cannot export. Idempotency-Key is required; same key + same command regenerates byte-identical bytes from the persisted exports row's own generated_at (never wall-clock on replay) rather than storing binary content. A new exports table (migration 0004) records export_id/proposal_id/approval_id/content_sha256 traceability only -- no file bytes, no object storage. The manifest explicitly carries routing_snapshot_bound=false and operational_readiness=false plus a factual caveat -- this stage proves only that an exact, human-approved proposal was exported, never that it is execution-ready; the still-open routing/external-data-freshness checklist item below is not closed by this stage. A contract-only ApprovedScheduleWritebackPort Protocol (dispatch_api/connectors/outbound.py) satisfies the 'define, but do not yet connect' outbound write-back port requirement -- zero implementations, zero callers, proven by a static AST tripwire. Verified against a real local PostgreSQL instance: migration cycle, both exports FKs enforced, atomic persistence, exact content-hash match, idempotency replay/conflict, rollback-orphan prevention, and the approved-only gate all pass (28/28 live_db tests). See docs/PROJECT_DECISIONS.md's \"Exports\" section for the complete settled design."},
     {"id": "pilot", "title": "MVP pilot readiness", "status": "planned", "summary": "Verify the human workflow end to end with representative or pilot operator data and acceptance criteria."},
+    {"id": "proposal-history", "title": "Proposal history and routing snapshot", "status": "complete", "summary": "Every persisted proposal now owns exactly one immutable routing snapshot (routing_snapshots, migration 0005): the canonical resolved travel legs the deterministic core consumed, provider name/version/routing mode, availability, duration, distance, resolved_at, and a separately versioned routing_snapshot_fingerprint -- written in the same transaction as the proposal on every creation path (generate, simulate, override-derived), fail-closed if the provider cannot describe itself or observations conflict. dispatch_api.services.replay.replay_proposal + scripts/replay_proposal.py replay a persisted proposal from its stored request and snapshot only (structurally unable to reach a live provider), independently re-validate the stored schedule, and report REPRODUCED/DIVERGED; pre-migration proposals return ROUTING_SNAPSHOT_UNAVAILABLE and are never backfilled. GET /v1/schedules/{proposal_id} and bounded GET /v1/schedules expose persisted facts only (no optimization, no provider call, no write). input_fingerprint and proposal_fingerprint semantics unchanged; approval binding unchanged. The 2026-09-04 -> 2026-09-07 Google drift event is a permanent deterministic regression test. Frontend history/reopen UI and access control deliberately deferred. See docs/specs/proposal-history.md and docs/PROJECT_DECISIONS.md's \"Proposal history\" section."},
     {"id": "access-control", "title": "External client access control", "status": "planned", "summary": "Add authentication, scoped authorization, tenant isolation as required, rate limits, and credential lifecycle for non-UI callers."},
     {"id": "external-agent-access", "title": "External agent and MCP-compatible tools", "status": "planned", "summary": "Expose an allowlisted subset of the same typed services through the versioned API and a thin MCP-compatible adapter."},
     {"id": "vendor-connectors", "title": "Pilot-driven vendor connectors", "status": "planned", "summary": "Add only customer-justified vendor adapters with mapping, idempotency, retries, reconciliation, and guarded write-back."}
@@ -54,8 +55,10 @@ Keep stage IDs stable because the supervisor validates roadmaps against this blo
 Phase 3D, the optimization-quality closeout, the explanations stage, the sample-datasets stage, the
 independent-validator stage, the travel-provider stage, the application-services stage, the
 simulation stage, the api stage, the database stage, the csv-import stage, the frontend stage, the
-manual-overrides stage, the approval-workflow stage, and the exports stage are all complete.
-`pilot` is the active build-plan stage. The repository contains typed models, IV1-IV9, HC1-HC13, `TravelTimeProvider`, `evaluate_pairing_sequence`,
+manual-overrides stage, the approval-workflow stage, the exports stage, and the proposal-history
+stage are all complete. `pilot` is the active build-plan stage (the `proposal-history` stage was
+inserted after it and closed in 2026-09; `pilot`'s own baselines and remaining gate items are
+untouched). The repository contains typed models, IV1-IV9, HC1-HC13, `TravelTimeProvider`, `evaluate_pairing_sequence`,
 `dispatch_api.optimizer.schedule`, `dispatch_api.explanations.explain_result`, the `sample_data`
 representative-dataset package, `dispatch_api.independent_validator`,
 `dispatch_api.production_travel`, `dispatch_api.services`, `dispatch_api.api`,
@@ -667,6 +670,40 @@ frontend).
   later migrations exist. **Benchmark status, stated precisely**: this stage introduced no
   optimizer/constraint/travel/validator/explanation changes and the benchmark suite was not run
   this stage -- no benchmark claim is made. No bug was found in any other, previously-closed stage.
+- The `proposal-history` stage (`docs/specs/proposal-history.md`, decisions D1-D12) is complete.
+  It exists because the 2026-09-07 live Google Routes baseline v2 (`docs/PILOT_READINESS.md`)
+  showed the `pilot` dataset's proposal fingerprint moving with byte-identical code, dataset and
+  provider -- Google's estimates changed -- and nothing persisted could reconstruct or re-validate
+  the 2026-09-04 proposal. **Routing snapshot**: `routing_snapshots` (migration `0005`; one
+  immutable row per proposal, `UNIQUE(proposal_id)`, FK to `proposals`, no change to any existing
+  table) records the canonical resolved legs the deterministic core actually consumed through a
+  recording wrapper around the injected provider (origin/destination coordinates, availability,
+  duration, distance, unavailable reason), truthful provider identity via the additive
+  `DescribedTravelTimeProvider.describe()` capability (`google-routes`/`google-routes-v1`/
+  `TRAFFIC_UNAWARE` in production; the fake/sample doubles say `STRAIGHT_LINE`), `resolved_at`,
+  `routing_snapshot_schema_version`, and a separately versioned `routing_snapshot_fingerprint`.
+  Never keys, headers, raw responses, or labels. Written in the same transaction as the proposal
+  on every creation path (`/generate`, `/simulate`, `/overrides/simulate`); a provider that cannot
+  describe itself fails closed before scheduling (`500 TRAVEL_PROVIDER_UNIDENTIFIED`), conflicting
+  observations discard the result (`500 ROUTING_SNAPSHOT_INCONSISTENT`), and any write failure
+  rolls back proposal + snapshot + success audit row together (`500 PERSISTENCE_FAILED`).
+  **Historical replay**: `dispatch_api.services.replay.replay_proposal` (service + developer CLI
+  `scripts/replay_proposal.py`, no HTTP endpoint) runs the unmodified pipeline against a
+  snapshot-backed provider that holds no client/config/key, re-validates the stored schedule
+  independently against those same legs, compares fingerprint and metrics, and reports
+  `REPRODUCED`/`DIVERGED`; pre-migration proposals return the explicit
+  `ROUTING_SNAPSHOT_UNAVAILABLE` outcome and are never backfilled from current vendor data;
+  corrupt rows fail closed. **Fingerprints**: `input_fingerprint` and `proposal_fingerprint`
+  unchanged byte-for-byte; the new routing identity sits beside them so same-input +
+  different-snapshot (provider drift) is distinguishable from same-input + same-snapshot +
+  different-result (implementation change). **Retrieval**: `GET /v1/schedules/{proposal_id}`
+  (persisted assignments/exceptions/explanations, derived metrics, validation invariant, approval,
+  exports, override lineage, snapshot summary, audit linkage) and bounded `GET /v1/schedules`
+  (`operating_day`, `limit` <= 200, `truncated`); no optimization, no provider dependency, no
+  write, pinned by a static tripwire. **Not done, on purpose**: approval binding semantics
+  unchanged (exports manifests keep `routing_snapshot_bound: false`), frontend history/reopen UI
+  deferred to its own proposal, access control untouched (`actor_id` still `NULL`). Verification
+  counts are recorded in `docs/PROJECT_DECISIONS.md`'s "Proposal history" section.
 
 ## Master checklist
 
@@ -849,11 +886,11 @@ without its own approved spec and the workflow approval gate.
   re-importing a modified CSV bundle only (`apps/web`'s simulation flow) — there is no in-app
   field editing, trip CRUD, or general revision capability; see the now-complete manual-overrides
   item immediately below for that broader capability.
-- [ ] Add proposal history/retrieval (e.g. a `GET` proposal-by-ID or listing endpoint) so an
-  operator can reopen a specific past proposal across sessions. `apps/web`'s V1 workspace is
-  intentionally session-local — a browser refresh returns to the empty starting state; existing
-  `proposals` rows remain durably persisted server-side, but no retrieval UI or endpoint exists yet.
-  Not built speculatively; owned by whichever future stage's real need justifies it.
+- [x] Add proposal history/retrieval (backend half, `proposal-history` stage): `GET
+  /v1/schedules/{proposal_id}` and bounded `GET /v1/schedules` return persisted facts only. The
+  operator-facing half is still open: `apps/web`'s V1 workspace remains session-local — a browser
+  refresh returns to the empty starting state — and the minimal history/reopen UI slice is
+  proposed separately (`docs/specs/proposal-history.md` section 12), not built here.
 - [x] Implement typed manual overrides followed by deterministic revalidation and re-simulation
   (`dispatch_api.overrides.apply_manual_overrides`, `POST /v1/schedules/{proposal_id}/overrides/
   simulate`; see the manual-overrides closeout above and `docs/PROJECT_DECISIONS.md`'s "Manual
@@ -877,9 +914,16 @@ without its own approved spec and the workflow approval gate.
   relevant persisted input/external-data/routing-snapshot versions so approval cannot be reused
   after the proposal or underlying operational data changes. `proposal_fingerprint` and
   `input_fingerprint` are now durably bound to an immutable human-approval record
-  (`approvals`, the approval-workflow stage) -- but complete external-data/routing-version binding
-  still does not exist: no persisted routing snapshot, `TravelEstimate` snapshot, provider cache
-  state, or vendor response provenance is captured anywhere yet. `proposal_fingerprint` identifies
+  (`approvals`, the approval-workflow stage). **The routing snapshot half now exists** (the
+  `proposal-history` stage): every proposal persisted since migration `0005` owns an immutable
+  `routing_snapshots` row with a `routing_snapshot_fingerprint`, so "what routing did this
+  approved proposal assume" is answerable from persisted facts. **The binding half does not**:
+  approval still binds to `(proposal_id, proposal_version, proposal_fingerprint,
+  input_fingerprint)` only, by explicit decision (proposal-history D9); no freshness/staleness
+  policy exists. The historical text below is preserved as written at the approval-workflow
+  closeout: complete external-data/routing-version binding did not exist then -- no persisted
+  routing snapshot, `TravelEstimate` snapshot, provider cache state, or vendor response
+  provenance was captured anywhere. `proposal_fingerprint` identifies
   the computed schedule, not the external routing inputs that produced it -- identical
   `SchedulingRequest` content could still produce a different proposal later if travel estimates
   change. Current fingerprints and approvals must not be described as complete operational
@@ -1062,8 +1106,12 @@ feature development. The following remain out of scope regardless of stage:
   pairing-level overrides, new-trip creation, drag/drop, or spreadsheet-style inline table editing,
   beyond the now-complete nine-type manual-overrides workflow
   (`docs/PROJECT_DECISIONS.md`'s "Manual overrides" section).
-- Proposal history/retrieval UI or a `GET` proposal endpoint (including for `manual_overrides`,
-  `approvals`, and `exports` rows -- no `GET`/`PATCH`/`DELETE` surface exists for any of them).
+- Proposal history/retrieval **UI** (still out of scope; proposed separately). The backend `GET`
+  proposal endpoints now exist (`proposal-history` stage) -- that earlier exclusion was the
+  previous stage boundary and is superseded for those two read-only routes only. No `GET`/
+  `PATCH`/`DELETE` surface exists for `manual_overrides`, `approvals`, or `exports` as standalone
+  resources (their facts appear inside the proposal detail), and no `PATCH`/`DELETE` exists for
+  proposals.
 - Approval revocation/unapproval, multi-approver/quorum semantics, or any approval-status state
   machine -- approval-workflow deliberately shipped none of these (`docs/PROJECT_DECISIONS.md`'s
   "Approval workflow" section); revisit only if a future consequential-action stage's real design
@@ -1075,9 +1123,11 @@ feature development. The following remain out of scope regardless of stage:
   checklist item above). A human-downloaded export file is not itself execution/write-back and is
   now built (`docs/PROJECT_DECISIONS.md`'s "Exports" section) -- this exclusion is about
   *automated* write-back/execution, not the human file-export capability that now exists.
-- A persisted routing/external-data snapshot of any kind -- the routing-data gap analyzed in
-  `docs/specs/approval-workflow.md` section 2 remains open and deliberately unsolved. `exports`
-  manifests carry `routing_snapshot_bound: false` precisely because this remains true.
+- Binding approval/export to the routing snapshot, or any routing-freshness/staleness policy. The
+  persisted routing snapshot itself now exists (`proposal-history` stage; the earlier "no
+  persisted routing/external-data snapshot of any kind" exclusion is superseded for that stage
+  only), but `exports` manifests still carry `routing_snapshot_bound: false` because approval and
+  export identity were deliberately left unchanged (proposal-history D9).
 - XLSX, PDF, or any export format beyond the now-complete CSV/ZIP/JSON-manifest bundle -- not
   built unless a real pilot/operator need and its own approved spec justify it
   (`docs/PROJECT_DECISIONS.md`'s "Exports" section).

@@ -237,7 +237,10 @@ integration test) — matches D9's explicit "do not rely on PostgreSQL-only JSON
 
 **`input_fingerprint` does not capture Google route-response/cache provenance** — this known,
 already-documented limitation (`app-services-input-fingerprint-semantics`) is unchanged and not
-newly claimed to be solved by persistence; no routing-snapshot table is added.
+newly claimed to be solved by persistence; no routing-snapshot table is added. *(Historical note:
+the later, separately approved `proposal-history` stage — `docs/specs/proposal-history.md` —
+added a `routing_snapshots` table in migration `0005`. This section is preserved as the `api`
+stage's own boundary and is not edited to pretend otherwise.)*
 
 No `comparisons` table (D2 confirmed): comparison stays computed on demand; only its
 `audit_events` row is durable. No `validation` payload column (section 3): trivially reconstructable
@@ -535,6 +538,8 @@ cd apps/api && uv run alembic upgrade head && uv run alembic downgrade -1 && uv 
 - **D6**: 5MB request-body cap, enforced before scheduling/DB work begins, `413
   REQUEST_TOO_LARGE`; kept as a named constant, no settings system built for it.
 - **D7**: no GET-by-id endpoint; add `GET /healthz` (liveness only, no dependency probing).
+  *(Historical note: `GET /v1/schedules/{proposal_id}` and `GET /v1/schedules` were added later by
+  the separately approved `proposal-history` stage; D7 stands as the `api` stage's own decision.)*
 - **D8**: FastAPI + Pydantic v2 + uvicorn, HTTP transport/controller layer only; HTTP DTOs stay
   separate from domain models, service dataclasses, and persistence ORM models.
 - **D9**: PostgreSQL (production) + SQLAlchemy 2.x + Alembic; no SQLModel; SQLite for default fast

@@ -138,7 +138,14 @@ never execution/dispatch/write-back/routing readiness. `Idempotency-Key` is requ
 regenerates byte-identical bytes from the persisted row's own `generated_at`. A contract-only
 `ApprovedScheduleWritebackPort` Protocol (`dispatch_api/connectors/outbound.py`) satisfies the
 "define, but do not yet connect" outbound port requirement -- zero implementations, zero callers.
-See `docs/PROJECT_DECISIONS.md`'s "Exports" section for the complete settled design.
+See `docs/PROJECT_DECISIONS.md`'s "Exports" section for the complete settled design. The
+`proposal-history` stage is also complete: one immutable `routing_snapshots` row per persisted
+proposal (canonical consumed legs, provider identity via the additive
+`DescribedTravelTimeProvider.describe()`, `routing_snapshot_fingerprint`), written atomically with
+the proposal; historical replay as a service + developer CLI only (never a live provider; legacy
+rows are `ROUTING_SNAPSHOT_UNAVAILABLE`); read-only `GET /v1/schedules/{proposal_id}` and bounded
+`GET /v1/schedules`. `input_fingerprint`/`proposal_fingerprint`/approval binding unchanged; no
+frontend change; no access control. See `docs/PROJECT_DECISIONS.md`'s "Proposal history" section.
 `docs/BUILD_PLAN.md`'s active build-plan stage is now `pilot`. Do not begin that stage or any
 later one without its own approved spec.
 

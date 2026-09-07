@@ -676,7 +676,9 @@ scope currently requires it, so none is built merely to exercise the allowance.
 write to `proposals` exactly as they do today; this frontend simply does not yet provide any way to
 browse or retrieve that history. A future, explicitly authenticated proposal-history/retrieval
 stage can add `GET`-by-ID or a listing endpoint deliberately, with its own spec and approval — not
-pre-built here speculatively.
+pre-built here speculatively. *(Historical note: the backend `GET` endpoints were added by the
+later `proposal-history` stage — `docs/specs/proposal-history.md` — which deliberately made no
+frontend change; the reopen UI slice is proposed separately in that spec's section 12.)*
 
 ## 18. Testing strategy
 
