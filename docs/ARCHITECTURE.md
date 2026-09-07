@@ -110,11 +110,20 @@ reach a live provider) and independently re-validates it; pre-migration proposal
 `ROUTING_SNAPSHOT_UNAVAILABLE`, never backfilled. `GET /v1/schedules/{proposal_id}` and a bounded
 `GET /v1/schedules` expose persisted facts only. `input_fingerprint`/`proposal_fingerprint` and
 approval binding are unchanged. See `docs/PROJECT_DECISIONS.md`'s "Proposal history" section.
-`docs/BUILD_PLAN.md`'s active stage remains `pilot`.
+`docs/BUILD_PLAN.md`'s active stage remains `pilot`. The access-control stage is also complete:
+every operational row belongs to exactly one organization (`organizations`, `api_credentials`,
+migration `0006`; pre-existing history assigned to the single `legacy-development`
+organization), `Authorization: Bearer` credentials resolve through one FastAPI dependency into a
+typed `CallerContext`, every repository read is organization-scoped (a foreign row is
+indistinguishable from a missing one), every write carries the caller's organization and actor,
+idempotency keys are organization-scoped, and the operator UI authenticates through a
+server-side Next.js proxy holding a server-only credential. See `docs/PROJECT_DECISIONS.md`'s
+"Access control" section.
 
 A production vendor connector, a *connected* outbound write-back adapter, an operational-readiness/routing-freshness gate, agent tool interface, or MCP server does not exist
-yet, and no authenticated caller identity exists (every audit record's, including `manual_overrides`
-rows', `actor_id` is `NULL`). The operator frontend (`apps/web`) exists but is intentionally
+yet. Caller identity is a bearer credential bound to one organization and one actor label; the
+operator UI is one such actor per deployment, and individual operators are not distinguished
+(no login system, roles, or permissions exist). The operator frontend (`apps/web`) exists but is intentionally
 minimal: no route-per-step navigation (a persisted proposal is addressed as `?proposal=<id>` on
 the single page and reopened from `GET` by id; a Previous proposals panel lists persisted
 summaries), and no general in-app editing

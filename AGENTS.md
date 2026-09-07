@@ -148,6 +148,15 @@ rows are `ROUTING_SNAPSHOT_UNAVAILABLE`); read-only `GET /v1/schedules/{proposal
 access control. Its frontend follow-up adds a Previous proposals panel, Reopen from the
 persisted `GET` record, and `?proposal=<id>` URL addressing (refresh/direct link re-fetch by id,
 zero generation calls, no browser storage of operational data). See `docs/PROJECT_DECISIONS.md`'s "Proposal history" section.
+The `access-control` stage is also complete: organizations and hashed bearer API credentials
+(migration `0006`; legacy history under `legacy-development`), one FastAPI dependency
+(`dispatch_api.api.auth.get_caller_context`) turning `Authorization: Bearer` into a typed
+`CallerContext`, organization-scoped repository reads/writes with actor attribution, org-scoped
+idempotency, static tripwires, and a server-side Next.js proxy carrying a server-only credential.
+Routers must take `caller: CallerContext = Depends(get_caller_context)` and pass
+`caller.organization_id`/`caller.actor_id` into the repository; never read an organization or
+actor from a request. No roles, permissions, SSO, or login UI exist. See
+`docs/PROJECT_DECISIONS.md`'s "Access control" section.
 `docs/BUILD_PLAN.md`'s active build-plan stage is now `pilot`. Do not begin that stage or any
 later one without its own approved spec.
 

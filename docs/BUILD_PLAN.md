@@ -43,7 +43,7 @@ Keep stage IDs stable because the supervisor validates roadmaps against this blo
     {"id": "exports", "title": "Exports and approved write-back port", "status": "complete", "summary": "dispatch_api.services.exports (build_approved_schedule_export/build_exception_report_export/build_export_manifest, pure) plus exports_csv/exports_zip build one deterministic ZIP (schedule.csv + exceptions.csv + manifest.json, fixed order) from an exact, already-approved proposal. POST /v1/schedules/{proposal_id}/exports requires both expected_proposal_fingerprint and expected_input_fingerprint to match the canonical persisted proposal, then calls require_exact_proposal_approval() before building anything -- an unapproved proposal cannot export. Idempotency-Key is required; same key + same command regenerates byte-identical bytes from the persisted exports row's own generated_at (never wall-clock on replay) rather than storing binary content. A new exports table (migration 0004) records export_id/proposal_id/approval_id/content_sha256 traceability only -- no file bytes, no object storage. The manifest explicitly carries routing_snapshot_bound=false and operational_readiness=false plus a factual caveat -- this stage proves only that an exact, human-approved proposal was exported, never that it is execution-ready; the still-open routing/external-data-freshness checklist item below is not closed by this stage. A contract-only ApprovedScheduleWritebackPort Protocol (dispatch_api/connectors/outbound.py) satisfies the 'define, but do not yet connect' outbound write-back port requirement -- zero implementations, zero callers, proven by a static AST tripwire. Verified against a real local PostgreSQL instance: migration cycle, both exports FKs enforced, atomic persistence, exact content-hash match, idempotency replay/conflict, rollback-orphan prevention, and the approved-only gate all pass (28/28 live_db tests). See docs/PROJECT_DECISIONS.md's \"Exports\" section for the complete settled design."},
     {"id": "pilot", "title": "MVP pilot readiness", "status": "planned", "summary": "Verify the human workflow end to end with representative or pilot operator data and acceptance criteria."},
     {"id": "proposal-history", "title": "Proposal history and routing snapshot", "status": "complete", "summary": "Every persisted proposal now owns exactly one immutable routing snapshot (routing_snapshots, migration 0005): the canonical resolved travel legs the deterministic core consumed, provider name/version/routing mode, availability, duration, distance, resolved_at, and a separately versioned routing_snapshot_fingerprint -- written in the same transaction as the proposal on every creation path (generate, simulate, override-derived), fail-closed if the provider cannot describe itself or observations conflict. dispatch_api.services.replay.replay_proposal + scripts/replay_proposal.py replay a persisted proposal from its stored request and snapshot only (structurally unable to reach a live provider), independently re-validate the stored schedule, and report REPRODUCED/DIVERGED; pre-migration proposals return ROUTING_SNAPSHOT_UNAVAILABLE and are never backfilled. GET /v1/schedules/{proposal_id} and bounded GET /v1/schedules expose persisted facts only (no optimization, no provider call, no write). input_fingerprint and proposal_fingerprint semantics unchanged; approval binding unchanged. The 2026-09-04 -> 2026-09-07 Google drift event is a permanent deterministic regression test. The follow-up frontend slice (same spec, section 12) adds a Previous proposals panel, Reopen from the persisted GET record, and ?proposal=<id> URL addressing so a refresh or direct link reopens the exact stored proposal with zero generation calls; no browser storage of operational data. Access control deliberately deferred. See docs/specs/proposal-history.md and docs/PROJECT_DECISIONS.md's \"Proposal history\" section."},
-    {"id": "access-control", "title": "External client access control", "status": "planned", "summary": "Add authentication, scoped authorization, tenant isolation as required, rate limits, and credential lifecycle for non-UI callers."},
+    {"id": "access-control", "title": "Minimum organization isolation + actor identity", "status": "complete", "summary": "organizations and api_credentials tables (migration 0006; every pre-existing request/proposal/idempotency/audit row assigned to the single legacy-development organization, scheduling_requests re-keyed to (organization_id, input_fingerprint), idempotency_records to (organization_id, idempotency_key, endpoint), reversible on SQLite and PostgreSQL). Authorization: Bearer dsk_ tokens (256-bit CSPRNG, SHA-256 hash stored, constant-time compare) resolve through one FastAPI dependency into a typed CallerContext; every failure is the same 401 UNAUTHENTICATED; every /v1 route requires it, /healthz stays open. Every repository read is organization-scoped (a foreign row is indistinguishable from a missing one) and every write stamps the caller's organization and actor, including approvals, overrides, exports, and all audit events. Static tripwires pin the boundary. The operator UI authenticates through a server-side Next.js proxy with a server-only credential (one actor per deployment); no login system. Not built: SSO/OAuth/SCIM/RBAC/roles/permissions/admin/passwords/invitations/billing/user management/rate limits/credential rotation UI. See docs/specs/access-control.md and docs/PROJECT_DECISIONS.md's \"Access control\" section."},
     {"id": "external-agent-access", "title": "External agent and MCP-compatible tools", "status": "planned", "summary": "Expose an allowlisted subset of the same typed services through the versioned API and a thin MCP-compatible adapter."},
     {"id": "vendor-connectors", "title": "Pilot-driven vendor connectors", "status": "planned", "summary": "Add only customer-justified vendor adapters with mapping, idempotency, retries, reconciliation, and guarded write-back."}
   ]
@@ -55,10 +55,10 @@ Keep stage IDs stable because the supervisor validates roadmaps against this blo
 Phase 3D, the optimization-quality closeout, the explanations stage, the sample-datasets stage, the
 independent-validator stage, the travel-provider stage, the application-services stage, the
 simulation stage, the api stage, the database stage, the csv-import stage, the frontend stage, the
-manual-overrides stage, the approval-workflow stage, the exports stage, and the proposal-history
-stage are all complete. `pilot` is the active build-plan stage (the `proposal-history` stage was
-inserted after it and closed in 2026-09; `pilot`'s own baselines and remaining gate items are
-untouched). The repository contains typed models, IV1-IV9, HC1-HC13, `TravelTimeProvider`, `evaluate_pairing_sequence`,
+manual-overrides stage, the approval-workflow stage, the exports stage, the proposal-history
+stage, and the access-control stage are all complete. `pilot` is the active build-plan stage (the
+`proposal-history` and `access-control` stages were inserted after it and closed in 2026-09;
+`pilot`'s own baselines and remaining gate items are untouched). The repository contains typed models, IV1-IV9, HC1-HC13, `TravelTimeProvider`, `evaluate_pairing_sequence`,
 `dispatch_api.optimizer.schedule`, `dispatch_api.explanations.explain_result`, the `sample_data`
 representative-dataset package, `dispatch_api.independent_validator`,
 `dispatch_api.production_travel`, `dispatch_api.services`, `dispatch_api.api`,
@@ -713,6 +713,33 @@ frontend).
   acceptance test proves zero generation calls; no browser storage of operational data; approval,
   export, override, and comparison flows are unchanged and work on a reopened proposal. Verified
   in a real browser against real HTTP servers with the synthetic provider (no Google call).
+- The `access-control` stage (`docs/specs/access-control.md`) is complete. Anonymous, global
+  data access was the primary product-safety gap once persisted proposals became reopenable, so
+  this stage adds exactly: an `organizations` table and an `api_credentials` table (SHA-256
+  hash of a `dsk_` bearer token, actor label, disabled state); migration `0006`, which assigns
+  every pre-existing request, proposal, idempotency record and audit event to the one designated
+  `legacy-development` organization (never several), re-keys `scheduling_requests` to
+  `(organization_id, input_fingerprint)` and `idempotency_records` to `(organization_id,
+  idempotency_key, endpoint)`, and downgrades cleanly (verified on SQLite and a live PostgreSQL
+  17); one FastAPI dependency turning `Authorization: Bearer` into a typed `CallerContext`
+  (organization, actor, credential) with a single uniform `401 UNAUTHENTICATED` for every failure
+  mode and `WWW-Authenticate: Bearer`; organization-scoped repository reads for every route
+  (list, GET by id, compare inputs, override baseline, approval/export lookups, routing snapshot,
+  replay loader/CLI) where a foreign row is byte-for-byte indistinguishable from a missing one;
+  caller organization and actor stamped on every write (approvals, overrides, exports, every
+  audit event); organization-scoped idempotency keys; and five static tripwires (caller
+  dependency on every route, no direct session access in routers, `organization_id` on every
+  repository read, no organization/actor in any DTO or route parameter, router writes pass
+  `caller.organization_id` literally). `scripts/bootstrap_api_credential.py` prints a new token
+  exactly once; no API ever returns one; a full database dump contains no raw token. The operator
+  UI authenticates through a server-side Next.js route handler (`/api/*`) that attaches a
+  server-only credential -- one actor per UI deployment, truthfully a pilot mechanism, not a
+  login system; the browser never sees the token. Verified by a two-organization test matrix,
+  authentication failure tests, secret-handling tests, a legacy-data migration test, the opt-in
+  live PostgreSQL suite, and a manual two-credential flow over real HTTP servers (evidence in
+  the spec's implementation record). Deliberately not built: SSO, OAuth, SCIM, RBAC, roles,
+  permission matrices, admin dashboards, passwords, invitations, billing, user-management UI,
+  MFA, rate limits, credential rotation UI, audit of reads.
 
 ## Master checklist
 
@@ -1142,10 +1169,11 @@ feature development. The following remain out of scope regardless of stage:
 - XLSX, PDF, or any export format beyond the now-complete CSV/ZIP/JSON-manifest bundle -- not
   built unless a real pilot/operator need and its own approved spec justify it
   (`docs/PROJECT_DECISIONS.md`'s "Exports" section).
-- Authentication or authorization beyond whatever minimal caller/actor representation the approved
-  API spec may later require -- full authentication, scoped authorization, and credential lifecycle
-  remain separately scoped to the `access-control` stage. `actor_id` remains `NULL` everywhere,
-  including on `manual_overrides`, `approvals`, and `exports`.
+- Authorization beyond the now-built minimum (`access-control` stage): bearer-credential
+  authentication, organization isolation, and actor attribution exist; roles, permission
+  matrices, SSO/OAuth/SCIM, MFA, rate limits, credential rotation/management UI, and per-user
+  identity in the operator UI do not, and come only after evidence requires them. `actor_id` is
+  `NULL` only on rows persisted before access control existed.
 - External agent access, MCP tools, or vendor connectors.
 - Live GPS/real-time vehicle tracking, phone/voice AI, or billing.
 - Dynamic same-day re-optimization, ride pooling, driver-vehicle pairing optimization, or any new

@@ -326,6 +326,9 @@ One `audit_events` row per request **outcome**, fields exactly as listed in sect
 `caller_type` is always `"http_api"` (the only caller type that exists). `actor_id` is always
 `NULL` — no authenticated identity is fabricated; the column exists, nullable, so a future
 `access-control` stage can populate it without a migration adding the concept from scratch.
+*(Historical note: the later `access-control` stage — `docs/specs/access-control.md` — populates
+`actor_id` from the authenticated credential and adds `organization_id`; rows from before it keep
+`NULL`. This section stands as the `api` stage's own decision.)*
 
 ## 11. Transaction/failure semantics
 

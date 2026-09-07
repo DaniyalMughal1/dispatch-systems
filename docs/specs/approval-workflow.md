@@ -305,6 +305,11 @@ Persisted as `ApprovalRow` (section 12). No `users`/`roles` table. No approval-s
 
 ## 4. Human approval semantics without authentication
 
+*(Historical note: the later `access-control` stage — `docs/specs/access-control.md` — extended
+`approve_proposal()` with an additive `actor_id` and records the authenticated credential's actor
+on `approvals.actor_id`; approval identity and fingerprint binding are unchanged. This section
+stands as the approval-workflow stage's own decision.)*
+
 An explicit, intentional operator action in the frontend (a two-step confirm — section 13, not a
 single incidental click) is recorded as the human-approval fact. `actor_id` stays `NULL` — never
 an `actor_label`, fake username, email, or browser-derived identity fabricated merely to make

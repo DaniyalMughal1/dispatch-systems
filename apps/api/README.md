@@ -33,6 +33,23 @@ uv run mypy                # type check (src, tests, sample_data, shadow_pilot)
 uv run pytest              # test (default tier; `-m benchmark`, `-m live_db`, `-m live_provider` opt in)
 ```
 
+## API credentials (organization isolation)
+
+Every `/v1/*` request needs `Authorization: Bearer <token>`; `/healthz` does not
+(`docs/specs/access-control.md`). Tokens are bound to one organization and one actor label and
+are stored as a SHA-256 hash only. Create one (the token is printed exactly once):
+
+```bash
+uv run python scripts/bootstrap_api_credential.py --organization-name acme-transit --actor-id pilot-operator-ui
+uv run python scripts/bootstrap_api_credential.py --organization-name legacy-development --actor-id legacy-reader
+```
+
+The second form makes history persisted before access control readable: migration `0006`
+assigned every earlier row to the `legacy-development` organization and created no credential
+for it. Revoke a credential by setting its `disabled_at`. Give the operator UI its token through
+the Next.js server's `DISPATCH_API_BEARER_TOKEN` (`apps/web/.env.example`), never through the
+browser. `DISPATCH_DATABASE_URL` selects the database for the API, the scripts, and Alembic.
+
 ## Shadow-pilot runner
 
 One command runs an operating day through the real product path in-process (CSV import ->

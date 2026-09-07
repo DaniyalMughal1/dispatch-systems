@@ -1050,6 +1050,36 @@ planning. These decisions are binding unless a human explicitly changes this fil
       "section": "Proposal history",
       "decision": "Supersedes proposal-history-frontend-deferred once the backend stage was validated: apps/web gains the smallest slice that makes persisted proposals usable across refresh/restart. Regenerated API types (pnpm gen:api-types, additive only); typed listProposals/getProposal clients over the existing apiRequest boundary; a Previous proposals card rendering the backend's newest-first summaries in the order returned with a Reopen action; reopen places the exact GET-by-id record (field-by-field projection) into the existing proposal view and seeds approval state from the persisted approval; a Stored proposal facts block (created, metrics, routing-snapshot summary or 'Historical routing snapshot unavailable', lineage, exports; never individual legs); the inspected proposal is named as ?proposal=<id> via the History API on the existing single page (useSyncExternalStore), and refresh, direct links and back/forward re-fetch it by id. Unknown/malformed ids show Proposal not found with Back to workspace. No localStorage/sessionStorage/IndexedDB of operational data (static test). No new routing framework, search, filter, sort, cursor, charts, CRUD, redesign, or access control. Approval, export, override and comparison semantics unchanged; the existing components are reused unmodified. History and reopen errors are isolated from the import/generate panels.",
       "rationale": "The objective was one persistent workspace, not a history app: a user can generate, refresh or reopen the browser, find the persisted proposal, and continue reviewing the exact stored proposal without recomputation. Reopen being GET-only (proven by the refresh-hydration test and by the browser network log in manual verification) is what makes a reopened proposal historical persisted truth."
+    },
+    {
+      "id": "access-control-organization-ownership",
+      "section": "Access control",
+      "decision": "Every operational row belongs to exactly one organization. Direct organization_id columns on scheduling_requests (key becomes (organization_id, input_fingerprint): identical content deduplicates per organization, nothing is shared across the boundary), proposals, idempotency_records (key becomes (organization_id, idempotency_key, endpoint)) and audit_events; routing_snapshots, approvals, exports and manual_overrides prove ownership through their proposal. Migration 0006 assigns all pre-existing rows to the single designated legacy-development organization (11111111-1111-4111-8111-111111111111) and creates no credential for it; downgrade restores the original keys and keeps the data.",
+      "rationale": "Ownership at the authoritative parent with explicit columns only where a child has no proposal to inherit from (audit failure rows) or where the row itself carries operational data reachable without a proposal (requests, idempotency bodies). One legacy tenant, never fabricated tenants, per the approved stage decision."
+    },
+    {
+      "id": "access-control-bearer-credentials",
+      "section": "Access control",
+      "decision": "API credentials are dsk_ + secrets.token_urlsafe(32) bearer tokens bound to exactly one organization and one actor label; only the SHA-256 hex is stored (unique), compared in constant time; disabled_at revokes. One FastAPI dependency (dispatch_api.api.auth.get_caller_context, HTTPBearer) resolves Authorization: Bearer into CallerContext(organization_id, actor_id, credential_id). Missing header, wrong scheme, empty/blank/wrong-prefix/unknown/disabled tokens all return the identical 401 UNAUTHENTICATED envelope with WWW-Authenticate: Bearer; no audit row is written for an unauthenticated request; the token is never logged or echoed. Every /v1 route depends on it; /healthz stays open. No password authentication, no new dependency.",
+      "rationale": "A random 256-bit secret needs no salted KDF and SHA-256 keeps the lookup an indexed equality; uniform failures reveal nothing about which tokens or organizations exist. Standard-library only, matching the no-new-dependency rule."
+    },
+    {
+      "id": "access-control-repository-enforcement",
+      "section": "Access control",
+      "decision": "Organization isolation is enforced in the repository, never in routers: every read of an owned table is keyword-scoped by organization_id (directly or by joining proposals) and returns None for a foreign row exactly as for a missing one; every write of an owned row takes the caller's organization and actor. Routers pass caller.organization_id / caller.actor_id literally and never read either from a body, path, or query. Five static tripwires in tests/api/test_access_control_tripwires.py pin this; the replay loader and CLI take an explicit organization.",
+      "rationale": "A single enforcement layer with mypy-required parameters plus AST tripwires means a future route cannot accidentally query without scope, persist without the caller's organization, or trust a client-supplied organization identifier -- the boundary trace in the spec has no untrusted entry point."
+    },
+    {
+      "id": "access-control-actor-attribution",
+      "section": "Access control",
+      "decision": "approvals.actor_id, manual_overrides.actor_id, the new exports.actor_id, and every audit_events row record the acting credential's actor_id; audit_events also carries organization_id. approve_proposal() gained an additive keyword actor_id (default None for pure unit tests; the router always passes the caller's). correlation_id stays the separate per-request trace. Proposal, routing-snapshot and approval fingerprint/binding semantics are unchanged.",
+      "rationale": "Answers who did what, for which organization, to which proposal, without redefining any identity the earlier stages established; NULL actors remain only on legacy rows because an unknown actor is never fabricated."
+    },
+    {
+      "id": "access-control-frontend-proxy",
+      "section": "Access control",
+      "decision": "The operator UI authenticates through a Next.js route handler (src/app/api/[...path]/route.ts) that replaces the header-less rewrites() proxy and attaches Authorization: Bearer from the server-only DISPATCH_API_BEARER_TOKEN; it forwards only content type, idempotency key, correlation id and accept, passes status/body/Content-Disposition/Correlation-ID back unchanged, and returns a typed 503 when no credential is configured. The browser never sees the token (static checks); no login screen, no per-user identity: one credential authenticates the UI deployment as one actor.",
+      "rationale": "The smallest current-environment mechanism that exercises the authenticated API without exposing a long-lived secret to browser JavaScript or storage, per the approved stage direction; a real login/account experience is a separate, unapproved decision."
     }
   ]
 }
@@ -2569,3 +2599,53 @@ frontend calls the existing, separate POST /v1/schedules/compare
   `ruff check`, `mypy --strict` clean; `tests/api` 162 passed; routing-snapshot, replay,
   travel and canonical-fingerprint suites green. Manual browser verification against real HTTP
   servers with the synthetic provider is recorded in the spec's section 12; no Google call.
+
+## Access control
+
+- The `access-control` stage closes on organization-scoped isolation, authenticated caller
+  identity, actor attribution, and organization-scoped idempotency -- nothing more. SSO, OAuth,
+  SCIM, RBAC, roles, permission matrices, admin dashboards, passwords, invitations, billing,
+  user-management UI, MFA, rate limits and credential-rotation UI were explicitly excluded.
+
+### Model
+
+- `organizations(organization_id, name UNIQUE, created_at)`; `api_credentials(credential_id,
+  organization_id, token_hash UNIQUE, actor_id, created_at, disabled_at)`. Ownership per
+  `access-control-organization-ownership`; credentials per `access-control-bearer-credentials`;
+  enforcement per `access-control-repository-enforcement`; attribution per
+  `access-control-actor-attribution`; UI per `access-control-frontend-proxy`.
+
+### Legacy history
+
+- Migration `0006` moved every pre-existing row under `legacy-development` and created no
+  credential; the history becomes readable only after an operator deliberately runs
+  `scripts/bootstrap_api_credential.py --organization-name legacy-development`. Verified on the
+  manual database that held the two proposals from the proposal-history stage's manual run.
+
+### Remaining security gaps (specific)
+
+- One credential per UI deployment: the operator UI is one actor; individual operators are not
+  distinguished. Per-user identity requires a real login decision.
+- Credentials are created and revoked only by a database-adjacent CLI (`bootstrap` creates;
+  revocation is setting `disabled_at` by hand); no rotation, expiry, or management surface.
+- No rate limiting or brute-force throttling on the bearer lookup (tokens are 256-bit random,
+  so online guessing is infeasible, but abuse is not throttled).
+- Reads are not audited; audit rows record writes and definitive application failures only.
+- No transport-layer requirement is enforced by the application (TLS is a deployment concern);
+  the bearer token must only ever travel over TLS.
+- `caller_type` is still always `"http_api"`; the UI proxy and a direct API client are not
+  distinguished in audit rows beyond their credential's `actor_id`.
+- The unauthenticated `/healthz` and `/openapi.json` remain reachable; the schema reveals route
+  shapes (not data).
+- Organization deletion, data export per organization, and retention policy do not exist.
+
+### Measured evidence
+
+- Spec commit `cf14bc3`; implementation commits `969b3f2` (core), `f078097` (tests),
+  `55c25ca` (OpenAPI), `da64807` (web proxy).
+- Backend default suite: 1256 passed, 1 skipped, 124 deselected (up from 1209); `ruff`, `mypy
+  --strict` clean across 191 source files. Live PostgreSQL 17 (`live_db`, opt-in, temporary
+  local instance): 29/29, including `0005 -> 0006` and a `head -> 0003 -> head` cycle.
+- Frontend: 83/83 Vitest (up from 76), `tsc --noEmit`, ESLint clean.
+- Manual two-credential flow over real HTTP servers with the synthetic provider: recorded in
+  `docs/specs/access-control.md`'s implementation record (no secret material recorded).

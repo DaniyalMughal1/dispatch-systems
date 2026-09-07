@@ -2,7 +2,8 @@
 
 ## Status
 
-**Approved (2026-09-07) as the bounded `access-control` stage** — the smallest stage that gives
+**Implemented (2026-09-07). Approved the same day as the bounded `access-control` stage** — the
+smallest stage that gives
 organization-scoped data isolation, authenticated API caller identity, actor attribution on
 operational actions, and organization-scoped idempotency. Written after the proposal-history
 stages made persisted proposals reopenable across sessions, which turned anonymous, global data
@@ -248,3 +249,36 @@ assert the rows survive. PostgreSQL: the opt-in `live_db` suite runs the same mi
 Everything in the Status section's "not approved" list; per-user identity in the UI; audit of
 reads; rate limits; credential rotation UI; organization deletion; changes to fingerprint,
 approval, snapshot, or solver semantics.
+
+## Implementation record (2026-09-07)
+
+- Built exactly as specified. Files: `dispatch_api/api/auth.py` (CallerContext, token
+  generation/hashing, the dependency), `persistence/legacy.py`, `persistence/models.py`
+  (`OrganizationRow`, `ApiCredentialRow`, ownership columns), `persistence/repository.py`
+  (organization-scoped reads/writes, credential/organization lookups), migration
+  `0006_add_organizations_and_credentials`, every router, `api/replay.py`,
+  `services/approval.py` (additive `actor_id`), `scripts/bootstrap_api_credential.py`,
+  `scripts/replay_proposal.py` (`--organization-id`), `shadow_pilot/runner.py` (in-memory
+  credential), `apps/web/src/app/api/[...path]/route.ts` (server-side proxy replacing
+  `rewrites()`), `apps/web/.env.example`.
+- **Verification**: backend default suite 1256 passed, 1 skipped, 124 deselected (up from 1209);
+  opt-in `live_db` suite 29/29 against a temporary local PostgreSQL 17 (`initdb`/`pg_ctl`, torn
+  down afterwards), including the `0005 -> 0006` upgrade, a `head -> 0003 -> head` cycle, and
+  every persistence/idempotency/approval/export/override test under authentication; `ruff
+  format --check`, `ruff check`, `mypy --strict` clean; frontend 83/83 Vitest, `tsc --noEmit`,
+  ESLint clean; OpenAPI export regenerated (security scheme only; no type change).
+- **Manual two-organization flow** (real HTTP servers, synthetic provider, SQLite database that
+  already held two pre-access-control proposals): starting the server ran `0005 -> 0006` live
+  and assigned both to `legacy-development`; three credentials were bootstrapped (`org-a`,
+  `org-b`, `legacy-development`; tokens kept in scratch files, never printed). A generated
+  (30/0), B generated (30/0); history: A sees only A, B only B, legacy only the two legacy
+  proposals; A -> GET/approve/export/compare against B's proposal: 404 each; B -> GET A: 404;
+  B approved its own proposal (201); the same `Idempotency-Key` in A and B produced two
+  distinct proposals; audit rows carry `(org-a, org-a-operator)` / `(org-b, org-b-operator)`
+  while legacy rows keep `NULL` actors; a full database dump contained none of the three raw
+  tokens. In the browser (Next.js proxy authenticated as `org-a`): Previous proposals listed
+  only A's two proposals; a direct link to B's proposal showed "Proposal not found"; A's own
+  proposal reopened with its stored facts; the page's HTML, browser storage, and network log
+  contained no `dsk_` token; all browser requests were same-origin `/api/...`.
+- Remaining security gaps and the recommended next stage are recorded in
+  `docs/PROJECT_DECISIONS.md`'s "Access control" section.
