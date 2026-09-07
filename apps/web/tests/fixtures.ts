@@ -1,4 +1,5 @@
 import type { CsvImportResponseDTO } from "@/lib/api/imports";
+import type { ProposalDetailResponseDTO, ProposalSummaryDTO } from "@/lib/api/proposals";
 import type { ProposalComparisonResponseDTO, ScheduleProposalResponseDTO } from "@/lib/api/schedules";
 
 export function csvImportSuccess(): CsvImportResponseDTO {
@@ -141,6 +142,89 @@ export function comparison(
     candidate_objective_set: "dispatch-scheduling-so1-so2-v1",
     baseline_correlation_id: "e",
     candidate_correlation_id: "f",
+    ...overrides,
+  };
+}
+
+
+/** A persisted proposal record as GET /v1/schedules/{proposal_id} returns it -- the same
+ * schedule/explanation as proposal() plus the stored-only facts (created_at, metrics,
+ * approval, exports, lineage, routing snapshot, audit events). */
+export function proposalDetail(
+  overrides: Partial<ProposalDetailResponseDTO> = {},
+): ProposalDetailResponseDTO {
+  const base = proposal();
+  return {
+    proposal_id: base.proposal_id,
+    proposal_version: base.proposal_version,
+    kind: base.kind,
+    created_at: "2026-09-01T12:00:00+00:00",
+    operating_day: "2026-09-01",
+    api_version: "v1",
+    fingerprint_schema_version: "v1",
+    metadata: base.metadata,
+    schedule: base.schedule,
+    explanation: base.explanation,
+    validation: { valid: true, violations: [], validated_at_generation: true },
+    metrics: {
+      scheduled_count: 1,
+      unscheduled_count: 0,
+      total_trip_count: 1,
+      coverage_percent: 100,
+      total_appointment_lateness_seconds: 0,
+      max_appointment_lateness_seconds: 0,
+      late_trip_count: 0,
+      vehicles_used_count: 1,
+      drivers_used_count: 1,
+      total_assignment_elapsed_seconds: 1800,
+    },
+    approval: null,
+    exports: [],
+    lineage: null,
+    routing_snapshot: {
+      routing_snapshot_id: "44444444-4444-4444-4444-444444444444",
+      routing_snapshot_fingerprint: "routing-fingerprint-a",
+      routing_snapshot_schema_version: "v1",
+      provider_name: "google-routes",
+      provider_version: "google-routes-v1",
+      routing_mode: "TRAFFIC_UNAWARE",
+      leg_count: 2,
+      unavailable_leg_count: 0,
+      resolved_at: "2026-09-01T12:00:01+00:00",
+    },
+    audit_events: [
+      {
+        event_id: "55555555-5555-5555-5555-555555555555",
+        event_type: "schedule_generate_succeeded",
+        occurred_at: "2026-09-01T12:00:01+00:00",
+        correlation_id: base.metadata.correlation_id,
+        outcome: "success",
+        error_code: null,
+      },
+    ],
+    ...overrides,
+  };
+}
+
+export function proposalSummary(overrides: Partial<ProposalSummaryDTO> = {}): ProposalSummaryDTO {
+  return {
+    proposal_id: "22222222-2222-2222-2222-222222222222",
+    proposal_version: 1,
+    kind: "generated",
+    created_at: "2026-09-01T12:00:00+00:00",
+    operating_day: "2026-09-01",
+    objective_set: "dispatch-scheduling-so1-so2-v1",
+    input_fingerprint: "input-fingerprint-abc",
+    proposal_fingerprint: "proposal-fingerprint-def",
+    routing_snapshot_fingerprint: "routing-fingerprint-a",
+    provider_name: "google-routes",
+    provider_version: "google-routes-v1",
+    routing_mode: "TRAFFIC_UNAWARE",
+    scheduled_count: 1,
+    unscheduled_count: 0,
+    total_trip_count: 1,
+    approval_status: "not_approved",
+    approval_id: null,
     ...overrides,
   };
 }
