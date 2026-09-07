@@ -145,7 +145,9 @@ proposal (canonical consumed legs, provider identity via the additive
 the proposal; historical replay as a service + developer CLI only (never a live provider; legacy
 rows are `ROUTING_SNAPSHOT_UNAVAILABLE`); read-only `GET /v1/schedules/{proposal_id}` and bounded
 `GET /v1/schedules`. `input_fingerprint`/`proposal_fingerprint`/approval binding unchanged; no
-frontend change; no access control. See `docs/PROJECT_DECISIONS.md`'s "Proposal history" section.
+access control. Its frontend follow-up adds a Previous proposals panel, Reopen from the
+persisted `GET` record, and `?proposal=<id>` URL addressing (refresh/direct link re-fetch by id,
+zero generation calls, no browser storage of operational data). See `docs/PROJECT_DECISIONS.md`'s "Proposal history" section.
 `docs/BUILD_PLAN.md`'s active build-plan stage is now `pilot`. Do not begin that stage or any
 later one without its own approved spec.
 

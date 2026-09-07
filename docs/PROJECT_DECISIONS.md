@@ -1044,6 +1044,12 @@ planning. These decisions are binding unless a human explicitly changes this fil
       "section": "Proposal history",
       "decision": "No apps/web change in the proposal-history stage. apps/api/openapi.json was regenerated (it documents the new GET routes); apps/web/src/lib/api/types.ts was deliberately not regenerated so the frontend stays byte-identical until the history/reopen UI slice is separately approved.",
       "rationale": "Approved stage boundary: finish and validate snapshot persistence, replay, GET-by-id and the bounded list first, then propose the minimal UI slice on its own."
+    },
+    {
+      "id": "proposal-history-frontend-reopen",
+      "section": "Proposal history",
+      "decision": "Supersedes proposal-history-frontend-deferred once the backend stage was validated: apps/web gains the smallest slice that makes persisted proposals usable across refresh/restart. Regenerated API types (pnpm gen:api-types, additive only); typed listProposals/getProposal clients over the existing apiRequest boundary; a Previous proposals card rendering the backend's newest-first summaries in the order returned with a Reopen action; reopen places the exact GET-by-id record (field-by-field projection) into the existing proposal view and seeds approval state from the persisted approval; a Stored proposal facts block (created, metrics, routing-snapshot summary or 'Historical routing snapshot unavailable', lineage, exports; never individual legs); the inspected proposal is named as ?proposal=<id> via the History API on the existing single page (useSyncExternalStore), and refresh, direct links and back/forward re-fetch it by id. Unknown/malformed ids show Proposal not found with Back to workspace. No localStorage/sessionStorage/IndexedDB of operational data (static test). No new routing framework, search, filter, sort, cursor, charts, CRUD, redesign, or access control. Approval, export, override and comparison semantics unchanged; the existing components are reused unmodified. History and reopen errors are isolated from the import/generate panels.",
+      "rationale": "The objective was one persistent workspace, not a history app: a user can generate, refresh or reopen the browser, find the persisted proposal, and continue reviewing the exact stored proposal without recomputation. Reopen being GET-only (proven by the refresh-hydration test and by the browser network log in manual verification) is what makes a reopened proposal historical persisted truth."
     }
   ]
 }
@@ -2547,3 +2553,19 @@ frontend calls the existing, separate POST /v1/schedules/compare
 - Frontend regression only (no frontend change): 52/52 Vitest tests pass.
 - Live Google Routes: not run and not required by this stage; every test uses deterministic
   providers. The 2026-09-04 and 2026-09-07 baseline records are unchanged.
+
+### Frontend reopen (follow-up stage, 2026-09-07)
+
+- Built as recorded in `docs/specs/proposal-history.md` section 12 (decision
+  `proposal-history-frontend-reopen`). Files: `apps/web/src/lib/api/proposals.ts`,
+  `src/lib/state/useProposalUrl.ts`, `src/components/workspace/ProposalHistory.tsx`,
+  `src/components/workspace/StoredProposalFacts.tsx`; edits to `src/types/workspace.ts`,
+  `src/lib/state/WorkspaceContext.tsx`, `src/lib/state/useWorkspace.ts`,
+  `src/components/workspace/Workspace.tsx`, `src/components/ui/Table.tsx` (row attributes
+  forwarded), regenerated `src/lib/api/types.ts`.
+- Measured evidence: frontend 76/76 Vitest tests pass (up from 52/52; 24 new across
+  `WorkspaceHistory`, `ProposalHistory`, `lib/proposals`, and a static no-browser-storage
+  check); `tsc --noEmit` and ESLint clean. Backend unchanged: `ruff format --check`,
+  `ruff check`, `mypy --strict` clean; `tests/api` 162 passed; routing-snapshot, replay,
+  travel and canonical-fingerprint suites green. Manual browser verification against real HTTP
+  servers with the synthetic provider is recorded in the spec's section 12; no Google call.

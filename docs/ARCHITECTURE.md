@@ -115,8 +115,9 @@ approval binding are unchanged. See `docs/PROJECT_DECISIONS.md`'s "Proposal hist
 A production vendor connector, a *connected* outbound write-back adapter, an operational-readiness/routing-freshness gate, agent tool interface, or MCP server does not exist
 yet, and no authenticated caller identity exists (every audit record's, including `manual_overrides`
 rows', `actor_id` is `NULL`). The operator frontend (`apps/web`) exists but is intentionally
-minimal: no route-per-step navigation, no proposal history/reopen UI (the backend `GET` retrieval
-routes exist; the UI slice is proposed separately), and no general in-app editing
+minimal: no route-per-step navigation (a persisted proposal is addressed as `?proposal=<id>` on
+the single page and reopened from `GET` by id; a Previous proposals panel lists persisted
+summaries), and no general in-app editing
 capability beyond the now-complete nine-type manual-overrides workflow. The approved architecture
 below defines how those later stages fit around the implemented
 core; it does not authorize implementing them out of checklist order.

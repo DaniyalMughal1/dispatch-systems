@@ -677,27 +677,61 @@ cd apps/api && uv run python scripts/replay_proposal.py <proposal_id>
 
 No live Google run is required by any test in this stage.
 
-## 12. Frontend — DEFERRED (approved decision), to be proposed separately
+## 12. Frontend — history + reopen slice (approved and implemented 2026-09-07 as the follow-up
+stage "Frontend proposal history + reopen")
 
-`docs/BUILD_PLAN.md` and `docs/specs/frontend.md` §17 both list a proposal-history UI as out of
-scope pending its own approval, and the stage approval explicitly defers it until routing
-snapshot persistence, historical replay, `GET`-by-id, and the bounded list are finished and
-validated. Nothing under `apps/web/` changes in this stage. The minimal slice below is recorded
-so the follow-up proposal starts from the same shape:
+Deferred at the backend stage's approval (D11), then approved separately as the smallest slice
+that makes persisted proposals usable across a browser refresh or restart. Built exactly as
+recorded here; nothing else in `apps/web` changed.
 
-- `apps/web/src/lib/api/proposals.ts`: `listProposals()`, `getProposal(id)` typed clients.
-- A "Previous proposals" panel (list of `ProposalSummaryDTO`: day, created, kind, counts,
-  approval badge, provider) with a "Reopen" action that loads `ProposalDetailResponseDTO` into
-  the existing `WorkspaceState.proposals` + `inspectedProposalId`, reusing `ProposalTabs`,
-  `ScheduleView`, `UnscheduledView`, `ApprovalPanel`, `ExportPanel` unchanged.
-- URL carries `?proposal=<id>` so a refresh reopens the same proposal via `GET` — no
-  `localStorage`/`sessionStorage` of operational data (frontend Q7 stays honoured).
-- Reopening does not restore `currentSchedulingRequest`/`importResult`; "Simulate change" on a
-  reopened proposal already works from the server-side baseline (`/overrides/simulate` loads it).
-- Vitest coverage: list renders, reopen loads detail, refresh with `?proposal=` reopens, unknown
-  id shows the existing error treatment.
+- `apps/web/src/lib/api/proposals.ts`: `listProposals()` (bounded `GET /v1/schedules`) and
+  `getProposal(id)` (`GET /v1/schedules/{id}`) over the existing `apiRequest` boundary, using the
+  regenerated generated types (`pnpm gen:api-types`, additive diff only).
+- **Previous proposals** card at the end of the single workspace page: the backend's
+  newest-first summaries rendered in the order returned (operating day, created, kind,
+  scheduled/unresolved counts, approval status, provider), with a **Reopen** action per row and a
+  "Current" marker on the inspected one. Empty, loading, truncated, and error states; the error
+  is isolated from the import/generate panels and retryable. No search, filter, sort, charts, or
+  entity CRUD.
+- **Reopen** = `GET /v1/schedules/{id}` and nothing else. The detail record is projected
+  field-by-field into the existing `ScheduleProposalResponseDTO` shape the workspace already
+  renders (assignments, exceptions, explanations, `ApprovalPanel`, `ExportPanel`,
+  `OverrideForm`, `ComparisonPicker` all unchanged), its persisted approval seeds the approval
+  state, and a **Stored proposal** facts block shows created time, metrics, routing-snapshot
+  summary (or "Historical routing snapshot unavailable" for pre-migration rows), override
+  lineage, and export relationship. Individual routing legs are never shown. After an approval
+  or export of a reopened proposal the record is silently re-read so the displayed facts stay
+  persisted truth.
+- **URL-addressable proposals**: the inspected proposal is named as `?proposal=<id>` via the
+  History API on the existing page (`useProposalUrl`, `useSyncExternalStore`; no new routing
+  framework). Selecting, generating, or reopening pushes the URL; refresh, direct links, and
+  back/forward re-read it and fetch the persisted record if not already held. Only the
+  identifier is in the URL; no operational data is written to `localStorage`/`sessionStorage`/
+  IndexedDB (pinned by a static test).
+- **Failure states**: unknown or malformed ids show "Proposal not found" with a "Back to
+  workspace" action that clears the URL; a backend outage shows "The proposal could not be
+  loaded"; neither generates a replacement.
+- **Tests** (`tests/components/WorkspaceHistory.test.tsx`, `ProposalHistory.test.tsx`,
+  `tests/lib/proposals.test.ts`, static checks): the core refresh-hydration acceptance test
+  (proposal generated -> URL carries its id -> fresh tree -> `GET` by id -> same assignments,
+  exceptions, metrics -> zero generation calls), plus ordering, Reopen, direct URL load,
+  back/forward, 404, malformed id, backend unavailable, legacy without snapshot,
+  unresolved-trip proposal, approved proposal with export state, reopen -> approve -> export
+  with the stored fingerprints, comparison from a reopened baseline, empty/loading/error
+  history, and no browser storage.
+- **Manual verification** (2026-09-07, real HTTP servers: the FastAPI app behind Next.js's
+  `/api` rewrite with the SYNTHETIC `SampleTravelTimeProvider` injected through the same
+  dependency-override mechanism the test suite uses, a throwaway SQLite database migrated to
+  `0005`, the `pilot` CSV bundle, driven with the gstack headless browser): generate -> URL
+  gains the id -> reload -> the same 22/1/23 proposal reopens from `GET` only (browser network
+  log: `GET /v1/schedules?limit=50` and `GET /v1/schedules/{id}`, no POST; database still one
+  proposal, one 393-leg snapshot) -> re-import, simulate -> Previous proposals lists both,
+  newest first -> Reopen the older one -> identical facts -> approve -> reload -> approval
+  persists -> export -> reload -> "Exported 1 time" -> Back returns to the simulation -> a
+  random `?proposal=` id shows "Proposal not found" and "Back to workspace" clears it. No
+  Google call was made.
 
-Not proposed: redesign, route-per-step, search, deletion, editing.
+Not built: redesign, route-per-step, search, deletion, editing, access control.
 
 ## Approved decisions (record)
 
@@ -743,8 +777,9 @@ Not proposed: redesign, route-per-step, search, deletion, editing.
   section 7: persisted facts only, no optimization, no provider call, no database write, no
   audit mutation on read. Detail DTO excludes individual legs. List supports `operating_day` +
   bounded `limit` with `truncated`; no filtering/sort DSL, search, cursor, or entity CRUD.
-- **D11 — Frontend deferred.** No `apps/web/` change; the minimal reopen slice is proposed
-  separately after this stage is validated.
+- **D11 — Frontend deferred at this stage**, then approved and built as the follow-up
+  "Frontend proposal history + reopen" stage (section 12). The backend stage itself made no
+  `apps/web/` change.
 - **D12 — Access control out of scope.** No organizations, API keys, auth, roles, or tenant
   scoping; `actor_id` stays `NULL`.
 
