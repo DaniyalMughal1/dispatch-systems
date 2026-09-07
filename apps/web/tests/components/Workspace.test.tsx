@@ -9,6 +9,7 @@ import { ApiError, NetworkUnavailableError } from "@/lib/api/errors";
 import { downloadExportBundle, exportSchedule } from "@/lib/api/exports";
 import { importCsvBundle } from "@/lib/api/imports";
 import { simulateManualOverride } from "@/lib/api/overrides";
+import { listProposals } from "@/lib/api/proposals";
 import { compareSchedules, generateSchedule, simulateSchedule } from "@/lib/api/schedules";
 import { WorkspaceProvider } from "@/lib/state/WorkspaceContext";
 
@@ -32,6 +33,10 @@ vi.mock("@/lib/api/schedules", () => ({
 }));
 vi.mock("@/lib/api/overrides", () => ({
   simulateManualOverride: vi.fn(),
+}));
+vi.mock("@/lib/api/proposals", () => ({
+  listProposals: vi.fn().mockResolvedValue({ proposals: [], limit: 50, truncated: false }),
+  getProposal: vi.fn(),
 }));
 
 function renderWorkspace() {
@@ -57,6 +62,8 @@ async function fillRequiredSlotsAndImport() {
 
 afterEach(() => {
   vi.clearAllMocks();
+  vi.mocked(listProposals).mockResolvedValue({ proposals: [], limit: 50, truncated: false });
+  window.history.replaceState(null, "", "/");
 });
 
 describe("Workspace integration (docs/specs/frontend.md section 18, 32-item list)", () => {

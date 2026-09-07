@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render } from "@testing-library/react";
 import { axe } from "jest-axe";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { ComparisonView } from "@/components/workspace/ComparisonView";
 import { ImportErrorTable } from "@/components/workspace/ImportErrorTable";
@@ -10,6 +10,11 @@ import { Workspace } from "@/components/workspace/Workspace";
 import { WorkspaceProvider } from "@/lib/state/WorkspaceContext";
 
 import { comparison, csvImportFailure, proposal } from "./fixtures";
+
+vi.mock("@/lib/api/proposals", () => ({
+  listProposals: vi.fn().mockResolvedValue({ proposals: [], limit: 50, truncated: false }),
+  getProposal: vi.fn(),
+}));
 
 function renderWithProviders(ui: React.ReactElement) {
   const client = new QueryClient();

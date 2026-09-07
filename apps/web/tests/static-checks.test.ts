@@ -53,6 +53,19 @@ describe("static checks (docs/specs/frontend.md section 18, test-list items 22-2
     }
   });
 
+  it("no browser-storage persistence of operational data (docs/specs/proposal-history.md section 12)", () => {
+    // A persisted proposal is recovered after refresh by re-fetching it from the backend by the
+    // id in the URL -- never by mirroring proposal payloads into localStorage/sessionStorage.
+    // Comments may (and do) mention these APIs to say they are not used; only code counts.
+    const stripComments = (source: string) => source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+    for (const file of sourceFiles) {
+      const content = stripComments(readFileSync(file, "utf-8"));
+      expect(content, `${file} uses localStorage`).not.toMatch(/\blocalStorage\b/);
+      expect(content, `${file} uses sessionStorage`).not.toMatch(/\bsessionStorage\b/);
+      expect(content, `${file} uses IndexedDB`).not.toMatch(/\bindexedDB\b/);
+    }
+  });
+
   it("no dangerouslySetInnerHTML anywhere in the frontend", () => {
     for (const file of sourceFiles) {
       const content = readFileSync(file, "utf-8");
