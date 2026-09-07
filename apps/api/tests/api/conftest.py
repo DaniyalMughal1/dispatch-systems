@@ -5,7 +5,7 @@ hand-written CREATE TABLE script) and a fake, network-free TravelTimeProvider in
 FastAPI's dependency-override mechanism -- no test in this suite makes a real network call.
 """
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from dispatch_api.api import create_app
 from dispatch_api.api.dependencies import get_db_session, get_travel_time_provider
 from dispatch_api.api.persistence.session import build_engine, build_session_factory
+from dispatch_api.travel import TravelTimeProvider
 from tests.fakes import FakeTravelTimeProvider
 
 _MIGRATIONS_DIR = Path(__file__).resolve().parents[2] / "migrations"
@@ -60,6 +61,39 @@ def client(migrated_session_factory: sessionmaker[Session]) -> Iterator[TestClie
     # re-raising the original exception for the test process to see.
     with TestClient(app, raise_server_exceptions=False) as test_client:
         yield test_client
+
+
+@pytest.fixture
+def client_factory(
+    migrated_session_factory: sessionmaker[Session],
+) -> Iterator[Callable[[TravelTimeProvider], TestClient]]:
+    """Builds a client over the same migrated database with a caller-chosen travel provider --
+    for tests that need a specific provider (unavailable legs, drifted durations, an undescribed
+    provider) rather than the default FakeTravelTimeProvider. Every client shares one database,
+    so a proposal generated through one client is visible through the next."""
+    opened: list[TestClient] = []
+
+    def _get_db_session() -> Iterator[Session]:
+        session = migrated_session_factory()
+        try:
+            yield session
+        finally:
+            session.close()
+
+    def _make(provider: TravelTimeProvider) -> TestClient:
+        app = create_app()
+        app.dependency_overrides[get_db_session] = _get_db_session
+        app.dependency_overrides[get_travel_time_provider] = lambda: provider
+        test_client = TestClient(app, raise_server_exceptions=False)
+        test_client.__enter__()
+        opened.append(test_client)
+        return test_client
+
+    try:
+        yield _make
+    finally:
+        for test_client in opened:
+            test_client.__exit__(None, None, None)
 
 
 @pytest.fixture

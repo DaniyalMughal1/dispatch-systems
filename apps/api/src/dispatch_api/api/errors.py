@@ -235,6 +235,36 @@ def export_persistence_failed(*, correlation_id: str) -> ApiError:
     )
 
 
+def travel_provider_unidentified(*, correlation_id: str) -> ApiError:
+    """docs/specs/proposal-history.md decision D4: the injected travel provider cannot describe
+    itself, so no truthful routing snapshot can be recorded. Raised before any scheduling work;
+    nothing is persisted."""
+    return ApiError(
+        status_code=500,
+        code="TRAVEL_PROVIDER_UNIDENTIFIED",
+        message=(
+            "the configured travel provider does not report its identity; a proposal cannot be "
+            "persisted without a truthful routing snapshot"
+        ),
+        correlation_id=correlation_id,
+    )
+
+
+def routing_snapshot_inconsistent(*, correlation_id: str) -> ApiError:
+    """docs/specs/proposal-history.md section 3.3: the same leg was observed with conflicting
+    outcomes during one generation, so no single snapshot reproduces what the core consumed.
+    The computed result is discarded; nothing is persisted."""
+    return ApiError(
+        status_code=500,
+        code="ROUTING_SNAPSHOT_INCONSISTENT",
+        message=(
+            "travel estimates were inconsistent during this generation; the proposal was "
+            "discarded rather than persisted without a reproducible routing snapshot"
+        ),
+        correlation_id=correlation_id,
+    )
+
+
 def persistence_failed(*, correlation_id: str) -> ApiError:
     return ApiError(
         status_code=500,

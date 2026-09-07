@@ -16,6 +16,12 @@ from sqlalchemy.orm import Session
 from dispatch_api.services.comparison import compare_proposals
 from dispatch_api.services.errors import ApplicationServiceError
 from dispatch_api.services.fingerprint import FINGERPRINT_SCHEMA_VERSION, compute_input_fingerprint
+from dispatch_api.services.routing_snapshot import (
+    RoutingSnapshotInconsistentError,
+    TravelProviderUnidentifiedError,
+    now_utc,
+    record_travel,
+)
 from dispatch_api.services.scheduling import generate_schedule, simulate_schedule
 from dispatch_api.services.types import (
     CorrelationId,
@@ -47,6 +53,8 @@ from ..errors import (
     persistence_failed,
     proposal_not_found,
     request_schema_invalid,
+    routing_snapshot_inconsistent,
+    travel_provider_unidentified,
 )
 from ..persistence.repository import (
     IdempotencyConflict,
@@ -55,6 +63,7 @@ from ..persistence.repository import (
     get_settled_idempotency_record,
     insert_audit_event,
     insert_proposal,
+    insert_routing_snapshot,
     settle_idempotency_key,
     upsert_scheduling_request,
 )
@@ -126,8 +135,24 @@ def _service_call(
         correlation_id=CorrelationId(header_correlation_id) if header_correlation_id else None,
     )
 
+    # docs/specs/proposal-history.md section 3.3: every travel fact the deterministic core
+    # consumes passes through this recorder so the proposal's routing snapshot is exactly what
+    # was used -- never re-fetched, never assumed. Fails closed before any scheduling work if
+    # the provider cannot describe itself (decision D4).
     try:
-        result = service_fn(command, provider)
+        recorder = record_travel(provider)
+    except TravelProviderUnidentifiedError as exc:
+        error = travel_provider_unidentified(correlation_id=fallback_correlation_id)
+        _best_effort_failure_audit(
+            session,
+            correlation_id=fallback_correlation_id,
+            event_type=f"schedule_{operation_verb}_failed",
+            error_code=error.code,
+        )
+        raise error from exc
+
+    try:
+        result = service_fn(command, recorder)
     except ApplicationServiceError as exc:
         error = map_application_service_error(exc, correlation_id=str(exc.correlation_id))
         _best_effort_failure_audit(
@@ -137,6 +162,19 @@ def _service_call(
             error_code=error.code,
         )
         raise error from exc
+
+    try:
+        routing_snapshot = recorder.snapshot()
+    except RoutingSnapshotInconsistentError as exc:
+        error = routing_snapshot_inconsistent(correlation_id=str(result.metadata.correlation_id))
+        _best_effort_failure_audit(
+            session,
+            correlation_id=str(result.metadata.correlation_id),
+            event_type=f"schedule_{operation_verb}_failed",
+            error_code=error.code,
+        )
+        raise error from exc
+    routing_snapshot_resolved_at = now_utc()
 
     proposal_id = uuid.uuid4()
     response_dto = schedule_proposal_response(
@@ -161,6 +199,15 @@ def _service_call(
             correlation_id=str(result.metadata.correlation_id),
             canonical_schedule_json=schedule_result_to_canonical_json(result.schedule),
             canonical_explanation_json=explanation_to_canonical_json(result.explanation),
+        )
+        # Same transaction as the proposal (decision D6): if this write fails, the proposal
+        # is rolled back too and the client gets PERSISTENCE_FAILED, never 201.
+        insert_routing_snapshot(
+            session,
+            routing_snapshot_id=uuid.uuid4(),
+            proposal_id=proposal_id,
+            snapshot=routing_snapshot,
+            resolved_at=routing_snapshot_resolved_at,
         )
         insert_audit_event(
             session,

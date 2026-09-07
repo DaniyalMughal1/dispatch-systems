@@ -22,6 +22,12 @@ from dispatch_api.overrides import OverrideChange, OverrideStructuralError, appl
 from dispatch_api.services.canonical import canonicalize, sha256_hex
 from dispatch_api.services.errors import ApplicationServiceError, InvalidScheduleCommandError
 from dispatch_api.services.fingerprint import FINGERPRINT_SCHEMA_VERSION
+from dispatch_api.services.routing_snapshot import (
+    RoutingSnapshotInconsistentError,
+    TravelProviderUnidentifiedError,
+    now_utc,
+    record_travel,
+)
 from dispatch_api.services.scheduling import simulate_schedule
 from dispatch_api.services.types import CorrelationId, ScheduleCommand
 from dispatch_api.travel import TravelTimeProvider
@@ -53,6 +59,8 @@ from ..errors import (
     override_invalid,
     override_target_not_found,
     persistence_failed,
+    routing_snapshot_inconsistent,
+    travel_provider_unidentified,
 )
 from ..persistence.repository import (
     IdempotencyConflict,
@@ -63,6 +71,7 @@ from ..persistence.repository import (
     insert_audit_event,
     insert_manual_override,
     insert_proposal,
+    insert_routing_snapshot,
     settle_idempotency_key,
     upsert_scheduling_request,
 )
@@ -230,8 +239,22 @@ def simulate_manual_override_endpoint(
         request=application_result.derived_request,
         correlation_id=CorrelationId(header_correlation_id) if header_correlation_id else None,
     )
+    # docs/specs/proposal-history.md decision D6: an override-derived proposal is a proposal-
+    # creation path too, so it records and persists its own routing snapshot exactly like
+    # /generate and /simulate do.
     try:
-        result = simulate_schedule(command, provider)
+        recorder = record_travel(provider)
+    except TravelProviderUnidentifiedError as exc:
+        error = travel_provider_unidentified(correlation_id=fallback_correlation_id)
+        _best_effort_failure_audit(
+            session,
+            correlation_id=fallback_correlation_id,
+            error_code=error.code,
+            proposal_id=proposal_id,
+        )
+        raise error from exc
+    try:
+        result = simulate_schedule(command, recorder)
     except ApplicationServiceError as exc:
         correlation_id = str(exc.correlation_id)
         if isinstance(exc, InvalidScheduleCommandError):
@@ -244,6 +267,19 @@ def simulate_manual_override_endpoint(
             session, correlation_id=correlation_id, error_code=error.code, proposal_id=proposal_id
         )
         raise error from exc
+
+    try:
+        routing_snapshot = recorder.snapshot()
+    except RoutingSnapshotInconsistentError as exc:
+        error = routing_snapshot_inconsistent(correlation_id=str(result.metadata.correlation_id))
+        _best_effort_failure_audit(
+            session,
+            correlation_id=str(result.metadata.correlation_id),
+            error_code=error.code,
+            proposal_id=proposal_id,
+        )
+        raise error from exc
+    routing_snapshot_resolved_at = now_utc()
 
     simulation_proposal_id = uuid.uuid4()
     override_id = uuid.uuid4()
@@ -278,6 +314,13 @@ def simulate_manual_override_endpoint(
             correlation_id=str(result.metadata.correlation_id),
             canonical_schedule_json=schedule_result_to_canonical_json(result.schedule),
             canonical_explanation_json=explanation_to_canonical_json(result.explanation),
+        )
+        insert_routing_snapshot(
+            session,
+            routing_snapshot_id=uuid.uuid4(),
+            proposal_id=simulation_proposal_id,
+            snapshot=routing_snapshot,
+            resolved_at=routing_snapshot_resolved_at,
         )
         insert_manual_override(
             session,
