@@ -1,4 +1,4 @@
-import type { ReactNode, TdHTMLAttributes, ThHTMLAttributes } from "react";
+import type { HTMLAttributes, ReactNode, TdHTMLAttributes, ThHTMLAttributes } from "react";
 
 /** Real <table> markup throughout -- never a <div> grid -- so screen readers announce row/column
  * context correctly (docs/specs/frontend.md section 15). */
@@ -29,8 +29,8 @@ export function Tbody({ children }: { children: ReactNode }) {
   return <tbody className="divide-y divide-ink-100">{children}</tbody>;
 }
 
-export function Tr({ children }: { children: ReactNode }) {
-  return <tr>{children}</tr>;
+export function Tr({ children, ...props }: HTMLAttributes<HTMLTableRowElement>) {
+  return <tr {...props}>{children}</tr>;
 }
 
 export function Td({ children, ...props }: TdHTMLAttributes<HTMLTableCellElement>) {

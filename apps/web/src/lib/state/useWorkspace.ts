@@ -9,6 +9,7 @@ import { downloadExportBundle, exportSchedule, type ExportRequestDTO } from "@/l
 import { compareSchedules, generateSchedule, simulateSchedule } from "@/lib/api/schedules";
 import { importCsvBundle, type CsvFileSelection } from "@/lib/api/imports";
 import { simulateManualOverride, type ManualOverrideRequestDTO } from "@/lib/api/overrides";
+import { getProposal, listProposals } from "@/lib/api/proposals";
 import type { ApiErrorInfo } from "@/types/workspace";
 
 import { WorkspaceDispatchContext, WorkspaceStateContext } from "./WorkspaceContext";
@@ -34,6 +35,33 @@ export function useWorkspace() {
     throw new Error("useWorkspace must be used within a WorkspaceProvider");
   }
 
+  // Read-only history (docs/specs/proposal-history.md section 12): GET /v1/schedules only.
+  // Refreshed after every operation that creates or approves a proposal so the list reflects
+  // persisted facts; never consulted for anything but display.
+  const historyMutation = useMutation({
+    mutationFn: () => listProposals(),
+    onMutate: () => dispatch({ type: "HISTORY_START" }),
+    onSuccess: (result) => dispatch({ type: "HISTORY_SUCCESS", result }),
+    onError: (error) => dispatch({ type: "HISTORY_ERROR", error: toErrorInfo(error) }),
+  });
+
+  // Reopen = GET /v1/schedules/{id} and nothing else: no generate, no simulate, no compare, no
+  // reconstruction from current input state. The response is historical persisted truth.
+  const reopenMutation = useMutation({
+    mutationFn: (proposalId: string) => getProposal(proposalId),
+    onMutate: (proposalId) => dispatch({ type: "REOPEN_START", proposalId }),
+    onSuccess: (detail) => dispatch({ type: "REOPEN_SUCCESS", detail }),
+    onError: (error, proposalId) =>
+      dispatch({ type: "REOPEN_ERROR", proposalId, error: toErrorInfo(error) }),
+  });
+
+  // Silent re-read of an already-reopened proposal's persisted record (after an approval or
+  // export changed it server-side) so the displayed approval/export facts stay persisted truth.
+  const refreshDetailMutation = useMutation({
+    mutationFn: (proposalId: string) => getProposal(proposalId),
+    onSuccess: (detail) => dispatch({ type: "DETAIL_REFRESHED", detail }),
+  });
+
   const importMutation = useMutation({
     mutationFn: (files: CsvFileSelection) => importCsvBundle(files),
     onMutate: () => dispatch({ type: "IMPORT_START" }),
@@ -49,7 +77,10 @@ export function useWorkspace() {
       return generateSchedule(state.currentSchedulingRequest);
     },
     onMutate: () => dispatch({ type: "GENERATE_START" }),
-    onSuccess: (proposal) => dispatch({ type: "GENERATE_SUCCESS", proposal }),
+    onSuccess: (proposal) => {
+      dispatch({ type: "GENERATE_SUCCESS", proposal });
+      historyMutation.mutate();
+    },
     onError: (error) => dispatch({ type: "GENERATE_ERROR", error: toErrorInfo(error) }),
   });
 
@@ -61,7 +92,10 @@ export function useWorkspace() {
       return simulateSchedule(state.currentSchedulingRequest);
     },
     onMutate: () => dispatch({ type: "SIMULATE_START" }),
-    onSuccess: (proposal) => dispatch({ type: "SIMULATE_SUCCESS", proposal }),
+    onSuccess: (proposal) => {
+      dispatch({ type: "SIMULATE_SUCCESS", proposal });
+      historyMutation.mutate();
+    },
     onError: (error) => dispatch({ type: "SIMULATE_ERROR", error: toErrorInfo(error) }),
   });
 
@@ -94,6 +128,7 @@ export function useWorkspace() {
         baselineProposalId: result.baseline_proposal_id,
         candidateProposalId: result.simulation_proposal.proposal_id,
       });
+      historyMutation.mutate();
     },
     onError: (error) => dispatch({ type: "OVERRIDE_ERROR", error: toErrorInfo(error) }),
   });
@@ -105,7 +140,13 @@ export function useWorkspace() {
       idempotencyKey: string;
     }) => approveProposal(args.proposalId, args.request, args.idempotencyKey),
     onMutate: () => dispatch({ type: "APPROVE_START" }),
-    onSuccess: (approval) => dispatch({ type: "APPROVE_SUCCESS", approval }),
+    onSuccess: (approval) => {
+      dispatch({ type: "APPROVE_SUCCESS", approval });
+      historyMutation.mutate();
+      if (state.proposalDetails[approval.proposal_id]) {
+        refreshDetailMutation.mutate(approval.proposal_id);
+      }
+    },
     onError: (error) => dispatch({ type: "APPROVE_ERROR", error: toErrorInfo(error) }),
   });
 
@@ -119,7 +160,12 @@ export function useWorkspace() {
       downloadExportBundle(bundle);
     },
     onMutate: () => dispatch({ type: "EXPORT_START" }),
-    onSuccess: () => dispatch({ type: "EXPORT_SUCCESS" }),
+    onSuccess: (_result, args) => {
+      dispatch({ type: "EXPORT_SUCCESS" });
+      if (state.proposalDetails[args.proposalId]) {
+        refreshDetailMutation.mutate(args.proposalId);
+      }
+    },
     onError: (error) => dispatch({ type: "EXPORT_ERROR", error: toErrorInfo(error) }),
   });
 
@@ -139,9 +185,14 @@ export function useWorkspace() {
       selectInspected: (proposalId: string) => dispatch({ type: "SELECT_INSPECTED", proposalId }),
       selectBaseline: (proposalId: string | null) => dispatch({ type: "SELECT_BASELINE", proposalId }),
       selectCandidate: (proposalId: string | null) => dispatch({ type: "SELECT_CANDIDATE", proposalId }),
+      loadHistory: () => historyMutation.mutate(),
+      reopenProposal: (proposalId: string) => reopenMutation.mutate(proposalId),
+      dismissReopenError: () => dispatch({ type: "REOPEN_DISMISS" }),
     }),
     [
       state,
+      historyMutation,
+      reopenMutation,
       importMutation,
       generateMutation,
       simulateMutation,

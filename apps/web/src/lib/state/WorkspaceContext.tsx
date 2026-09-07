@@ -6,6 +6,7 @@ import { INITIAL_WORKSPACE_STATE, type ApiErrorInfo, type RequestStatus, type Wo
 import type { ApprovalResponseDTO } from "@/lib/api/approval";
 import type { CsvImportResponseDTO } from "@/lib/api/imports";
 import type { ManualOverrideResponseDTO } from "@/lib/api/overrides";
+import type { ProposalDetailResponseDTO, ProposalListResponseDTO } from "@/lib/api/proposals";
 import type { ProposalComparisonResponseDTO, ScheduleProposalResponseDTO } from "@/lib/api/schedules";
 
 export type WorkspaceAction =
@@ -32,7 +33,44 @@ export type WorkspaceAction =
   | { type: "EXPORT_ERROR"; error: ApiErrorInfo }
   | { type: "SELECT_INSPECTED"; proposalId: string }
   | { type: "SELECT_BASELINE"; proposalId: string | null }
-  | { type: "SELECT_CANDIDATE"; proposalId: string | null };
+  | { type: "SELECT_CANDIDATE"; proposalId: string | null }
+  | { type: "HISTORY_START" }
+  | { type: "HISTORY_SUCCESS"; result: ProposalListResponseDTO }
+  | { type: "HISTORY_ERROR"; error: ApiErrorInfo }
+  | { type: "REOPEN_START"; proposalId: string }
+  | { type: "REOPEN_SUCCESS"; detail: ProposalDetailResponseDTO }
+  | { type: "REOPEN_ERROR"; proposalId: string; error: ApiErrorInfo }
+  | { type: "REOPEN_DISMISS" }
+  | { type: "DETAIL_REFRESHED"; detail: ProposalDetailResponseDTO };
+
+/** The exact projection of a persisted proposal record onto the shape the existing workspace
+ * renders (docs/specs/proposal-history.md section 12). Field-by-field from the GET response --
+ * nothing regenerated, resimulated, or inferred client-side. */
+function proposalFromDetail(detail: ProposalDetailResponseDTO): ScheduleProposalResponseDTO {
+  return {
+    proposal_id: detail.proposal_id,
+    proposal_version: detail.proposal_version,
+    kind: detail.kind,
+    metadata: detail.metadata,
+    schedule: detail.schedule,
+    explanation: detail.explanation,
+  };
+}
+
+function withDetail(state: WorkspaceState, detail: ProposalDetailResponseDTO): WorkspaceState {
+  const proposal = proposalFromDetail(detail);
+  const held = state.proposals.some((p) => p.proposal_id === proposal.proposal_id);
+  return {
+    ...state,
+    proposals: held
+      ? state.proposals.map((p) => (p.proposal_id === proposal.proposal_id ? proposal : p))
+      : [...state.proposals, proposal],
+    approvals: detail.approval
+      ? { ...state.approvals, [detail.proposal_id]: detail.approval }
+      : state.approvals,
+    proposalDetails: { ...state.proposalDetails, [detail.proposal_id]: detail },
+  };
+}
 
 function setStatus(
   state: WorkspaceState,
@@ -121,6 +159,44 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
       return { ...state, baselineProposalId: action.proposalId };
     case "SELECT_CANDIDATE":
       return { ...state, candidateProposalId: action.proposalId };
+
+    case "HISTORY_START":
+      return setStatus(state, "history", "loading");
+    case "HISTORY_SUCCESS":
+      return {
+        ...setStatus(state, "history", "success"),
+        history: action.result.proposals,
+        historyTruncated: action.result.truncated,
+        historyError: null,
+      };
+    case "HISTORY_ERROR":
+      // Kept separate from lastError: a history load failing must never be mistaken for an
+      // error in the import/generate/approve panel the operator is actually working in.
+      return { ...setStatus(state, "history", "error"), historyError: action.error };
+
+    case "REOPEN_START":
+      return {
+        ...setStatus(state, "reopen", "loading"),
+        reopenTargetId: action.proposalId,
+        reopenError: null,
+      };
+    case "REOPEN_SUCCESS":
+      return {
+        ...setStatus(withDetail(state, action.detail), "reopen", "success"),
+        inspectedProposalId: action.detail.proposal_id,
+        reopenTargetId: action.detail.proposal_id,
+        reopenError: null,
+      };
+    case "REOPEN_ERROR":
+      return {
+        ...setStatus(state, "reopen", "error"),
+        reopenTargetId: action.proposalId,
+        reopenError: action.error,
+      };
+    case "REOPEN_DISMISS":
+      return { ...setStatus(state, "reopen", "idle"), reopenTargetId: null, reopenError: null };
+    case "DETAIL_REFRESHED":
+      return withDetail(state, action.detail);
 
     default:
       return state;
