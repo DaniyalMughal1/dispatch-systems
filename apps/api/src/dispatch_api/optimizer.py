@@ -24,6 +24,7 @@ model at all.
 import calendar
 import time
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
@@ -122,6 +123,14 @@ _LAST_DIAGNOSTICS: SolveDiagnostics | None = None
 """Diagnostics of the most recent schedule() call in this process (see SolveDiagnostics)."""
 
 
+_TEST_ONLY_DISABLE_MODEL_REDUCTION: bool = False
+"""Test-only switch that builds the unreduced model (no arc pruning, no symmetry breaking).
+NOT part of the public contract; exists solely for the differential harness in
+tests/corpus/test_differential.py, which proves the reduced model produces the same feasibility,
+objective values, validator result and explanations as the unreduced one. Production code must
+never set this."""
+
+
 class OptimizerInternalError(Exception):
     """Raised when the solver's own invariants are violated — a modeling bug,
     never a legitimate scheduling infeasibility. Scheduling infeasibility is
@@ -185,10 +194,12 @@ def schedule(
         candidate_pairings[vehicle_id].append(trip_id)
     diagnostics.statically_eligible_pairs = len(eligible_pairs)
 
-    arcs_by_pairing = _precompute_travel_arcs(
+    arcs_by_pairing, time_infeasible_trip_ids = _precompute_travel_arcs(
         trip_by_id,
         request.pairings,
         candidate_pairings,
+        driver_by_id,
+        vehicle_by_id,
         travel_time_provider,
         exceptions_by_trip,
         diagnostics,
@@ -211,7 +222,7 @@ def schedule(
         driver_by_id,
         vehicle_by_id,
         solved_sequences,
-        modeled_trip_ids,
+        modeled_trip_ids | time_infeasible_trip_ids,
         exceptions_by_trip,
         travel_time_provider,
     )
@@ -317,28 +328,116 @@ class _PairingArcs:
         self.between: dict[tuple[TripId, TripId], int] = {}
 
 
+def _pairing_window_seconds(
+    pairing: DriverVehiclePairing,
+    driver_by_id: dict[DriverId, Driver],
+    vehicle_by_id: dict[VehicleId, Vehicle],
+) -> tuple[int, int]:
+    """The pairing's usable window (HC11) in whole seconds, rounded inward exactly as
+    _build_pairing_circuits rounds it."""
+    driver = driver_by_id[pairing.driver_id]
+    vehicle = vehicle_by_id[pairing.vehicle_id]
+    window_start = max(driver.shift.start, vehicle.availability_window.start)
+    window_end = min(driver.shift.end, vehicle.availability_window.end)
+    return _ceil_seconds(window_start), _floor_seconds(window_end)
+
+
+@dataclass(frozen=True)
+class _CandidateBounds:
+    """Whole-second bounds every solution of the CP-SAT model satisfies for one (trip, pairing)
+    candidate whenever its assign literal is true -- derived only from constraints the model
+    itself imposes (pickup window HC6, dropoff window HC7, usable window HC11, the HC12 band
+    around nominal = pickup + dwell + own travel, and dropoff >= pickup). Each field is a
+    consequence of those constraints, never an assumption, so a candidate or arc that
+    contradicts them can be dropped without changing the model's feasible set.
+
+    `own_duration=None` yields the weaker bounds that hold before the own leg is known (own
+    travel >= 0), used only to avoid requesting travel estimates for arcs already provably
+    impossible.
+    """
+
+    pickup_lo: int
+    pickup_hi: int
+    dropoff_lo: int
+    dropoff_hi: int
+
+    @property
+    def feasible(self) -> bool:
+        return self.pickup_lo <= self.pickup_hi and self.dropoff_lo <= self.dropoff_hi
+
+
+def _candidate_bounds(
+    trip: Trip, window_start_seconds: int, window_end_seconds: int, own_duration: int | None
+) -> _CandidateBounds:
+    pickup_lo = max(_ceil_seconds(trip.pickup_window.start), window_start_seconds)
+    pickup_hi = min(_floor_seconds(trip.pickup_window.end), window_end_seconds)
+    dwell_seconds = (trip.dwell_time_minutes or 0) * 60
+    # Model: dropoff >= pickup + dwell + own - HC12_TOLERANCE_SECONDS and dropoff >= pickup.
+    # With own unknown (>= 0) the first bound is still valid with own = 0.
+    min_ride = max(0, dwell_seconds + (own_duration or 0) - HC12_TOLERANCE_SECONDS)
+    dropoff_hi = window_end_seconds
+    if trip.dropoff_window is not None:
+        dropoff_hi = min(dropoff_hi, _floor_seconds(trip.dropoff_window.end))
+    if own_duration is not None:
+        # Model: dropoff <= pickup + dwell + own + HC12_TOLERANCE_SECONDS.
+        dropoff_hi = min(
+            dropoff_hi, pickup_hi + dwell_seconds + own_duration + HC12_TOLERANCE_SECONDS
+        )
+    # pickup <= dropoff - min_ride follows from the dropoff lower bound above.
+    pickup_hi = min(pickup_hi, dropoff_hi - min_ride)
+    dropoff_lo = max(pickup_lo + min_ride, window_start_seconds)
+    if trip.dropoff_window is not None:
+        dropoff_lo = max(dropoff_lo, _ceil_seconds(trip.dropoff_window.start))
+    if own_duration is not None:
+        # Refine the dropoff upper bound with the refined pickup upper bound.
+        dropoff_hi = min(
+            dropoff_hi, pickup_hi + dwell_seconds + own_duration + HC12_TOLERANCE_SECONDS
+        )
+    return _CandidateBounds(pickup_lo, pickup_hi, dropoff_lo, dropoff_hi)
+
+
+def _between_arc_possible(
+    bounds_a: _CandidateBounds, bounds_b: _CandidateBounds, travel_seconds: int
+) -> bool:
+    """R3: an arc a -> b forces pickup_b >= dropoff_a + travel; with dropoff_a >= dropoff_lo(a)
+    and pickup_b <= pickup_hi(b) the arc is impossible when dropoff_lo(a) + travel > pickup_hi(b).
+    With `travel_seconds=0` this is the own-leg-free pre-check (travel >= 0)."""
+    return bounds_a.dropoff_lo + travel_seconds <= bounds_b.pickup_hi
+
+
 def _enumerate_travel_pairs(
     trip_by_id: dict[TripId, Trip],
     pairings: list[DriverVehiclePairing],
     candidate_pairings: dict[VehicleId, list[TripId]],
+    driver_by_id: dict[DriverId, Driver],
+    vehicle_by_id: dict[VehicleId, Vehicle],
 ) -> set[tuple[Location, Location]]:
-    """Enumerate every (origin, destination) Location pair _precompute_travel_arcs is about
-    to request -- own leg, depot_out, depot_in, and between-arcs -- mirroring that function's
-    loop structure exactly, computing nothing new and calling no travel provider. Used only
-    to warm a BatchTravelTimeProvider's cache before the real precompute pass runs
-    (docs/specs/travel-provider.md decision D5); a superset of what's strictly needed is
-    harmless here (e.g. before which own-legs actually resolve), since prefetch() is
-    best-effort and never fabricates a value for a pair it could not resolve.
-    """
+    """Enumerate every (origin, destination) Location pair _precompute_travel_arcs may request
+    -- own legs, depot legs, and the between-arcs that survive the own-leg-free pre-check R3'
+    (a superset of what is finally kept, never a subset) -- computing nothing new and calling
+    no travel provider. Used only to warm a BatchTravelTimeProvider's cache
+    (docs/specs/travel-provider.md decision D5)."""
     pairs: set[tuple[Location, Location]] = set()
+    reduce = not _TEST_ONLY_DISABLE_MODEL_REDUCTION
     for pairing in pairings:
         candidates = candidate_pairings.get(pairing.vehicle_id, [])
         if not candidates:
             continue
+        window_start, window_end = _pairing_window_seconds(pairing, driver_by_id, vehicle_by_id)
+        bounds = {
+            trip_id: _candidate_bounds(trip_by_id[trip_id], window_start, window_end, None)
+            for trip_id in candidates
+        }
+        for trip_id in candidates:
+            # Own legs are resolved for every candidate (their failures are part of the
+            # reported exception content), so they are always prefetched.
+            trip = trip_by_id[trip_id]
+            pairs.add((trip.pickup_location, trip.dropoff_location))
+        if reduce:
+            candidates = [t for t in candidates if bounds[t].feasible]
 
         for trip_id in candidates:
             trip = trip_by_id[trip_id]
-            pairs.add((trip.pickup_location, trip.dropoff_location))
             pairs.add((pairing.start_location, trip.pickup_location))
             if pairing.end_location is not None:
                 pairs.add((trip.dropoff_location, pairing.end_location))
@@ -347,6 +446,8 @@ def _enumerate_travel_pairs(
             trip_a = trip_by_id[trip_a_id]
             for trip_b_id in candidates:
                 if trip_a_id == trip_b_id:
+                    continue
+                if reduce and not _between_arc_possible(bounds[trip_a_id], bounds[trip_b_id], 0):
                     continue
                 trip_b = trip_by_id[trip_b_id]
                 pairs.add((trip_a.dropoff_location, trip_b.pickup_location))
@@ -358,17 +459,49 @@ def _precompute_travel_arcs(
     trip_by_id: dict[TripId, Trip],
     pairings: list[DriverVehiclePairing],
     candidate_pairings: dict[VehicleId, list[TripId]],
+    driver_by_id: dict[DriverId, Driver],
+    vehicle_by_id: dict[VehicleId, Vehicle],
     travel_time_provider: TravelTimeProvider,
     exceptions_by_trip: dict[TripId, list[ConstraintViolation]],
     diagnostics: SolveDiagnostics,
-) -> dict[VehicleId, _PairingArcs]:
+) -> tuple[dict[VehicleId, _PairingArcs], set[TripId]]:
+    """Resolve travel legs and build each pairing's arc set, applying the provably safe
+    reductions R0-R4 (each removes only candidates/arcs no HC-valid solution of the model can
+    use; see _CandidateBounds, _between_arc_possible and docs/STRESS_TEST_MATRIX.md).
+
+    Returns the arcs and the set of trip ids removed from a pairing purely by time bounds
+    (R0/R4); those trips count as "modeled" for exception reporting so the result is identical
+    to the unreduced model, where the solver itself would have found them infeasible.
+    """
+    reduce = not _TEST_ONLY_DISABLE_MODEL_REDUCTION
     if isinstance(travel_time_provider, BatchTravelTimeProvider):
         travel_time_provider.prefetch(
-            _enumerate_travel_pairs(trip_by_id, pairings, candidate_pairings)
+            _enumerate_travel_pairs(
+                trip_by_id, pairings, candidate_pairings, driver_by_id, vehicle_by_id
+            )
         )
 
+    def pruned(rule: str) -> None:
+        diagnostics.pruned[rule] = diagnostics.pruned.get(rule, 0) + 1
+
+    # Own legs first, once per trip (identical across pairings).
     own_leg_cache: dict[TripId, int | None] = {}
+    for pairing in pairings:
+        for trip_id in candidate_pairings.get(pairing.vehicle_id, []):
+            if trip_id in own_leg_cache:
+                continue
+            trip = trip_by_id[trip_id]
+            diagnostics.travel_lookups += 1
+            own_leg_cache[trip_id] = _resolve_duration(
+                trip.pickup_location,
+                trip.dropoff_location,
+                travel_time_provider,
+                trip,
+                exceptions_by_trip,
+            )
+
     arcs_by_pairing: dict[VehicleId, _PairingArcs] = {}
+    time_infeasible: set[TripId] = set()
 
     for pairing in pairings:
         candidates = candidate_pairings.get(pairing.vehicle_id, [])
@@ -376,23 +509,23 @@ def _precompute_travel_arcs(
             continue
         arcs = _PairingArcs()
         arcs_by_pairing[pairing.vehicle_id] = arcs
+        window_start, window_end = _pairing_window_seconds(pairing, driver_by_id, vehicle_by_id)
 
+        bounds: dict[TripId, _CandidateBounds] = {}
         for trip_id in candidates:
             trip = trip_by_id[trip_id]
-
-            if trip_id not in own_leg_cache:
-                diagnostics.travel_lookups += 1
-                own_leg_cache[trip_id] = _resolve_duration(
-                    trip.pickup_location,
-                    trip.dropoff_location,
-                    travel_time_provider,
-                    trip,
-                    exceptions_by_trip,
-                )
             own_duration = own_leg_cache[trip_id]
             if own_duration is None:
                 continue
+            candidate = _candidate_bounds(trip, window_start, window_end, own_duration)
+            if reduce and not candidate.feasible:
+                # R0: no whole-second pickup/dropoff instant satisfies the model's own bounds
+                # on this pairing, so assign[trip, pairing] could never be true.
+                pruned("R0_candidate_window")
+                time_infeasible.add(trip_id)
+                continue
             arcs.own[trip_id] = own_duration
+            bounds[trip_id] = candidate
 
             diagnostics.depot_out_arcs_considered += 1
             diagnostics.travel_lookups += 1
@@ -404,8 +537,13 @@ def _precompute_travel_arcs(
                 exceptions_by_trip,
             )
             if depot_out_duration is not None:
-                arcs.depot_out[trip_id] = depot_out_duration
-                diagnostics.depot_out_arcs_kept += 1
+                if reduce and window_start + depot_out_duration > candidate.pickup_hi:
+                    # R1: as first trip, pickup >= window_start + depot_out contradicts
+                    # pickup <= pickup_hi.
+                    pruned("R1_depot_out")
+                else:
+                    arcs.depot_out[trip_id] = depot_out_duration
+                    diagnostics.depot_out_arcs_kept += 1
 
             if pairing.end_location is not None:
                 diagnostics.depot_in_arcs_considered += 1
@@ -418,8 +556,13 @@ def _precompute_travel_arcs(
                     exceptions_by_trip,
                 )
                 if depot_in_duration is not None:
-                    arcs.depot_in[trip_id] = depot_in_duration
-                    diagnostics.depot_in_arcs_kept += 1
+                    if reduce and candidate.dropoff_lo + depot_in_duration > window_end:
+                        # R2: as last trip, dropoff + depot_in <= window_end contradicts
+                        # dropoff >= dropoff_lo.
+                        pruned("R2_depot_in")
+                    else:
+                        arcs.depot_in[trip_id] = depot_in_duration
+                        diagnostics.depot_in_arcs_kept += 1
 
         usable_candidates = [t for t in candidates if t in arcs.own]
         for trip_a_id in usable_candidates:
@@ -432,6 +575,10 @@ def _precompute_travel_arcs(
                 if key in arcs.between:
                     continue
                 diagnostics.between_arcs_considered += 1
+                if reduce and not _between_arc_possible(bounds[trip_a_id], bounds[trip_b_id], 0):
+                    # R3' (own-leg-free form of R3, travel >= 0): never worth a travel lookup.
+                    pruned("R3_between_before_travel")
+                    continue
                 diagnostics.travel_lookups += 1
                 duration = _resolve_duration(
                     trip_a.dropoff_location,
@@ -440,11 +587,54 @@ def _precompute_travel_arcs(
                     trip_b,
                     exceptions_by_trip,
                 )
-                if duration is not None:
-                    arcs.between[key] = duration
-                    diagnostics.between_arcs_kept += 1
+                if duration is None:
+                    continue
+                if reduce and not _between_arc_possible(
+                    bounds[trip_a_id], bounds[trip_b_id], duration
+                ):
+                    # R3: pickup_b >= dropoff_a + travel contradicts the two bounds.
+                    pruned("R3_between")
+                    continue
+                arcs.between[key] = duration
+                diagnostics.between_arcs_kept += 1
 
-    return arcs_by_pairing
+        if reduce:
+            time_infeasible |= _drop_unreachable_candidates(pairing, arcs, pruned)
+
+    return arcs_by_pairing, time_infeasible
+
+
+def _drop_unreachable_candidates(
+    pairing: DriverVehiclePairing,
+    arcs: _PairingArcs,
+    pruned: Callable[[str], None],
+) -> set[TripId]:
+    """R4: AddCircuit can only visit a node with one incoming and one outgoing arc. A candidate
+    with no depot_out and no incoming between-arc, or (when an end_location is set) no depot_in
+    and no outgoing between-arc, can therefore never be assigned on this pairing. Removing it
+    removes its arcs, which may strand others, so iterate to a fixpoint."""
+    dropped: set[TripId] = set()
+    changed = True
+    while changed:
+        changed = False
+        for trip_id in list(arcs.own):
+            has_in = trip_id in arcs.depot_out or any(b == trip_id for _a, b in arcs.between)
+            has_out = (
+                pairing.end_location is None
+                or trip_id in arcs.depot_in
+                or any(a == trip_id for a, _b in arcs.between)
+            )
+            if has_in and has_out:
+                continue
+            del arcs.own[trip_id]
+            arcs.depot_out.pop(trip_id, None)
+            arcs.depot_in.pop(trip_id, None)
+            for key in [k for k in arcs.between if trip_id in k]:
+                del arcs.between[key]
+            dropped.add(trip_id)
+            pruned("R4_unreachable_candidate")
+            changed = True
+    return dropped
 
 
 def _resolve_duration(
@@ -568,6 +758,17 @@ def _solve(
         pickup_time,
         dropoff_time,
     )
+    if not _TEST_ONLY_DISABLE_MODEL_REDUCTION:
+        _add_symmetry_breaking(
+            model,
+            pairings,
+            candidate_pairings,
+            arcs_by_pairing,
+            driver_by_id,
+            vehicle_by_id,
+            assign,
+            diagnostics,
+        )
 
     diagnostics.assignment_variables = len(assign)
     diagnostics.cp_variables = len(model.proto.variables)
@@ -632,6 +833,102 @@ def _solve(
             pairing_result.dropoff_seconds[trip_id] = solver.value(dropoff_time[trip_id])
 
     return solved, frozenset(trip_id for trip_id, _vehicle_id in assign)
+
+
+def _pairing_signature(
+    pairing: DriverVehiclePairing,
+    driver_by_id: dict[DriverId, Driver],
+    vehicle_by_id: dict[VehicleId, Vehicle],
+) -> tuple[object, ...]:
+    """Every attribute of a pairing the approved scheduling contract can observe (HC1-HC13
+    and the model's windows), excluding only the identifiers. Two pairings with equal
+    signatures AND equal resolved arcs are interchangeable in every solution."""
+    driver = driver_by_id[pairing.driver_id]
+    vehicle = vehicle_by_id[pairing.vehicle_id]
+    return (
+        vehicle.vehicle_type,
+        vehicle.seat_capacity,
+        vehicle.wheelchair_capacity,
+        vehicle.availability_window.start,
+        vehicle.availability_window.end,
+        driver.shift.start,
+        driver.shift.end,
+        frozenset(driver.qualifications),
+        frozenset(driver.qualified_vehicle_types),
+        pairing.start_location,
+        pairing.end_location,
+    )
+
+
+def _add_symmetry_breaking(
+    model: cp_model.CpModel,
+    pairings: list[DriverVehiclePairing],
+    candidate_pairings: dict[VehicleId, list[TripId]],
+    arcs_by_pairing: dict[VehicleId, _PairingArcs],
+    driver_by_id: dict[DriverId, Driver],
+    vehicle_by_id: dict[VehicleId, Vehicle],
+    assign: dict[tuple[TripId, VehicleId], cp_model.IntVar],
+    diagnostics: SolveDiagnostics,
+) -> None:
+    """Value-symmetry breaking over groups of interchangeable pairings.
+
+    Two pairings are interchangeable only when their contract-visible attributes are identical
+    (_pairing_signature) and their resolved arc sets (own, depot_out, depot_in, between) are
+    identical, so every trip has exactly the same constraints on either. For each group, taken
+    in request order p_0, p_1, ..., the constraint is: the lowest-index candidate trip assigned
+    to p_j (j > 0) is strictly greater than the lowest-index trip assigned to p_{j-1}, encoded
+    as  assign[t_i, p_j]  =>  OR_{k < i} assign[t_k, p_{j-1}]. An empty p_j then implies nothing,
+    a used p_j implies a used p_{j-1}.
+
+    Safety: given any feasible solution, permuting the trip sets (with their times) among the
+    group's pairings so that the sets are ordered by their smallest trip index (empty sets
+    last) is again feasible with identical SO1 count and SO2 lateness, because every constraint
+    and both objectives are identical across interchangeable pairings. That permutation
+    satisfies the clauses, so an optimum with the same objective value always survives; the
+    feasible set of the contract itself is unchanged. Which of several equal optima the solver
+    returns may change -- a tie-break effect, never a feasibility or objective effect.
+    """
+    groups: dict[tuple[object, ...], list[DriverVehiclePairing]] = {}
+    for pairing in pairings:
+        if pairing.vehicle_id not in arcs_by_pairing:
+            continue
+        groups.setdefault(_pairing_signature(pairing, driver_by_id, vehicle_by_id), []).append(
+            pairing
+        )
+
+    for members in groups.values():
+        if len(members) < 2:
+            continue
+        # Split the signature group by exact arc equality: only pairings whose resolved arcs are
+        # identical are interchangeable (a partial provider failure can differ per pairing).
+        runs: list[list[DriverVehiclePairing]] = []
+        for pairing in members:
+            arcs = arcs_by_pairing[pairing.vehicle_id]
+            for run in runs:
+                first = arcs_by_pairing[run[0].vehicle_id]
+                if (
+                    first.own == arcs.own
+                    and first.depot_out == arcs.depot_out
+                    and first.depot_in == arcs.depot_in
+                    and first.between == arcs.between
+                ):
+                    run.append(pairing)
+                    break
+            else:
+                runs.append([pairing])
+        for run in runs:
+            if len(run) < 2:
+                continue
+            diagnostics.symmetry_groups += 1
+            trips = [
+                t for t in candidate_pairings[run[0].vehicle_id] if (t, run[0].vehicle_id) in assign
+            ]
+            for previous, current in zip(run, run[1:], strict=False):
+                for index, trip_id in enumerate(trips):
+                    literal = assign[(trip_id, current.vehicle_id)]
+                    earlier = [assign[(trips[k], previous.vehicle_id)] for k in range(index)]
+                    model.add_bool_or([*earlier, literal.Not()])
+                    diagnostics.symmetry_constraints += 1
 
 
 def _build_lateness_terms(

@@ -692,7 +692,14 @@ def test_enumerate_travel_pairs_matches_the_real_precompute_pass() -> None:
     pairing = _valid_pairing()
     candidate_pairings = {pairing.vehicle_id: [trip1.trip_id, trip2.trip_id]}
 
-    pairs = optimizer._enumerate_travel_pairs(trip_by_id, [pairing], candidate_pairings)
+    driver, vehicle = _valid_driver(), _valid_vehicle()
+    pairs = optimizer._enumerate_travel_pairs(
+        trip_by_id,
+        [pairing],
+        candidate_pairings,
+        {driver.driver_id: driver},
+        {vehicle.vehicle_id: vehicle},
+    )
 
     assert (trip1.pickup_location, trip1.dropoff_location) in pairs  # own leg
     assert (pairing.start_location, trip1.pickup_location) in pairs  # depot_out
@@ -703,7 +710,10 @@ def test_enumerate_travel_pairs_matches_the_real_precompute_pass() -> None:
 
 def test_enumerate_travel_pairs_empty_when_no_candidates() -> None:
     pairing = _valid_pairing()
-    pairs = optimizer._enumerate_travel_pairs({}, [pairing], {})
+    driver, vehicle = _valid_driver(), _valid_vehicle()
+    pairs = optimizer._enumerate_travel_pairs(
+        {}, [pairing], {}, {driver.driver_id: driver}, {vehicle.vehicle_id: vehicle}
+    )
     assert pairs == set()
 
 
