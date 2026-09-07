@@ -8,6 +8,13 @@ zero for trips with no appointment_time — among schedules that already
 achieve it. SO1 is never traded away for less lateness. Never invents or
 scores pairings; never fabricates an assignment that violates HC1-HC13.
 
+CP-SAT runs one of two explicit, named parameter profiles (STANDARD_EXACT or
+DENSE_EXACT, see SolverProfile) chosen by select_solver_profile from one
+structural property of the reduced model -- the share of candidate pairs
+that remain order-feasible in both directions. Both profiles are exact,
+single-worker and fixed-seed; the selection is a pure function of the
+normalized problem, never of elapsed time or partial solution quality.
+
 This module is the only place dispatch_api imports ortools. dispatch_api.
 constraints stays OR-Tools-independent (see its own module docstring); this
 module transcribes HC6-HC12 into CP-SAT constraints using the exact same
@@ -71,6 +78,58 @@ MAX_SOLVE_SECONDS = 30.0
 problem; any solve that reaches this limit without proving OPTIMAL is
 treated as an internal error (see _solve), never a silent partial result."""
 
+
+@dataclass(frozen=True)
+class SolverProfile:
+    """One explicit, named CP-SAT parameter set.
+
+    Every parameter the product relies on is stated here rather than inherited from an
+    OR-Tools default, so an OR-Tools upgrade cannot silently change the search. Both profiles
+    solve the identical model under identical HC1-HC13 / SO1 / SO2 semantics, the same
+    OPTIMIZER_RANDOM_SEED and the same MAX_SOLVE_SECONDS guard, and both are exact: OPTIMAL
+    still means OPTIMAL and anything else still raises OptimizerInternalError. They differ only
+    in how CP-SAT derives objective bounds.
+    """
+
+    name: str
+    linearization_level: int
+    num_search_workers: int
+
+
+STANDARD_EXACT = SolverProfile("STANDARD_EXACT", linearization_level=1, num_search_workers=1)
+"""The configuration in production before the dense-demand stage, now stated explicitly
+(linearization_level=1 was the inherited OR-Tools default). Spread-out and full-day-window
+days: time windows impose a near-total order per pairing and the default search closes them."""
+
+DENSE_EXACT = SolverProfile("DENSE_EXACT", linearization_level=2, num_search_workers=1)
+"""Full LP relaxation with cuts (linearization_level=2). On a dense same-window day most
+candidate pairs can be served in either order, the count objective's bound never tightens
+under the default search, and the LP bound is what lets CP-SAT prove the SO1 optimum. Measured
+2026-09-06 (docs/STRESS_TEST_MATRIX.md section 11): closes Manhattan 16/4, Manhattan 20/4 and
+synthetic dense 25/5 inside the guard; applied globally it costs spread 60 (SO2 phase) and
+Cordeau a8-96 their proofs, hence the structural selection below."""
+
+DENSE_MUTUAL_PAIR_RATIO_THRESHOLD = 0.09
+"""Selection threshold on `SolveDiagnostics.mutual_pair_ratio`, the share of unordered
+candidate pairs {a, b} on the same pairing whose between-arcs survive reduction in BOTH
+directions (a -> b and b -> a). Derived from the 2026-09-06 benchmark ladder, not chosen: every
+case DENSE_EXACT rescues or is neutral on measured >= 0.137 (synthetic dense 16/4 0.275,
+20/4 0.137, 25/5 0.227, 40/8 0.250; Manhattan 12/4 0.460, 16/4 0.545, 20/4 0.377, 40/8 0.416)
+and every case it slows or breaks measured <= 0.047 (Cordeau pr02 0.046, pr01 0.040, pr07
+0.020, a8-96 0.0004; spread 25-100 <= 0.010, spread 60 0.003). 0.09 is the midpoint of that
+gap. Re-derive it, never nudge it, if the ladder changes."""
+
+
+def select_solver_profile(mutual_pair_ratio: float) -> SolverProfile:
+    """Deterministic structural selection. Depends only on the reduced model's arc structure,
+    which is itself a pure function of the normalized request and the provider's travel
+    estimates -- never on elapsed time, a first attempt "looking slow", partial solution quality
+    or anything random. The same normalized problem always gets the same profile."""
+    if mutual_pair_ratio >= DENSE_MUTUAL_PAIR_RATIO_THRESHOLD:
+        return DENSE_EXACT
+    return STANDARD_EXACT
+
+
 _TEST_ONLY_MAX_SOLVE_SECONDS_OVERRIDE: float | None = None
 """Test-only escape hatch for `_solve`'s time limit — NOT part of the public
 contract, never read or set by `schedule()` callers or any application path.
@@ -108,6 +167,8 @@ class SolveDiagnostics:
     symmetry_constraints: int = 0
     cp_variables: int = 0
     cp_constraints: int = 0
+    mutual_pair_ratio: float = 0.0
+    solver_profile: str = ""
     build_seconds: float = 0.0
     phase_a_seconds: float = 0.0
     phase_a_status: str = ""
@@ -784,10 +845,18 @@ def _solve(
     diagnostics.assignment_variables = len(assign)
     diagnostics.cp_variables = len(model.proto.variables)
     diagnostics.cp_constraints = len(model.proto.constraints)
+    diagnostics.mutual_pair_ratio = _mutual_pair_ratio(
+        pairings, candidate_pairings, arcs_by_pairing
+    )
+    profile = select_solver_profile(diagnostics.mutual_pair_ratio)
+    diagnostics.solver_profile = profile.name
     diagnostics.build_seconds = time.perf_counter() - build_started
 
     solver = cp_model.CpSolver()
-    solver.parameters.num_search_workers = 1
+    # Every parameter stated explicitly (see SolverProfile); nothing else is set, so any other
+    # CP-SAT parameter is the OR-Tools default of the pinned version.
+    solver.parameters.num_search_workers = profile.num_search_workers
+    solver.parameters.linearization_level = profile.linearization_level
     solver.parameters.random_seed = OPTIMIZER_RANDOM_SEED
     solver.parameters.max_time_in_seconds = (
         MAX_SOLVE_SECONDS
@@ -844,6 +913,34 @@ def _solve(
             pairing_result.dropoff_seconds[trip_id] = solver.value(dropoff_time[trip_id])
 
     return solved, frozenset(trip_id for trip_id, _vehicle_id in assign)
+
+
+def _mutual_pair_ratio(
+    pairings: list[DriverVehiclePairing],
+    candidate_pairings: dict[VehicleId, list[TripId]],
+    arcs_by_pairing: dict[VehicleId, _PairingArcs],
+) -> float:
+    """Share of unordered candidate pairs {a, b} on one pairing that keep BOTH between-arcs
+    (a -> b and b -> a) after reduction, summed over pairings. Near 0 when time windows order the
+    candidates (spread-out days, full-day DARP windows); large on a dense same-window day, where
+    it measures how many route orders the count objective's bound has to exclude. Counted on the
+    arcs the model is actually built from, so it is a function of the normalized request and the
+    provider's estimates only. 0.0 when no pairing has two candidates."""
+    mutual = 0
+    total = 0
+    for pairing in pairings:
+        arcs = arcs_by_pairing.get(pairing.vehicle_id)
+        if arcs is None:
+            continue
+        candidates = [t for t in candidate_pairings[pairing.vehicle_id] if t in arcs.own]
+        n = len(candidates)
+        total += n * (n - 1) // 2
+        for i in range(n):
+            for j in range(i + 1, n):
+                a, b = candidates[i], candidates[j]
+                if (a, b) in arcs.between and (b, a) in arcs.between:
+                    mutual += 1
+    return mutual / total if total else 0.0
 
 
 def _pairing_signature(
