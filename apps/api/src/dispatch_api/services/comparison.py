@@ -8,8 +8,12 @@ two proposals are not comparable. It is independent of simulate_schedule()/gener
 callers compose those with this function themselves.
 """
 
-from dispatch_api.explanations import ScheduledFactCode, UnscheduledReasonCode
-from dispatch_api.models import Assignment, TripId
+from dispatch_api.explanations import (
+    ScheduledFactCode,
+    SchedulingExplanation,
+    UnscheduledReasonCode,
+)
+from dispatch_api.models import Assignment, SchedulingResult, TripId
 
 from .comparison_types import (
     COMPARISON_SCHEMA_VERSION,
@@ -119,27 +123,37 @@ def _compute_compatibility(
 
 
 def _compute_metrics(proposal: ProposalLike) -> ProposalMetrics:
-    scheduled_count = len(proposal.schedule.assignments)
-    unscheduled_count = len(proposal.schedule.exceptions)
+    return compute_proposal_metrics(proposal.schedule, proposal.explanation)
+
+
+def compute_proposal_metrics(
+    schedule: SchedulingResult, explanation: SchedulingExplanation
+) -> ProposalMetrics:
+    """Pure derivation of ProposalMetrics from an already-produced schedule + explanation --
+    the same computation /compare has always used, now also callable for a persisted proposal
+    (GET retrieval) and for replay comparison (docs/specs/proposal-history.md). Reads facts
+    only; never re-decides anything."""
+    scheduled_count = len(schedule.assignments)
+    unscheduled_count = len(schedule.exceptions)
     total_trip_count = scheduled_count + unscheduled_count
     coverage_percent = scheduled_count / total_trip_count * 100 if total_trip_count > 0 else None
 
     lateness_values = [
         fact.lateness_seconds
-        for explanation in proposal.explanation.assignment_explanations
-        for fact in explanation.facts
+        for assignment_explanation in explanation.assignment_explanations
+        for fact in assignment_explanation.facts
         if fact.code == ScheduledFactCode.APPOINTMENT_LATENESS and fact.lateness_seconds is not None
     ]
     total_appointment_lateness_seconds = sum(lateness_values)
     max_appointment_lateness_seconds = max(lateness_values, default=0)
     late_trip_count = sum(1 for value in lateness_values if value > 0)
 
-    vehicles_used_count = len({a.vehicle_id for a in proposal.schedule.assignments})
-    drivers_used_count = len({a.driver_id for a in proposal.schedule.assignments})
+    vehicles_used_count = len({a.vehicle_id for a in schedule.assignments})
+    drivers_used_count = len({a.driver_id for a in schedule.assignments})
     total_assignment_elapsed_seconds = int(
         sum(
             (a.scheduled_dropoff_time - a.scheduled_pickup_time).total_seconds()
-            for a in proposal.schedule.assignments
+            for a in schedule.assignments
         )
     )
 
