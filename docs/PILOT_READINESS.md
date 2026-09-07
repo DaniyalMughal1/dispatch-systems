@@ -448,6 +448,49 @@ equal to the `exports.content_sha256` row; audit events `schedule_generate_succe
 `proposal_approved` x1, `schedule_exported` x1. Wall clock ~6.5s.
 
 
+### Solver-configuration stages (2026-09-06) — the 2026-09-04 live baseline is preserved, a new live baseline is pending
+
+Two solver stages landed after the live baseline above was recorded at `0f4f0f9`: provably safe
+arc pruning and symmetry breaking (`89cc525`, `d52f6a0`, `d579be3`, docs/STRESS_TEST_MATRIX.md
+section 10) and the structural exact-solver profiles `STANDARD_EXACT` / `DENSE_EXACT` (`9f8c7af`,
+section 11). Neither changes HC1-HC13, SO1/SO2, the OPTIMAL-only contract, the guard or
+single-worker determinism, and the `pilot` dataset selects `STANDARD_EXACT` under the synthetic
+provider (`mutual_pair_ratio` 0.070, below the 0.09 threshold), i.e. the exact CP-SAT parameters
+the 2026-09-04 run used. Both stages can nevertheless return a different one of several equally
+optimal schedules (a tie-break, docs/STRESS_TEST_MATRIX.md sections 10.8 and 11.8), so the
+proposal fingerprint of the `pilot` dataset against Google Routes may differ from `65051327…`
+while the scheduled/unresolved split, SO1 count, SO2 lateness and validator verdict stay equal.
+
+**The record above is historical evidence produced at `0f4f0f9` and is not edited, overwritten or
+re-baselined.** It stays citable as "the 2026-09-04 live baseline at `0f4f0f9`". The next live run
+records a separate, versioned baseline in this section rather than replacing it.
+
+Reference values at HEAD of this stage (`9f8c7af` and later), synthetic provider, for comparison
+with the next live run: 22 scheduled / 1 unresolved, `solver_profile=STANDARD_EXACT`, input
+fingerprint `c12b379175f39019b7a764076d1e640fa7dac6f2eaaed6adaca056a6ce4d597a` (unchanged: the
+dataset is unchanged), synthetic-provider proposal fingerprint
+`ce2633395a5ab361b3b8a5c9fb67a4d596928b7f58d831f794624800256f93b3`.
+
+**Live re-baseline status: NOT RUN — BLOCKED, `DISPATCH_GOOGLE_ROUTES_API_KEY` is not present in
+this environment** (checked in the process environment, a login shell, the usual shell profiles
+and the macOS keychain; nothing was printed or persisted). Exactly as on 2026-09-01, the run is
+external-credential-gated, not product-gated. To record the new baseline:
+
+```bash
+cd apps/api
+# key exported in the shell only (never in argv, never in a file):
+uv run pytest tests/test_pilot_live_provider.py -v -m live_provider -s
+```
+
+Then add a new table under this heading, "Live baseline v2 for the `pilot` dataset (commit,
+date, `google-routes-v1`, `TRAFFIC_UNAWARE`, solver profile and `mutual_pair_ratio` from
+`SolveDiagnostics`)", with the same rows as the 2026-09-04 table (scheduled / unresolved,
+proposal fingerprint from both processes, input fingerprint, bundle fingerprint, objective set,
+SO2 detail, travel totals, timings, unresolved-trip reasons) plus the old fingerprint next to the
+new one and an explanation of any proposal difference (tie-break with identical objectives, or
+a real change in scheduled/unresolved trips or lateness, which would be a defect to investigate).
+The 2026-09-04 table is never modified.
+
 ## Real operator/dispatcher review status
 
 **Result: NOT RUN — external dependency, cannot be honestly completed from synthetic local
@@ -593,6 +636,9 @@ re-verified live; none of the remaining items is a product defect.
    baseline (21/2, fingerprint `65051327…`) is recorded above. Optional, not a gate: the
    supervised browser click-through past CSV import (section 12) with the same key, ideally as
    part of the first dispatcher review session rather than as a separate exercise.
+4. Pending after the 2026-09-06 solver stages: re-run the same live procedure and record a
+   second, versioned live baseline next to the 2026-09-04 one (see "Solver-configuration stages
+   (2026-09-06)"). Blocked in the development environment by the absent key, not by the product.
 
 No other work is required to close the `pilot` BUILD_PLAN stage once items 1 and 2 are
 satisfied — this report identifies no product-side blocker.

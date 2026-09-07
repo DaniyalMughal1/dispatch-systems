@@ -2,7 +2,8 @@
 
 The validation corpus exists to break the scheduler before a customer does. This document is
 the authoritative record of what has been challenged, how, with what data, and what was found.
-Section 10 records the dense-demand solver scalability stage (2026-09-06). It is regenerated in part (`cd apps/api && uv run python -m sample_data.corpus.matrix` prints
+Section 10 records the dense-demand solver scalability stage and section 11 the exact-solver
+configuration stage (both 2026-09-06). It is regenerated in part (`cd apps/api && uv run python -m sample_data.corpus.matrix` prints
 the catalogue and coverage tables in the appendix) and completed by hand with observed results.
 Every result below was measured on the development machine on 2026-09-05 at the commits named
 in each section; nothing is predicted.
@@ -521,6 +522,339 @@ difficulty is proving the SO1 upper bound, not model size. The measured options 
 3. **FEASIBLE-vs-OPTIMAL / time-budget product semantics**: only needed if the cases beyond option 1
    (Manhattan 40/8, dense 40/8, spread 100+) must be served; that is a product decision and was not
    approved here.
+
+## 11. Exact-solver configuration stage (2026-09-06)
+
+Approved scope: choose and implement the smallest deterministic exact-solver configuration that
+materially improves dense-demand performance while preserving correctness and avoiding
+unacceptable regressions elsewhere. HC1-HC13, IV1-IV9, SO1/SO2, the guard (`MAX_SOLVE_SECONDS`),
+single-worker determinism, the OPTIMAL-only contract and the model itself are untouched; no
+time-budget, FEASIBLE-acceptance, optimality-gap, heuristic-fallback or solver-race semantics
+were added. Every number below was measured on the same development machine (Apple M5, OR-Tools
+9.15.6755, Python 3.12.14) on 2026-09-06; the machine carried a background load average of
+about 3 from an unrelated file-provider process throughout, so absolute times are a few percent
+pessimistic and comparable across the profiles, which ran back to back. Raw records (one JSON
+line per case and profile, with fingerprints) were produced by a scratch harness that wrapped the
+production `CpSolver` and changed only the named parameters; the shipped selector was then
+re-measured with the committed code (the "P" column).
+
+### 11.1 The configuration that was in production (before this stage)
+
+`_solve` set three parameters explicitly and inherited everything else from OR-Tools 9.15:
+
+| Parameter | Value | Explicit or default |
+|---|---|---|
+| `num_search_workers` | 1 | explicit |
+| `random_seed` | 0 (`OPTIMIZER_RANDOM_SEED`) | explicit (OR-Tools default is 1) |
+| `max_time_in_seconds` | 30.0 (`MAX_SOLVE_SECONDS`, both phases) | explicit (OR-Tools default is unbounded) |
+| `linearization_level` | 1 | OR-Tools default, not stated |
+| `cp_model_presolve` | true | OR-Tools default, not stated |
+| `symmetry_level` | 2 | OR-Tools default, not stated |
+| `search_branching` | `AUTOMATIC_SEARCH` | OR-Tools default, not stated |
+| `cut_level`, `max_num_cuts`, `use_phase_saving`, `optimize_with_core`, `interleave_search`, `use_lns_only` | 1, 10000, true, false, false, false | OR-Tools defaults, not stated |
+
+Because the production worker count was already 1, profile C ("`linearization_level=2` with the
+existing worker configuration") is the same parameter set as profile B; it was still run as a
+separate pass and serves as a whole-ladder determinism repeat (identical status, objectives and
+fingerprints on all 27 cases, see 11.3).
+
+### 11.2 Profiles benchmarked
+
+| Profile | `linearization_level` | `num_search_workers` | Everything else |
+|---|---|---|---|
+| A, CURRENT | 1 (default) | 1 | seed 0, 30 s guard, OR-Tools defaults |
+| B, LINEARIZED SINGLE WORKER | 2 | 1 | same |
+| C, LINEARIZED CURRENT WORKERS | 2 | 1 (the current configuration) | same, identical to B |
+| P, shipped | selected per request: 1 or 2 | 1 | same |
+
+All profiles solve the identical model (same arc pruning R0-R4, same symmetry breaking, same
+HC/SO transcription). 27 cases: synthetic dense 15-minute-window 12/4, 16/4, 20/4, 25/5, 40/8;
+spread 25, 50, 60, 75, 100; Cordeau a2-16, b2-16, pr01 (easy), a3-36, a4-32, b4-40, pr07
+(medium), a4-48, a5-50, b5-50, a6-60, pr02 (difficult), a8-96 (largest parsed); Manhattan
+12/4, 16/4, 20/4, 40/8. Build time is model construction after travel prefetch; solve times are
+phase A (SO1) + phase B (SO2); "obj / bound" is phase A's best objective and best bound;
+fingerprints are the first twelve hex digits of `compute_proposal_fingerprint`.
+
+### 11.3 Profile A / B / C matrix
+
+| Case | Trips | Pairings | Build | A: solve A+B | A: status | A: obj/bound | B: solve A+B | B: status | B: obj/bound | B gap | C = B? | Scheduled A → B | Validator A / B | Fingerprint A | Fingerprint B |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| dense 12/4 | 12 | 4 | 0.00 s | 0.02 + 0.02 s | OPTIMAL | 9 / 9 | 0.04 + 0.01 s | OPTIMAL | 9 / 9 | 0% | yes | 9 → 9 | valid / valid | 6c25bc7f1a1e | e2e83e2896c4 |
+| dense 16/4 | 16 | 4 | 0.01 s | 3.44 + 0.35 s | OPTIMAL | 12 / 12 | 0.61 + 1.01 s | OPTIMAL | 12 / 12 | 0% | yes | 12 → 12 | valid / valid | ff33c0ec9b32 | 8ecdbd9616f3 |
+| dense 20/4 | 20 | 4 | 0.01 s | 0.29 + 0.19 s | OPTIMAL | 12 / 12 | 0.53 + 1.13 s | OPTIMAL | 12 / 12 | 0% | yes | 12 → 12 | valid / valid | ee2099427697 | d70fca9c3c69 |
+| dense 25/5 | 25 | 5 | 0.01 s | 30.00 s | **FEASIBLE (guard)** | 15 / 25 | 11.29 + 1.49 s | **OPTIMAL** | 15 / 15 | 0% | yes | — → 15 | — / valid | — | 4b7f990eecf4 |
+| dense 40/8 | 40 | 8 | 0.06 s | 30.00 s | FEASIBLE (guard) | 22 / 41 | 30.03 s | FEASIBLE (guard) | 20 / 40 | 50% | yes | — → — | — / — | — | — |
+| spread 25 | 25 | 4 | 0.00 s | 0.04 + 0.02 s | OPTIMAL | 17 / 17 | 0.02 + 0.02 s | OPTIMAL | 17 / 17 | 0% | yes | 17 → 17 | valid / valid | cdd1728eadcc | 7b4668a6375c |
+| spread 50 | 50 | 8 | 0.03 s | 0.83 + 4.76 s | OPTIMAL | 49 / 49 | 1.00 + 1.37 s | OPTIMAL | 49 / 49 | 0% | yes | 49 → 49 | valid / valid | 495660bdcf59 | d9145a863f74 |
+| spread 60 | 60 | 10 | 0.04 s | 3.07 + 11.68 s | OPTIMAL | 51 / 51 | 4.11 + 30.00 s | **A OPTIMAL, B FEASIBLE (guard)** | 51 / 51 | 0% | yes | 51 → — | valid / — | 8f142a73837f | — |
+| spread 75 | 75 | 12 | 0.04 s | 3.31 + 15.82 s | OPTIMAL | 63 / 63 | 4.86 + 6.64 s | OPTIMAL | 63 / 63 | 0% | yes | 63 → 63 | valid / valid | 3fb967e9631b | 6ebd10a23c4e |
+| spread 100 | 100 | 17 | 0.15 s | 30.00 s | FEASIBLE (guard) | 96 / 99 | 30.00 s | FEASIBLE (guard) | 94 / 98 | 4% | yes | — → — | — / — | — | — |
+| cordeau a2-16 | 16 | 2 | 0.00 s | 0.08 + 0.07 s | OPTIMAL | 16 / 16 | 0.07 + 0.07 s | OPTIMAL | 16 / 16 | 0% | yes | 16 → 16 | valid / valid | ace47e50d9d7 | 2b9700ca2428 |
+| cordeau b2-16 | 16 | 2 | 0.00 s | 0.09 + 0.09 s | OPTIMAL | 16 / 16 | 0.08 + 0.07 s | OPTIMAL | 16 / 16 | 0% | yes | 16 → 16 | valid / valid | 4ced11b1433c | 5067ad93de4e |
+| cordeau pr01 | 24 | 3 | 0.01 s | 0.18 + 0.15 s | OPTIMAL | 24 / 24 | 0.22 + 0.15 s | OPTIMAL | 24 / 24 | 0% | yes | 24 → 24 | valid / valid | a55737b6df5c | 50d18ff89c77 |
+| cordeau a3-36 | 36 | 3 | 0.01 s | 0.65 + 0.58 s | OPTIMAL | 34 / 34 | 0.66 + 0.64 s | OPTIMAL | 34 / 34 | 0% | yes | 34 → 34 | valid / valid | ad834fc78411 | 812750b11231 |
+| cordeau a4-32 | 32 | 4 | 0.02 s | 0.84 + 0.89 s | OPTIMAL | 32 / 32 | 0.93 + 0.80 s | OPTIMAL | 32 / 32 | 0% | yes | 32 → 32 | valid / valid | 70d6a1cdfacb | 78fd24388d09 |
+| cordeau b4-40 | 40 | 4 | 0.03 s | 1.04 + 0.95 s | OPTIMAL | 40 / 40 | 1.11 + 0.96 s | OPTIMAL | 40 / 40 | 0% | yes | 40 → 40 | valid / valid | 5bb52bd4adf6 | e5277b30faef |
+| cordeau pr07 | 36 | 4 | 0.02 s | 0.81 + 0.71 s | OPTIMAL | 36 / 36 | 1.42 + 0.75 s | OPTIMAL | 36 / 36 | 0% | yes | 36 → 36 | valid / valid | 3d2c18829f02 | 4473e51824ff |
+| cordeau a4-48 | 48 | 4 | 0.04 s | 2.11 + 1.70 s | OPTIMAL | 48 / 48 | 2.44 + 2.12 s | OPTIMAL | 48 / 48 | 0% | yes | 48 → 48 | valid / valid | 54a1a6c2e5e6 | d3e7bd7b9453 |
+| cordeau a5-50 | 50 | 5 | 0.04 s | 2.58 + 1.94 s | OPTIMAL | 50 / 50 | 4.51 + 2.22 s | OPTIMAL | 50 / 50 | 0% | yes | 50 → 50 | valid / valid | 5d63ed001b8e | eb70fd2188bc |
+| cordeau b5-50 | 50 | 5 | 0.04 s | 3.04 + 2.81 s | OPTIMAL | 49 / 49 | 3.32 + 2.81 s | OPTIMAL | 49 / 49 | 0% | yes | 49 → 49 | valid / valid | 3a2924dbba9f | 6d403d4d4fb0 |
+| cordeau a6-60 | 60 | 6 | 0.08 s | 7.73 + 6.26 s | OPTIMAL | 60 / 60 | 11.43 + 5.98 s | OPTIMAL | 60 / 60 | 0% | yes | 60 → 60 | valid / valid | cf5ddb88f4b8 | f70ffdc4364f |
+| cordeau pr02 | 48 | 5 | 0.04 s | 2.82 + 1.77 s | OPTIMAL | 48 / 48 | 15.78 + 5.05 s | OPTIMAL | 48 / 48 | 0% | yes | 48 → 48 | valid / valid | 1d2a146e5693 | 34a12e501478 |
+| cordeau a8-96 | 96 | 8 | 0.23 s | 12.86 + 17.66 s | OPTIMAL | 96 / 96 | 30.00 s | **FEASIBLE (guard)** | 91 / 96 | 5% | yes | 96 → — | valid / — | d79a271bd8bb | — |
+| manhattan 12/4 | 12 | 4 | 0.00 s | 0.15 + 0.22 s | OPTIMAL | 11 / 11 | 0.16 + 0.86 s | OPTIMAL | 11 / 11 | 0% | yes | 11 → 11 | valid / valid | 16d70dbea96c | cad343d40161 |
+| manhattan 16/4 | 16 | 4 | 0.01 s | 30.00 s | **FEASIBLE (guard)** | 11 / 18 | 10.67 + 0.12 s | **OPTIMAL** | 11 / 11 | 0% | yes | — → 11 | — / valid | — | 2658eb968bcf |
+| manhattan 20/4 | 20 | 4 | 0.01 s | 30.00 s | **FEASIBLE (guard)** | 11 / 22 | 24.62 + 0.89 s | **OPTIMAL** | 11 / 11 | 0% | yes | — → 11 | — / valid | — | f749abf791d1 |
+| manhattan 40/8 | 40 | 8 | 0.04 s | 30.00 s | FEASIBLE (guard) | 22 / 39 | 30.00 s | FEASIBLE (guard) | 20 / 38 | 47% | yes | — → — | — / — | — | — |
+
+Reading. Global `linearization_level=2` closes the three representative dense cases (dense 25/5
+in 12.8 s, Manhattan 16/4 in 10.8 s, Manhattan 20/4 in 25.5 s) and on every case both profiles
+close, the SO1 count, the SO2 lateness (phase-B objective, not shown) and the validator verdict
+are identical; fingerprints differ on every such case because the LP-guided search lands on a
+different one of several equally optimal schedules (section 11.7). But applied globally it
+**breaks two cases that the current configuration proves**: spread 60 (phase A OPTIMAL in 4 s,
+then the SO2 phase runs to the guard with the optimum found but unproven) and Cordeau a8-96
+(96 requests on 8 vehicles, 91/96 at the guard), and it slows Cordeau pr02 (4.6 s → 20.8 s),
+a6-60 (14 s → 17.4 s) and a5-50 (4.5 s → 6.7 s). Spread 60 is an ordinary spread-out day inside
+the working range, so option 1 (global) fails its own acceptance criteria, and option 2 was
+evaluated.
+
+### 11.4 Structural selection: the evidence and the threshold
+
+The property that separates the two populations is how many candidate pairs remain
+order-feasible in **both** directions after reduction, `mutual_pair_ratio` = (unordered
+candidate pairs {a, b} on one pairing with both a → b and b → a kept) / (all unordered
+candidate pairs), summed over pairings. It is computed from the reduced arcs the model is built
+from, so it is a pure function of the normalized request and the provider's estimates: known
+before solving, identical on every run of the same problem, and independent of elapsed time,
+partial solution quality or the guard.
+
+| Case | Candidates | Unordered pairs | Mutual pairs | Ratio | Arcs / candidate | Selected | P: solve A+B | P: status | P: obj/bound | Scheduled | Validator | Fingerprint P | = A? | = B? |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| dense 12/4 | 48 | 264 | 12 | 0.0455 | 2.67 | STANDARD_EXACT | 0.04 + 0.02 s | OPTIMAL | 9 / 9 | 9/12 | valid | 6c25bc7f1a1e | yes | no |
+| dense 16/4 | 64 | 480 | 132 | 0.2750 | 7.5 | DENSE_EXACT | 0.58 + 0.98 s | OPTIMAL | 12 / 12 | 12/16 | valid | 8ecdbd9616f3 | no | yes |
+| dense 20/4 | 80 | 760 | 104 | 0.1368 | 6.7 | DENSE_EXACT | 0.51 + 1.13 s | OPTIMAL | 12 / 12 | 12/20 | valid | d70fca9c3c69 | no | yes |
+| dense 25/5 | 125 | 1500 | 340 | 0.2267 | 11.2 | DENSE_EXACT | 11.34 + 1.50 s | **OPTIMAL** | 15 / 15 | 15/25 | valid | 4b7f990eecf4 | no | yes |
+| dense 40/8 | 320 | 6240 | 1560 | 0.2500 | 18.5 | DENSE_EXACT | 30.00 s | FEASIBLE (guard) | 20 / 40 | —/40 | — | — | yes | yes |
+| spread 25 | 41 | 206 | 2 | 0.0097 | 4.95 | STANDARD_EXACT | 0.04 + 0.02 s | OPTIMAL | 17 / 17 | 17/25 | valid | cdd1728eadcc | yes | no |
+| spread 50 | 209 | 3145 | 12 | 0.0038 | 14.04 | STANDARD_EXACT | 0.80 + 4.75 s | OPTIMAL | 49 / 49 | 49/50 | valid | 495660bdcf59 | yes | no |
+| spread 60 | 315 | 5455 | 14 | 0.0026 | 15.28 | STANDARD_EXACT | 3.05 + 11.42 s | OPTIMAL | 51 / 51 | 51/60 | valid | 8f142a73837f | yes | no |
+| spread 75 | 333 | 5224 | 0 | 0.0000 | 13.33 | STANDARD_EXACT | 3.32 + 15.70 s | OPTIMAL | 63 / 63 | 63/75 | valid | 3fb967e9631b | yes | no |
+| spread 100 | 734 | 19612 | 32 | 0.0016 | 21.9 | STANDARD_EXACT | 30.00 s | FEASIBLE (guard) | 96 / 99 | —/100 | — | — | yes | yes |
+| cordeau a2-16 | 30 | 211 | 0 | 0.0000 | 6.77 | STANDARD_EXACT | 0.08 + 0.07 s | OPTIMAL | 16 / 16 | 16/16 | valid | ace47e50d9d7 | yes | no |
+| cordeau b2-16 | 31 | 225 | 0 | 0.0000 | 6.97 | STANDARD_EXACT | 0.09 + 0.09 s | OPTIMAL | 16 / 16 | 16/16 | valid | 4ced11b1433c | yes | no |
+| cordeau pr01 | 66 | 696 | 28 | 0.0402 | 10.97 | STANDARD_EXACT | 0.18 + 0.15 s | OPTIMAL | 24 / 24 | 24/24 | valid | a55737b6df5c | yes | no |
+| cordeau a3-36 | 96 | 1500 | 0 | 0.0000 | 15.19 | STANDARD_EXACT | 0.67 + 0.58 s | OPTIMAL | 34 / 34 | 34/36 | valid | ad834fc78411 | yes | no |
+| cordeau a4-32 | 122 | 1801 | 0 | 0.0000 | 14.13 | STANDARD_EXACT | 0.89 + 0.88 s | OPTIMAL | 32 / 32 | 32/32 | valid | 70d6a1cdfacb | yes | no |
+| cordeau b4-40 | 160 | 3120 | 4 | 0.0013 | 18.9 | STANDARD_EXACT | 1.06 + 0.97 s | OPTIMAL | 40 / 40 | 40/40 | valid | 5bb52bd4adf6 | yes | no |
+| cordeau pr07 | 140 | 2382 | 48 | 0.0202 | 17.19 | STANDARD_EXACT | 0.81 + 0.73 s | OPTIMAL | 36 / 36 | 36/36 | valid | 3d2c18829f02 | yes | no |
+| cordeau a4-48 | 183 | 4125 | 0 | 0.0000 | 22.17 | STANDARD_EXACT | 2.18 + 1.72 s | OPTIMAL | 48 / 48 | 48/48 | valid | 54a1a6c2e5e6 | yes | no |
+| cordeau a5-50 | 236 | 5481 | 5 | 0.0009 | 22.77 | STANDARD_EXACT | 2.70 + 1.95 s | OPTIMAL | 50 / 50 | 50/50 | valid | 5d63ed001b8e | yes | no |
+| cordeau b5-50 | 226 | 5009 | 5 | 0.0010 | 21.37 | STANDARD_EXACT | 3.08 + 2.88 s | OPTIMAL | 49 / 49 | 49/50 | valid | 3a2924dbba9f | yes | no |
+| cordeau a6-60 | 344 | 9732 | 0 | 0.0000 | 27.39 | STANDARD_EXACT | 7.83 + 6.37 s | OPTIMAL | 60 / 60 | 60/60 | valid | cf5ddb88f4b8 | yes | no |
+| cordeau pr02 | 220 | 4790 | 222 | 0.0463 | 22.73 | STANDARD_EXACT | 2.84 + 1.79 s | OPTIMAL | 48 / 48 | 48/48 | valid | 1d2a146e5693 | yes | no |
+| cordeau a8-96 | 683 | 29085 | 11 | 0.0004 | 41.49 | STANDARD_EXACT | 13.16 + 17.93 s | OPTIMAL | 96 / 96 | 96/96 | valid | d79a271bd8bb | yes | no |
+| manhattan 12/4 | 44 | 222 | 102 | 0.4595 | 6.32 | DENSE_EXACT | 0.16 + 0.88 s | OPTIMAL | 11 / 11 | 11/12 | valid | cad343d40161 | no | yes |
+| manhattan 16/4 | 60 | 422 | 230 | 0.5450 | 9.9 | DENSE_EXACT | 11.12 + 0.12 s | **OPTIMAL** | 11 / 11 | 11/16 | valid | 2658eb968bcf | no | yes |
+| manhattan 20/4 | 72 | 620 | 234 | 0.3774 | 10.03 | DENSE_EXACT | 25.03 + 0.92 s | **OPTIMAL** | 11 / 11 | 11/20 | valid | f749abf791d1 | no | yes |
+| manhattan 40/8 | 280 | 4820 | 2005 | 0.4160 | 20.01 | DENSE_EXACT | 30.01 s | FEASIBLE (guard) | 20 / 38 | —/40 | — | — | yes | yes |
+
+The two populations do not overlap. Every case profile B rescues or is neutral on has a ratio
+of **0.137 or more** (synthetic dense 16/4 0.275, 20/4 0.137, 25/5 0.227, 40/8 0.250; Manhattan
+12/4 0.460, 16/4 0.545, 20/4 0.377, 40/8 0.416). Every case profile B slows or breaks has a
+ratio of **0.047 or less** (pr02 0.046, pr01 0.040, pr07 0.020, a5-50 0.0009, a6-60 0.0, a8-96
+0.0004, spread 60 0.003, every other spread case ≤ 0.010). The shipped threshold,
+`DENSE_MUTUAL_PAIR_RATIO_THRESHOLD = 0.09`, is the midpoint of that gap (0.046 → 0.137); any
+value in the gap classifies all 27 cases the same way, and a test pins the constant inside it.
+The five sample datasets and the shadow day fall in or below the gap and stay on
+STANDARD_EXACT, where each closes in well under a second: `tiny` 0.000, `stress` 0.004,
+`shadow` 0.037, `normal` 0.044, `wheelchair_heavy` 0.059, `pilot` 0.070 (synthetic provider;
+the live ratio for `pilot` depends on Google's estimates and is recorded with the live
+baseline). `dense 12/4` (0.045) also stays on STANDARD_EXACT and closes in 0.06 s.
+
+The shipped selector reproduces profile A on every STANDARD_EXACT case and profile B on every
+DENSE_EXACT case, status, objectives and fingerprint alike (the last two columns), so the
+benchmark matrix above is the complete description of what production now does.
+
+### 11.5 What shipped
+
+`dispatch_api.optimizer` now declares two explicit `SolverProfile` values and one selector:
+
+| | `STANDARD_EXACT` | `DENSE_EXACT` |
+|---|---|---|
+| `linearization_level` | 1 (the previous inherited default, now stated) | 2 |
+| `num_search_workers` | 1 | 1 |
+| `random_seed` | 0 | 0 |
+| `max_time_in_seconds` | 30.0, each phase | 30.0, each phase |
+| Everything else | OR-Tools 9.15 defaults | OR-Tools 9.15 defaults |
+| Selected when | `mutual_pair_ratio` < 0.09 | `mutual_pair_ratio` ≥ 0.09 |
+
+`SolveDiagnostics` records `mutual_pair_ratio` and `solver_profile` for every solve (diagnostic
+only, never part of the public result). No runtime fallback exists: one profile is chosen before
+the first solve and both phases run under it; a non-OPTIMAL status under either profile still
+raises `OptimizerInternalError` exactly as before. `tests/test_solver_profile.py` pins the
+selection boundary from both sides, that the threshold sits inside the measured gap, that every
+parameter above is in force at both solve calls for either profile, that the selection ignores
+the time budget, and that the two profiles agree on SO1, SO2 and validity on ordered and dense
+days. `tests/corpus/test_public_benchmarks.py` moves Manhattan 16/4 and 20/4 from the
+beyond-envelope xfail list into the oracle-asserted list.
+
+Not shipped, deliberately: a solver-profile field on `ScheduleMetadata`, the persisted
+`proposals` row or `audit_events`. None of the existing version fields (`fingerprint_schema_version`,
+`api_version`, `proposal_version`, `objective_set`) describes the solver configuration, and adding
+one changes the public `GenerateScheduleResult` shape and the persistence schema (a migration).
+That is a stop-and-propose item (section 11.9), not something this stage may do silently.
+
+### 11.6 Dense demand, before and after
+
+| Case | Before (default search) | After (structural profile) |
+|---|---|---|
+| synthetic dense 16/4 | OPTIMAL 12/16, 3.8 s | OPTIMAL 12/16, 1.6 s |
+| synthetic dense 20/4 | OPTIMAL 12/20, 0.5 s | OPTIMAL 12/20, 1.6 s |
+| synthetic dense 25/5 | **FEASIBLE 15, bound 25 at the guard → `OptimizerInternalError`** | **OPTIMAL 15/25, 12.8 s, validator valid** |
+| synthetic dense 24/6 (`tests/corpus/test_scale.py`) | **FEASIBLE at the guard** | **OPTIMAL 13/24, 0.9 s, validator valid** |
+| synthetic dense 40/8 | FEASIBLE 22, bound 41 at the guard | FEASIBLE 20, bound 40 at the guard (still fails) |
+| Manhattan 12/4 | OPTIMAL 11/12, 0.4 s | OPTIMAL 11/12, 1.0 s |
+| Manhattan 16/4 | **FEASIBLE 11, bound 18 at the guard** | **OPTIMAL 11/16, 11.2 s, validator valid** |
+| Manhattan 20/4 | **FEASIBLE 11, bound 22 at the guard (also after 180 s)** | **OPTIMAL 11/20, 26.0 s, validator valid** |
+| Manhattan 40/8 | FEASIBLE 22, bound 39 at the guard | FEASIBLE 20, bound 38 at the guard (still fails) |
+
+Manhattan 20/4 sits at 26 s total on this machine, about 4 s under the guard, and is the least
+comfortable case that now closes; a slower deployment machine would push it back out. 40 trips
+in one 15-minute window on 8 vehicles remain out of reach for any single-worker exact
+configuration measured here (the bound reaches 38-40 but the LP cannot close 20 → 38 in 30 s).
+
+### 11.7 Regressions
+
+No workload that closed under the previous configuration fails or changes objective under the
+shipped selector; the shipped selector reproduces profile A's timings on every STANDARD_EXACT
+case (the P column of 11.4 versus the A column of 11.3 agree within run-to-run noise). The
+regressions that global `linearization_level=2` would have caused, and that the selector
+avoids, are: spread 60 (SO2 phase 11.7 s → guard, proposal lost), Cordeau a8-96 (30.5 s → guard,
+proposal lost), Cordeau pr02 (4.6 s → 20.8 s), a6-60 (14.0 s → 17.4 s), a5-50 (4.5 s → 6.7 s).
+Within the DENSE_EXACT population the profile is slower on two small cases that were already
+fast, dense 20/4 (0.5 s → 1.6 s, SO2 phase 0.19 s → 1.13 s) and Manhattan 12/4 (0.4 s → 1.0 s,
+SO2 phase 0.22 s → 0.88 s): the LP is overhead a sub-second search does not need. Both remain
+far inside the budget and are accepted as the price of the same profile closing 25/5, 16/4 and
+20/4.
+
+### 11.8 Tie-break contract and fingerprints
+
+The question was whether the approved "deterministic tie-breaking" contract means (A)
+deterministic within a fixed version and configuration, or (B) one canonical proposal that
+must survive a change of mathematically equivalent solver implementation. The authoritative
+sources say (A), explicitly:
+
+- `docs/PROJECT_DECISIONS.md`, decision `deterministic-equal-optima`: "For identical input, model
+  build, and dependency version, deterministic input and model order plus a single worker and
+  fixed seed are sufficient; equal optima do not require a canonical secondary objective."
+  Determinism is scoped to identical model build and dependency version; a canonical ordering
+  among equal optima is declined by name.
+- `docs/specs/application-services.md` §10: `compute_proposal_fingerprint` "proves the exact same
+  schedule was produced from that exact input under the same objective semantics" and "the same
+  request producing the same schedule ... always yields the same proposal fingerprint". It is a
+  content-identity digest of the schedule that was produced; it makes no claim that a different
+  implementation would produce the same schedule.
+- `docs/specs/approval-workflow.md` §"What this means for approval": binding an approval to
+  `(proposal_id, proposal_fingerprint)` proves "a human explicitly approved this exact,
+  already-decided schedule"; it "does not prove that schedule remains reproducible".
+- `docs/specs/simulation-comparison.md` §7 and decision `comparison-objective-preference`: SO1,
+  then SO2, "OBJECTIVE_TIE otherwise. No other metric ... ever breaks the tie" — the contract has
+  no total order over equally optimal schedules, by decision.
+- Tests: `tests/test_optimizer.py::test_deterministic_result_for_identical_input` and
+  `tests/corpus/test_determinism.py` assert equality of repeated runs, fresh processes and
+  provider orderings **within one codebase**; no test pins a solved fingerprint across versions
+  (the only pinned digests, `tests/test_canonical_fingerprint_regression.py`, hash a hand-built
+  result to protect the canonicalization, not the solver).
+
+The one plain-language statement, `docs/DESIGN_PARTNER_HANDOFF.md` ("The same day run twice
+produces the same proposal, so anything you see can be reproduced"), is consistent with (A) when
+both runs are on the same deployed version, which is the situation a design partner is in; it
+does not promise identity across upgrades, and this stage does not change its wording. The
+contract therefore requires (A) only, the current objective imposes no canonical total order and
+was never meant to, and **proposal fingerprints may legitimately change across implementation
+versions while every objective value stays identical**. That is exactly what the differential
+harness observed for the model reduction (247 cases: 185 identical fingerprints, 62 tie-break
+differences, zero objective, status, validator or explanation differences) and what the A → B
+columns in 11.3 show for this stage: every DENSE_EXACT case's fingerprint differs from profile
+A's, with identical SO1 count, SO2 lateness and validator verdict. No secondary objective or
+tie-break layer was added; a canonical proposal identity across versions would be a new contract
+decision, not a solver change. Recorded fingerprints for datasets with ties, including the pilot
+live baseline, must be re-recorded deliberately after such a change and never overwritten.
+
+### 11.9 Regression results
+
+Run after the two commits of this stage (`9f8c7af`, `2166b7a`) with the shipped selector, back
+to back in one detached chain on 2026-09-06:
+
+| Suite | Command | Result |
+|---|---|---|
+| Ruff lint / format | `uv run ruff check .` / `uv run ruff format --check .` | clean |
+| Strict mypy | `uv run mypy` | clean, 174 source files |
+| Complete backend suite (HC/SO/IV, independent validator, explanations, services, API, persistence, connectors, overrides, approval, exports, shadow-pilot runner, contract corpus, adversarial days, 72 generative days, 63 mutations, determinism, provider failures, differential default) | `uv run pytest` | **1121 passed**, 1 skipped, 124 deselected (opt-in markers) |
+| Corpus benchmark tier: 900-day generative sweep (6 profiles × 150 seeds), scale ladder, dense ladder, slow mutations | `uv run pytest tests/corpus -m benchmark` | **14 passed**, 3 xfailed (spread 100 FEASIBLE at the guard, 200 and 500 UNKNOWN, unchanged from section 5) |
+| Optimizer benchmark tiers (5/2, 20/4, 60/10) and the 60/12 `stress` dataset ceiling | `uv run pytest tests/test_optimizer_benchmark.py tests/test_sample_data_stress.py -m benchmark` | **7 passed**, 25 s |
+| Public benchmarks: 21 Cordeau instances parsed, 17 through the oracle, 3 hostile enrichments, Manhattan 8/2, 10/4, 12/4, **16/4, 20/4** through the oracle | `uv run pytest tests/corpus/test_public_benchmarks.py -m public_benchmark` | **46 passed**, 3 xfailed (Manhattan 40/8 at offsets 0 and 500, 80/12) |
+| Differential proof, default corpus (unreduced vs reduced model) | `uv run pytest tests/corpus/test_differential.py` | **234 cases, all equal** on status, SO1, SO2, validator and explanations; 120 identical fingerprints, 114 equal-objective tie-break differences, 0 timeouts |
+| Differential proof, Cordeau + Manhattan | `... -m public_benchmark` | **13 passed** |
+| Frontend | `npm test` / `npm run typecheck` / `npm run lint` | 52/52 tests, `tsc` clean, ESLint clean |
+
+Two readings. First, the dense ladder inside `-m benchmark` now proves every level:
+12/4 (9 scheduled, 0.04 s), 16/4 (12, 1.7 s), 20/4 (12, 1.7 s) and **24/6 (13 scheduled, 0.9 s),
+which was FEASIBLE at the guard in section 5**; its xfail branch is no longer taken. Second, the
+differential harness's tie-break count rose from 52 to 114 of 234 without a single objective
+difference: the harness's unreduced arm keeps every arc, so its `mutual_pair_ratio` is higher
+than the reduced arm's and some small cases now solve under `DENSE_EXACT` unreduced and
+`STANDARD_EXACT` reduced. The harness still proves what it exists to prove (reduction changes no
+status, objective, validator verdict or explanation); the extra fingerprint movement is the
+same equal-optimum tie-break effect described in 11.8, now with two exact search paths instead of
+one. Opt-in suites needing external resources (`live_db` PostgreSQL, `live_provider` Google
+Routes) were not run; the first is out of scope for a solver change, the second is blocked
+(docs/PILOT_READINESS.md, "Solver-configuration stages (2026-09-06)").
+
+### 11.10 Practical V1 envelope (measured with the shipped selector, 30 s guard, this machine)
+
+| Demand shape | Trips | Pairings | Ratio | Profile | Status | Time (build + A + B) |
+|---|---|---|---|---|---|---|
+| Spread, two demand bands, 15-45 min windows | 25 | 4 | 0.010 | STANDARD | OPTIMAL 17/25 | 0.06 s |
+| Spread | 50 | 8 | 0.004 | STANDARD | OPTIMAL 49/50 | 5.6 s |
+| Spread | 60 | 10 | 0.003 | STANDARD | OPTIMAL 51/60 | 14.5 s |
+| Spread | 75 | 12 | 0.000 | STANDARD | OPTIMAL 63/75 | 19.1 s |
+| Spread | 100 | 17 | 0.002 | STANDARD | **FEASIBLE 96, bound 99, guard** | — |
+| Moderately constrained: sample `normal` (30-45 min windows, appointments) | 30 | 6 | 0.044 | STANDARD | OPTIMAL 30/30 | 0.3 s |
+| Moderately constrained: sample `pilot` | 23 | 6 | 0.070 | STANDARD | OPTIMAL 22/23 | 0.15 s |
+| Moderately constrained: sample `shadow` | 42 | 8 | 0.037 | STANDARD | OPTIMAL 39/42 | 1.5 s |
+| Moderately constrained: sample `stress` | 60 | 12 | 0.004 | STANDARD | OPTIMAL 60/60 | 17.9 s |
+| Full-day DARP windows, Cordeau a-class (Q=3, L=30) | 60 | 6 | 0.000 | STANDARD | OPTIMAL 60/60 | 14.3 s |
+| Full-day DARP windows, Cordeau a8-96 | 96 | 8 | 0.000 | STANDARD | OPTIMAL 96/96 | 31.3 s |
+| Full-day DARP windows, Cordeau pr02 | 48 | 5 | 0.046 | STANDARD | OPTIMAL 48/48 | 4.7 s |
+| Dense, one 15-minute window, synthetic | 16 | 4 | 0.275 | DENSE | OPTIMAL 12/16 | 1.6 s |
+| Dense, synthetic | 20 | 4 | 0.137 | DENSE | OPTIMAL 12/20 | 1.7 s |
+| Dense, synthetic | 24 | 6 | — | DENSE | OPTIMAL 13/24 | 0.9 s |
+| Dense, synthetic | 25 | 5 | 0.227 | DENSE | OPTIMAL 15/25 | 12.9 s |
+| Dense, synthetic | 40 | 8 | 0.250 | DENSE | **FEASIBLE 20, bound 40, guard** | — |
+| Dense, real Manhattan taxi demand, OSRM durations | 12 | 4 | 0.460 | DENSE | OPTIMAL 11/12 | 1.0 s |
+| Dense, Manhattan | 16 | 4 | 0.545 | DENSE | OPTIMAL 11/16 | 11.3 s |
+| Dense, Manhattan | 20 | 4 | 0.377 | DENSE | OPTIMAL 11/20 | 26.0 s |
+| Dense, Manhattan | 40 | 8 | 0.416 | DENSE | **FEASIBLE 20, bound 38, guard** | — |
+
+Reading: spread and moderately constrained demand closes to 75 trips / 12 pairings (and the
+60/12 `stress` day) with a 100/17 spread day the first failure; full-day DARP windows close to 96
+requests on 8 vehicles; dense same-window demand now closes to 25 trips on 5 pairings synthetic
+and 20 on 4 from real taxi demand, with 40/8 the first failure in both. Density, not trip count,
+sets the edge: a 96-request full-day instance proves optimal while 40 same-window requests do
+not.
+
+### 11.11 FEASIBLE-vs-OPTIMAL decision
+
+Can the exact configuration cover a useful V1 operating envelope without changing product
+semantics? **Yes.** The pilot documentation's 20-45 trip working range is covered for spread and
+moderately constrained days (every sample dataset, spread to 75, the 42-trip shadow day) and,
+after this stage, for dense same-window demand up to 20-25 trips on 4-5 vehicles, which is the
+shape section 5 found failing at 16-20. The remaining failure envelope (40 same-window trips on
+8 vehicles; 100 spread trips on 17 pairings; 80/12 Manhattan) lies outside the documented V1
+working range, so no time-bounded FEASIBLE semantics, optimality-gap reporting or approximate
+mode is needed now. Those remain future product decisions and nothing here pre-empts them.
 
 ## Appendix — generated catalogue and coverage
 

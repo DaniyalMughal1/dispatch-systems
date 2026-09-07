@@ -984,6 +984,18 @@ planning. These decisions are binding unless a human explicitly changes this fil
       "section": "Pilot readiness",
       "decision": "The `pilot` BUILD_PLAN stage remains the active stage (current_stage unchanged, stage status unchanged from \"planned\") after this checkpoint. Only a partial pilot-gate checklist update was made (items 2, 3, 5, 6 checked; items 1, 4, 7 remain unchecked). The stage will close only once its three remaining external requirements -- real operator/dispatcher review (item 1, also closing item 4's human half) and live Google Routes verification (item 7) -- are actually satisfied, not merely locally simulated or asserted.",
       "rationale": "A BUILD_PLAN stage closeout is supposed to reflect repository reality, not aspiration (the same discipline already stated at the top of the master checklist) -- checking off items that require external resources this environment does not have would misrepresent the stage as closeable when three of its own literal requirements are still open."
+    },
+    {
+      "id": "solver-profile-structural-selection",
+      "section": "Scheduling",
+      "decision": "CP-SAT runs one of two explicit, named, exact parameter profiles: STANDARD_EXACT (linearization_level=1, the previously inherited OR-Tools default now stated) and DENSE_EXACT (linearization_level=2); both single worker, fixed seed, same 30 s guard, same model, same HC1-HC13 / SO1 / SO2 semantics, OPTIMAL-only. The profile is selected before the first solve by select_solver_profile from one structural property of the reduced model, the share of candidate pairs that remain order-feasible in both directions (mutual_pair_ratio >= 0.09 -> DENSE_EXACT). The threshold is the midpoint of the gap measured on the 2026-09-06 benchmark ladder (docs/STRESS_TEST_MATRIX.md section 11) and is re-derived from evidence, never nudged. Selection never depends on elapsed time, a first attempt, partial solution quality or randomness; there is no runtime fallback, no solver race, no adaptive budget and no FEASIBLE acceptance.",
+      "rationale": "Global linearization_level=2 closes the dense same-window cases (Manhattan 16/4, 20/4, synthetic dense 25/5) but costs spread 60 and Cordeau a8-96 their optimality proofs; the structural selection keeps every previously closing case and adds the dense ones. Keeping every parameter explicit means an OR-Tools upgrade cannot silently change the search."
+    },
+    {
+      "id": "tie-break-contract-version-scoped",
+      "section": "Scheduling",
+      "decision": "Confirmed reading of deterministic-equal-optima and the fingerprint specs: determinism is guaranteed within one code version, model build, configuration and dependency version (identical request -> identical proposal fingerprint, in-process and across fresh processes). It is NOT a promise of one canonical proposal across implementation versions: the objective set imposes no total order over equally optimal schedules, so a model reduction or solver-parameter change may return a different equally optimal schedule and a different proposal fingerprint with identical SO1, SO2, validator and explanation results. Recorded fingerprints of tie-heavy datasets (including live pilot baselines) are therefore re-recorded as new versioned records after such a change, never edited in place.",
+      "rationale": "Reading the authoritative spec/tests rather than assuming: a canonical cross-version proposal identity would require a new secondary objective or tie-break layer, which deterministic-equal-optima explicitly declines; adding one silently would change the approved optimization objective."
     }
   ]
 }
