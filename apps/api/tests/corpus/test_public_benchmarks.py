@@ -80,13 +80,15 @@ def test_cordeau_hostile_enrichment_unqualified_drivers(name: str) -> None:
     assert outcome is not None
 
 
-MANHATTAN_INSIDE_ENVELOPE = [(8, 2, 0), (10, 4, 0), (12, 4, 0)]
-MANHATTAN_BEYOND_ENVELOPE = [(16, 4, 0), (20, 4, 0), (40, 8, 0), (40, 8, 500), (80, 12, 1000)]
-"""Measured 2026-09-05 (docs/STRESS_TEST_MATRIX.md): consecutive Manhattan requests share one
-15-minute window, and from 16 requests on 4 vehicles CP-SAT cannot prove the SO1 optimum
-inside MAX_SOLVE_SECONDS (nor in 180 s). Those slices are recorded as the current envelope,
-not hidden: they xfail on OptimizerInternalError and turn into a pass the day the solver
-copes, which is exactly the signal wanted."""
+MANHATTAN_INSIDE_ENVELOPE = [(8, 2, 0), (10, 4, 0), (12, 4, 0), (16, 4, 0), (20, 4, 0)]
+MANHATTAN_BEYOND_ENVELOPE = [(40, 8, 0), (40, 8, 500), (80, 12, 1000)]
+"""Measured 2026-09-05 / 2026-09-06 (docs/STRESS_TEST_MATRIX.md sections 5 and 11): consecutive
+Manhattan requests share one 15-minute window. Under the default CP-SAT search the SO1 optimum
+could not be proved from 16 requests on 4 vehicles (nor in 180 s); the DENSE_EXACT solver
+profile (linearization_level=2, selected structurally) proves 16/4 in ~11 s and 20/4 in ~25 s
+on the development machine, so those two slices moved inside the envelope. 40/8 and 80/12
+remain beyond it, recorded as xfails on OptimizerInternalError, not hidden: they turn into a
+pass the day the solver copes, which is exactly the signal wanted."""
 
 
 def _manhattan_case(max_trips: int, max_vehicles: int, offset: int) -> None:

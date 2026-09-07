@@ -31,8 +31,10 @@ DENSE_LEVELS = [(12, 4), (16, 4), (20, 4), (24, 6)]
 
 @pytest.mark.parametrize(("trips", "pairings"), DENSE_LEVELS)
 def test_dense_window_level(trips: int, pairings: int) -> None:
-    """Public-data-free reproducer of the Manhattan cliff (measured 2026-09-05: 12/4 and 16/4
-    prove optimal, 20/4 and 24/6 do not inside MAX_SOLVE_SECONDS)."""
+    """Public-data-free reproducer of the Manhattan cliff (measured 2026-09-05 under the default
+    search: 12/4 and 16/4 prove optimal, 20/4 and 24/6 do not inside MAX_SOLVE_SECONDS;
+    re-measured 2026-09-06 under the structural DENSE_EXACT profile, docs/STRESS_TEST_MATRIX.md
+    section 11)."""
     result = run_scenario_level(dense_window_scenario(trips, pairings))
     print("\n" + HEADER + "\n" + result.row())
     if result.status == "OPTIMAL":
