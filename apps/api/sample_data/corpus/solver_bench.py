@@ -1,7 +1,7 @@
 """Solver benchmark ladder with model-size diagnostics (dense-demand scalability stage).
 
-    cd apps/api && uv run python -m sample_data.corpus.solver_bench [--out results.jsonl]
-                                                                  [--only dense,spread,cordeau,manhattan]
+    cd apps/api && uv run python -m sample_data.corpus.solver_bench \
+        [--out results.jsonl] [--only dense,spread,cordeau,manhattan]
 
 One row per case: trips, pairings, statically eligible (trip, pairing) pairs, assignment
 variables, between-arcs considered vs kept (pruning %), CP-SAT variables/constraints, build
@@ -16,6 +16,7 @@ import resource
 import sys
 import time
 from collections.abc import Callable
+from functools import partial
 
 from dispatch_api import optimizer
 from dispatch_api.independent_validator import validate_schedule
@@ -108,25 +109,28 @@ def row(r: dict[str, object]) -> str:
     )
 
 
+def _cordeau_case(name: str) -> Scenario:
+    from .benchmarks import cordeau
+
+    return cordeau.to_scenario(cordeau.load(name))
+
+
 def cases(only: set[str]) -> list[tuple[str, Callable[[], Scenario]]]:
     out: list[tuple[str, Callable[[], Scenario]]] = []
     if "dense" in only:
         for trips, pairings in ((10, 2), (16, 4), (20, 4), (25, 5), (40, 8)):
             out.append(
-                (
-                    f"dense {trips}/{pairings}",
-                    lambda t=trips, p=pairings: dense_window_scenario(t, p),
-                )
+                (f"dense {trips}/{pairings}", partial(dense_window_scenario, trips, pairings))
             )
     if "spread" in only:
         for trips in (25, 50, 75, 100, 200):
-            out.append((f"spread {trips}", lambda t=trips: scale_scenario(t)))
+            out.append((f"spread {trips}", partial(scale_scenario, trips)))
     if "cordeau" in only:
         from .benchmarks import cordeau
 
         for name in ("a2-16", "a4-32", "a6-60", "b4-40", "pr02", "pr07"):
             if (cordeau.DATA_DIR / name).exists():
-                out.append((f"cordeau {name}", lambda n=name: cordeau.to_scenario(cordeau.load(n))))
+                out.append((f"cordeau {name}", partial(_cordeau_case, name)))
     if "manhattan" in only:
         from .real_demand import manhattan
 
@@ -135,9 +139,7 @@ def cases(only: set[str]) -> list[tuple[str, Callable[[], Scenario]]]:
                 out.append(
                     (
                         f"manhattan {trips}/{pairings}",
-                        lambda t=trips, p=pairings: manhattan.build_scenario(
-                            max_trips=t, max_vehicles=p
-                        ),
+                        partial(manhattan.build_scenario, max_trips=trips, max_vehicles=pairings),
                     )
                 )
     return out
