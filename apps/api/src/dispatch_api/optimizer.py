@@ -177,6 +177,16 @@ def schedule(
 
     exceptions_by_trip: dict[TripId, list[ConstraintViolation]] = defaultdict(list)
 
+    if isinstance(travel_time_provider, BatchTravelTimeProvider):
+        # The HC13 precheck below looks up each ride-capped trip's own leg one at a time; warm
+        # those exact pairs in one batch first. Same lookups, same answers (a provider's estimate
+        # for a pair does not depend on batching), fewer billable single-element requests.
+        travel_time_provider.prefetch(
+            (trip.pickup_location, trip.dropoff_location)
+            for trip in request.trips
+            if trip.max_ride_minutes is not None
+        )
+
     feasible_trips = _filter_trip_feasibility(
         request.trips, travel_time_provider, exceptions_by_trip
     )

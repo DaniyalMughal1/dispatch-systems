@@ -116,10 +116,8 @@ def test_shuffled_prefetch_order_and_cache_hits_do_not_change_the_proposal() -> 
     warm = CachingBatchProvider(inner)
     warm_fp = compute_proposal_fingerprint(input_fp, schedule(request, warm))
     assert warm.prefetched, "prefetch was never called"
-    # The HC13 precheck (check_trip_max_ride_time_feasibility) runs before the batch prefetch,
-    # so each trip with max_ride_minutes costs one cold own-leg lookup. Everything else must hit.
-    max_ride_trips = sum(1 for t in request.trips if t.max_ride_minutes is not None)
-    assert warm.misses <= max_ride_trips, (warm.misses, max_ride_trips)
+    # The HC13 precheck's own legs are batch-prefetched first, so every optimizer lookup hits.
+    assert warm.misses == 0, warm.misses
 
     reversed_order = CachingBatchProvider(inner, prefetch_order=lambda pairs: list(reversed(pairs)))
     reversed_fp = compute_proposal_fingerprint(input_fp, schedule(request, reversed_order))
