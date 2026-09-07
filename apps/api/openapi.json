@@ -2531,6 +2531,13 @@
         "title": "VehicleDTO",
         "type": "object"
       }
+    },
+    "securitySchemes": {
+      "HTTPBearer": {
+        "description": "API credential issued per organization",
+        "scheme": "bearer",
+        "type": "http"
+      }
     }
   },
   "info": {
@@ -2594,6 +2601,11 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Import Csv Endpoint",
         "tags": [
           "imports"
@@ -2682,6 +2694,11 @@
             "description": "Internal Server Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "List Schedule Proposals Endpoint",
         "tags": [
           "schedules"
@@ -2761,6 +2778,11 @@
             "description": "Internal Server Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Compare Schedules Endpoint",
         "tags": [
           "schedules"
@@ -2866,6 +2888,11 @@
             "description": "Internal Server Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Generate Schedule Endpoint",
         "tags": [
           "schedules"
@@ -2971,6 +2998,11 @@
             "description": "Internal Server Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Simulate Schedule Endpoint",
         "tags": [
           "schedules"
@@ -3050,6 +3082,11 @@
             "description": "Internal Server Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Get Schedule Proposal Endpoint",
         "tags": [
           "schedules"
@@ -3165,6 +3202,11 @@
             "description": "Internal Server Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Approve Proposal Endpoint",
         "tags": [
           "schedules"
@@ -3278,6 +3320,11 @@
             "description": "Internal Server Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Export Schedule Endpoint",
         "tags": [
           "schedules"
@@ -3386,6 +3433,11 @@
             "description": "Internal Server Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Simulate Manual Override Endpoint",
         "tags": [
           "schedules"
