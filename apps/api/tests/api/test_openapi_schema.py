@@ -6,6 +6,8 @@ _EXPECTED_OPERATION_IDS = {
     ("/v1/schedules/generate", "post"): "generateScheduleV1",
     ("/v1/schedules/simulate", "post"): "simulateScheduleV1",
     ("/v1/schedules/compare", "post"): "compareSchedulesV1",
+    ("/v1/schedules/{proposal_id}", "get"): "getScheduleProposalV1",
+    ("/v1/schedules", "get"): "listScheduleProposalsV1",
     ("/healthz", "get"): "healthCheck",
 }
 

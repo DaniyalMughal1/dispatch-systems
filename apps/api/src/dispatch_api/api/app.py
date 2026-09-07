@@ -23,7 +23,7 @@ from .errors import (
     internal_error,
     map_application_service_error,
 )
-from .routers import approval, exports, health, imports, overrides, schedules
+from .routers import approval, exports, health, imports, overrides, proposal_history, schedules
 
 logger = logging.getLogger("dispatch_api.api")
 
@@ -128,6 +128,7 @@ def create_app() -> FastAPI:
     app.include_router(approval.router)
     app.include_router(exports.router)
     app.include_router(imports.router)
+    app.include_router(proposal_history.router)
     app.include_router(health.router)
 
     @app.exception_handler(ApiError)

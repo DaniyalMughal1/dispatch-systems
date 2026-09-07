@@ -67,3 +67,32 @@ def test_no_api_module_calls_the_core_orchestration_functions_directly() -> None
         "dispatch_api/api/ must reach the deterministic core's orchestration only through "
         "dispatch_api.services:\n" + "\n".join(violations)
     )
+
+
+# --- proposal-history read-only tripwire (docs/specs/proposal-history.md section 7) ---------
+
+_READ_ONLY_ROUTER = _API_PACKAGE_ROOT / "routers" / "proposal_history.py"
+_WRITE_PRIMITIVE_PREFIXES = ("insert_", "upsert_", "settle_", "claim_")
+_SERVICE_ORCHESTRATION_NAMES = {"generate_schedule", "simulate_schedule", "compare_proposals"}
+
+
+def _imported_names(path: Path) -> set[str]:
+    tree = ast.parse(path.read_text())
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            names.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.Import):
+            names.update(alias.name for alias in node.names)
+    return names
+
+
+def test_get_endpoints_import_no_write_primitive_and_no_services_orchestration() -> None:
+    """GET retrieval must never write, never settle idempotency, and never run the scheduling
+    pipeline -- the module simply cannot reach any of those names."""
+    names = _imported_names(_READ_ONLY_ROUTER)
+    writes = sorted(n for n in names if n.startswith(_WRITE_PRIMITIVE_PREFIXES))
+    assert writes == [], f"read-only router imports write primitives: {writes}"
+    orchestration = sorted(names & _SERVICE_ORCHESTRATION_NAMES)
+    assert orchestration == [], f"read-only router imports orchestration: {orchestration}"
+    assert "get_travel_time_provider" not in names, "read-only router must not depend on a provider"
