@@ -1002,6 +1002,53 @@
         "title": "OverrideChangeFactDTO",
         "type": "object"
       },
+      "ProposalAuditEventDTO": {
+        "properties": {
+          "correlation_id": {
+            "title": "Correlation Id",
+            "type": "string"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "event_id": {
+            "format": "uuid",
+            "title": "Event Id",
+            "type": "string"
+          },
+          "event_type": {
+            "title": "Event Type",
+            "type": "string"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "title": "Occurred At",
+            "type": "string"
+          },
+          "outcome": {
+            "title": "Outcome",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_id",
+          "event_type",
+          "occurred_at",
+          "correlation_id",
+          "outcome",
+          "error_code"
+        ],
+        "title": "ProposalAuditEventDTO",
+        "type": "object"
+      },
       "ProposalComparisonResponseDTO": {
         "properties": {
           "assignment_changes": {
@@ -1122,6 +1169,216 @@
           "reasons"
         ],
         "title": "ProposalCompatibilityDTO",
+        "type": "object"
+      },
+      "ProposalDetailResponseDTO": {
+        "properties": {
+          "api_version": {
+            "title": "Api Version",
+            "type": "string"
+          },
+          "approval": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalResponseDTO"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "audit_events": {
+            "items": {
+              "$ref": "#/components/schemas/ProposalAuditEventDTO"
+            },
+            "title": "Audit Events",
+            "type": "array"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "explanation": {
+            "$ref": "#/components/schemas/SchedulingExplanationDTO"
+          },
+          "exports": {
+            "items": {
+              "$ref": "#/components/schemas/ProposalExportSummaryDTO"
+            },
+            "title": "Exports",
+            "type": "array"
+          },
+          "fingerprint_schema_version": {
+            "title": "Fingerprint Schema Version",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "generated",
+              "simulated"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "lineage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProposalLineageDTO"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "metadata": {
+            "$ref": "#/components/schemas/ScheduleMetadataDTO"
+          },
+          "metrics": {
+            "$ref": "#/components/schemas/ProposalMetricsDTO"
+          },
+          "operating_day": {
+            "format": "date",
+            "title": "Operating Day",
+            "type": "string"
+          },
+          "proposal_id": {
+            "format": "uuid",
+            "title": "Proposal Id",
+            "type": "string"
+          },
+          "proposal_version": {
+            "title": "Proposal Version",
+            "type": "integer"
+          },
+          "routing_snapshot": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RoutingSnapshotSummaryDTO"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "schedule": {
+            "$ref": "#/components/schemas/SchedulingResultDTO"
+          },
+          "validation": {
+            "$ref": "#/components/schemas/ValidationStateDTO"
+          }
+        },
+        "required": [
+          "proposal_id",
+          "proposal_version",
+          "kind",
+          "created_at",
+          "operating_day",
+          "api_version",
+          "fingerprint_schema_version",
+          "metadata",
+          "schedule",
+          "explanation",
+          "validation",
+          "metrics",
+          "approval",
+          "exports",
+          "lineage",
+          "routing_snapshot",
+          "audit_events"
+        ],
+        "title": "ProposalDetailResponseDTO",
+        "type": "object"
+      },
+      "ProposalExportSummaryDTO": {
+        "properties": {
+          "content_sha256": {
+            "title": "Content Sha256",
+            "type": "string"
+          },
+          "export_id": {
+            "format": "uuid",
+            "title": "Export Id",
+            "type": "string"
+          },
+          "export_schema_version": {
+            "title": "Export Schema Version",
+            "type": "string"
+          },
+          "export_type": {
+            "title": "Export Type",
+            "type": "string"
+          },
+          "generated_at": {
+            "format": "date-time",
+            "title": "Generated At",
+            "type": "string"
+          },
+          "outcome": {
+            "title": "Outcome",
+            "type": "string"
+          }
+        },
+        "required": [
+          "export_id",
+          "export_type",
+          "export_schema_version",
+          "generated_at",
+          "content_sha256",
+          "outcome"
+        ],
+        "title": "ProposalExportSummaryDTO",
+        "type": "object"
+      },
+      "ProposalLineageDTO": {
+        "properties": {
+          "baseline_proposal_fingerprint": {
+            "title": "Baseline Proposal Fingerprint",
+            "type": "string"
+          },
+          "baseline_proposal_id": {
+            "format": "uuid",
+            "title": "Baseline Proposal Id",
+            "type": "string"
+          },
+          "override_id": {
+            "format": "uuid",
+            "title": "Override Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "override_id",
+          "baseline_proposal_id",
+          "baseline_proposal_fingerprint"
+        ],
+        "title": "ProposalLineageDTO",
+        "type": "object"
+      },
+      "ProposalListResponseDTO": {
+        "properties": {
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "proposals": {
+            "items": {
+              "$ref": "#/components/schemas/ProposalSummaryDTO"
+            },
+            "title": "Proposals",
+            "type": "array"
+          },
+          "truncated": {
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "proposals",
+          "limit",
+          "truncated"
+        ],
+        "title": "ProposalListResponseDTO",
         "type": "object"
       },
       "ProposalMetricsDTO": {
@@ -1255,6 +1512,201 @@
           "total_assignment_elapsed_seconds_delta"
         ],
         "title": "ProposalMetricsDeltaDTO",
+        "type": "object"
+      },
+      "ProposalSummaryDTO": {
+        "properties": {
+          "approval_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approval Id"
+          },
+          "approval_status": {
+            "enum": [
+              "approved",
+              "not_approved"
+            ],
+            "title": "Approval Status",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "input_fingerprint": {
+            "title": "Input Fingerprint",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "generated",
+              "simulated"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "objective_set": {
+            "title": "Objective Set",
+            "type": "string"
+          },
+          "operating_day": {
+            "format": "date",
+            "title": "Operating Day",
+            "type": "string"
+          },
+          "proposal_fingerprint": {
+            "title": "Proposal Fingerprint",
+            "type": "string"
+          },
+          "proposal_id": {
+            "format": "uuid",
+            "title": "Proposal Id",
+            "type": "string"
+          },
+          "proposal_version": {
+            "title": "Proposal Version",
+            "type": "integer"
+          },
+          "provider_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Name"
+          },
+          "provider_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Version"
+          },
+          "routing_mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Routing Mode"
+          },
+          "routing_snapshot_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Routing Snapshot Fingerprint"
+          },
+          "scheduled_count": {
+            "title": "Scheduled Count",
+            "type": "integer"
+          },
+          "total_trip_count": {
+            "title": "Total Trip Count",
+            "type": "integer"
+          },
+          "unscheduled_count": {
+            "title": "Unscheduled Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "proposal_id",
+          "proposal_version",
+          "kind",
+          "created_at",
+          "operating_day",
+          "objective_set",
+          "input_fingerprint",
+          "proposal_fingerprint",
+          "routing_snapshot_fingerprint",
+          "provider_name",
+          "provider_version",
+          "routing_mode",
+          "scheduled_count",
+          "unscheduled_count",
+          "total_trip_count",
+          "approval_status",
+          "approval_id"
+        ],
+        "title": "ProposalSummaryDTO",
+        "type": "object"
+      },
+      "RoutingSnapshotSummaryDTO": {
+        "properties": {
+          "leg_count": {
+            "title": "Leg Count",
+            "type": "integer"
+          },
+          "provider_name": {
+            "title": "Provider Name",
+            "type": "string"
+          },
+          "provider_version": {
+            "title": "Provider Version",
+            "type": "string"
+          },
+          "resolved_at": {
+            "format": "date-time",
+            "title": "Resolved At",
+            "type": "string"
+          },
+          "routing_mode": {
+            "title": "Routing Mode",
+            "type": "string"
+          },
+          "routing_snapshot_fingerprint": {
+            "title": "Routing Snapshot Fingerprint",
+            "type": "string"
+          },
+          "routing_snapshot_id": {
+            "format": "uuid",
+            "title": "Routing Snapshot Id",
+            "type": "string"
+          },
+          "routing_snapshot_schema_version": {
+            "title": "Routing Snapshot Schema Version",
+            "type": "string"
+          },
+          "unavailable_leg_count": {
+            "title": "Unavailable Leg Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "routing_snapshot_id",
+          "routing_snapshot_fingerprint",
+          "routing_snapshot_schema_version",
+          "provider_name",
+          "provider_version",
+          "routing_mode",
+          "leg_count",
+          "unavailable_leg_count",
+          "resolved_at"
+        ],
+        "title": "RoutingSnapshotSummaryDTO",
         "type": "object"
       },
       "RowProvenanceEntryDTO": {
@@ -1989,6 +2441,35 @@
         "title": "ValidationError",
         "type": "object"
       },
+      "ValidationStateDTO": {
+        "description": "Every persisted proposal passed the independent-validation gate before it could be\nwritten (docs/specs/scheduling-api.md section 3's documented invariant); this block states\nthat invariant explicitly for a client reopening a proposal it did not just create.",
+        "properties": {
+          "valid": {
+            "const": true,
+            "title": "Valid",
+            "type": "boolean"
+          },
+          "validated_at_generation": {
+            "const": true,
+            "title": "Validated At Generation",
+            "type": "boolean"
+          },
+          "violations": {
+            "items": {
+              "type": "null"
+            },
+            "title": "Violations",
+            "type": "array"
+          }
+        },
+        "required": [
+          "valid",
+          "violations",
+          "validated_at_generation"
+        ],
+        "title": "ValidationStateDTO",
+        "type": "object"
+      },
       "VehicleAvailabilityWindowOverrideDTO": {
         "additionalProperties": false,
         "properties": {
@@ -2116,6 +2597,94 @@
         "summary": "Import Csv Endpoint",
         "tags": [
           "imports"
+        ]
+      }
+    },
+    "/v1/schedules": {
+      "get": {
+        "operationId": "listScheduleProposalsV1",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "operating_day",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Operating Day"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Correlation-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Correlation-Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProposalListResponseDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDTO"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "List Schedule Proposals Endpoint",
+        "tags": [
+          "schedules"
         ]
       }
     },
@@ -2403,6 +2972,85 @@
           }
         },
         "summary": "Simulate Schedule Endpoint",
+        "tags": [
+          "schedules"
+        ]
+      }
+    },
+    "/v1/schedules/{proposal_id}": {
+      "get": {
+        "operationId": "getScheduleProposalV1",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "proposal_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Proposal Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Correlation-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Correlation-Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProposalDetailResponseDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDTO"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDTO"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Get Schedule Proposal Endpoint",
         "tags": [
           "schedules"
         ]
