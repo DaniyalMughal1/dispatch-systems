@@ -117,6 +117,92 @@ def run_level(trips: int, *, seed: int = 1, explain: bool = True) -> LevelResult
     )
 
 
+def dense_window_scenario(trips: int, pairings: int, *, seed: int = 3) -> Scenario:
+    """Every trip requests pickup inside the same 15-minute window (the shape of a real
+    Manhattan taxi slice: consecutive requests arrive seconds apart). This is the regime where
+    SO1's optimality proof stops fitting in MAX_SOLVE_SECONDS long before the spread-out ladder
+    does; see docs/STRESS_TEST_MATRIX.md, "Dense-window envelope". SYNTHETIC."""
+    from datetime import timedelta
+    from random import Random
+
+    from .builders import Fleet, Plane, at, request, trip, window
+    from .provenance import synthetic_provenance
+    from .scenario import Category, Expectation
+
+    rng = Random(f"dense:{trips}:{pairings}:{seed}")
+    plane = Plane()
+    fleet = Fleet()
+    for i in range(pairings):
+        fleet.add(f"p{i}", plane.loc(rng.uniform(-3, 3), rng.uniform(-3, 3), f"depot{i}"))
+    day = []
+    for i in range(trips):
+        start = at(7) + timedelta(seconds=rng.randint(0, 60))
+        day.append(
+            trip(
+                f"t{i:02d}",
+                plane.loc(rng.uniform(-3, 3), rng.uniform(-3, 3), f"p{i}"),
+                plane.loc(rng.uniform(-3, 3), rng.uniform(-3, 3), f"d{i}"),
+                window(start, start + timedelta(minutes=15)),
+            )
+        )
+    name = f"scale/dense-window-{trips}x{pairings}"
+    return Scenario(
+        name=name,
+        category=Category.SCALE,
+        purpose=f"{trips} trips in one 15-minute window on {pairings} pairings, 5-15 min legs.",
+        request=request(day, fleet),
+        travel_time_provider=plane.provider(meters_per_second=6.0),
+        provenance=synthetic_provenance(name),
+        challenges=frozenset({"SO1", "HC9", "DETERMINISM"}),
+        expect=Expectation(),
+    )
+
+
+def run_scenario_level(scenario: Scenario, *, explain: bool = False) -> LevelResult:
+    provider = scenario.travel_time_provider
+    assert isinstance(provider, PlanarTravelTimeProvider)
+    trips = len(scenario.request.trips)
+    started = time.perf_counter()
+    try:
+        result = schedule(scenario.request, provider)
+    except OptimizerInternalError as exc:
+        return LevelResult(
+            trips,
+            len(scenario.request.pairings),
+            len(set(provider.calls)),
+            time.perf_counter() - started,
+            f"OptimizerInternalError: {str(exc)[:80]}",
+            0,
+            trips,
+            None,
+            None,
+            None,
+            _peak_rss_mb(),
+        )
+    generate_seconds = time.perf_counter() - started
+    started = time.perf_counter()
+    validation = validate_schedule(scenario.request, result, provider)
+    validator_seconds = time.perf_counter() - started
+    explain_seconds: float | None = None
+    if explain:
+        started = time.perf_counter()
+        explain_result(scenario.request, result, provider)
+        explain_seconds = time.perf_counter() - started
+    return LevelResult(
+        trips,
+        len(scenario.request.pairings),
+        len(set(provider.calls)),
+        generate_seconds,
+        "OPTIMAL",
+        len(result.assignments),
+        len(result.exceptions),
+        validator_seconds,
+        validation.valid,
+        explain_seconds,
+        _peak_rss_mb(),
+    )
+
+
 HEADER = (
     "| Trips | Pairings | Travel pairs | Generate | Solver | Scheduled | Validator | Explain "
     "| Peak RSS |\n"
