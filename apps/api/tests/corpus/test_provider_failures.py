@@ -13,7 +13,7 @@ from dispatch_api.optimizer import schedule
 from dispatch_api.services import errors as service_errors
 from dispatch_api.services.scheduling import generate_schedule
 from dispatch_api.services.types import ScheduleCommand
-from dispatch_api.travel import TravelTimeProvider, TravelTimeUnavailableError
+from dispatch_api.travel import TravelTimeUnavailableError
 from sample_data.corpus.generative import MEDIUM, SMALL, generate
 from sample_data.corpus.providers import (
     CountingFailureProvider,
@@ -92,46 +92,16 @@ def test_partial_failure_can_only_lose_trips_never_gain_them() -> None:
         assert len(schedule(scenario.request, flaky).assignments) <= baseline
 
 
-class _NegativeDurationProvider:
-    """A malformed provider that reports a negative duration for one leg."""
-
-    def __init__(self, inner: TravelTimeProvider, bad_pair: tuple[Location, Location]) -> None:
-        self._inner = inner
-        self._bad = bad_pair
-
-    def get_travel_estimate(self, origin: Location, destination: Location) -> TravelEstimate:
-        estimate = self._inner.get_travel_estimate(origin, destination)
-        if (origin, destination) == self._bad:
-            return TravelEstimate(duration_seconds=-600, distance_meters=estimate.distance_meters)
-        return estimate
-
-
-def test_negative_duration_estimate_is_observed_not_trusted_silently() -> None:
-    """A negative travel duration is malformed provider output. The V1 contract does not
-    define its handling; this test records the current behaviour so a change is deliberate:
-    the optimizer treats it as a (negative) between-arc, and the independent validator then
-    rejects any schedule that exploits it (VEHICLE_DOUBLE_BOOKED), so no such schedule can
-    reach a caller through generate_schedule()."""
-    scenario = generate(4, SMALL)
-    req = scenario.request
-    t0, t1 = req.trips[0], req.trips[1]
-    bad = (t0.dropoff_location, t1.pickup_location)
-    provider = _NegativeDurationProvider(scenario.travel_time_provider, bad)
-    try:
-        result = schedule(req, provider)
-    except Exception as exc:  # noqa: BLE001 -- a loud failure is acceptable here
-        assert "verification" in str(exc) or "OPTIMAL" in str(exc)
-        return
-    validation = validate_schedule(req, result, provider)
-    # Either the schedule never used the malformed arc (valid) or it did and the validator
-    # catches the overlap. Both are acceptable; a silently accepted overlap is not.
-    if not validation.valid:
-        assert any(v.code.value == "vehicle_double_booked" for v in validation.violations)
-    else:
-        ordered = sorted(result.assignments, key=lambda a: a.scheduled_pickup_time)
-        for a, b in zip(ordered, ordered[1:], strict=False):
-            if a.vehicle_id == b.vehicle_id:
-                assert b.scheduled_pickup_time >= a.scheduled_dropoff_time
+def test_negative_duration_estimate_cannot_be_constructed() -> None:
+    """A negative travel duration or distance is malformed provider output. The domain model
+    rejects it at construction (a structural rule, like timezone-aware datetimes), so no
+    provider can hand the scheduler a negative arc; the Google client additionally degrades a
+    negative element to an unavailable pair before it ever reaches the model."""
+    with pytest.raises(ValueError, match="non-negative"):
+        TravelEstimate(duration_seconds=-600, distance_meters=100)
+    with pytest.raises(ValueError, match="non-negative"):
+        TravelEstimate(duration_seconds=600, distance_meters=-1)
+    assert TravelEstimate(duration_seconds=0, distance_meters=0).duration_seconds == 0
 
 
 def test_unavailable_location_reason_names_the_location() -> None:

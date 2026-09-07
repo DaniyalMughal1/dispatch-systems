@@ -244,10 +244,15 @@ def _parse_distance_meters(raw_element: dict[str, object]) -> int:
     distance_meters = raw_element["distanceMeters"]
     if not isinstance(distance_meters, int):
         raise ValueError("distanceMeters is not an integer")
+    if distance_meters < 0:
+        raise ValueError(f"distanceMeters is negative: {distance_meters}")
     return distance_meters
 
 
 def _parse_duration_seconds(duration: object) -> int:
     if not isinstance(duration, str) or not duration.endswith("s"):
         raise ValueError(f"unexpected duration format: {duration!r}")
-    return int(float(duration[:-1]))
+    seconds = int(float(duration[:-1]))
+    if seconds < 0:
+        raise ValueError(f"duration is negative: {duration!r}")
+    return seconds

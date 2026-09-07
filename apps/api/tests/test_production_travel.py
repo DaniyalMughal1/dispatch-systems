@@ -667,3 +667,20 @@ def test_whole_request_network_failure_still_marks_every_pair_unavailable() -> N
         with pytest.raises(TravelTimeUnavailableError) as exc_info:
             provider.get_travel_estimate(_ORIGIN, destination)
         assert "transient failure" in exc_info.value.reason
+
+
+def test_negative_duration_element_degrades_to_an_unavailable_pair() -> None:
+    """A negative duration or distance in a ROUTE_EXISTS element is malformed and must become an
+    unavailable pair for that element only, never a negative estimate."""
+    from dispatch_api.production_travel.client import _parse_identified_element
+
+    for raw in (
+        {"condition": "ROUTE_EXISTS", "status": {}, "duration": "-5s", "distanceMeters": 10},
+        {"condition": "ROUTE_EXISTS", "status": {}, "duration": "5s", "distanceMeters": -10},
+    ):
+        with pytest.raises(ValueError, match="negative"):
+            _parse_identified_element(raw, 0, 0)
+    ok = _parse_identified_element(
+        {"condition": "ROUTE_EXISTS", "status": {}, "duration": "0s"}, 0, 0
+    )
+    assert ok.ok and ok.duration_seconds == 0 and ok.distance_meters == 0

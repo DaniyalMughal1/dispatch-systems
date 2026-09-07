@@ -186,6 +186,17 @@ class TravelEstimate:
     duration_seconds: int
     distance_meters: int
 
+    def __post_init__(self) -> None:
+        # Structural representation rule (like timezone-aware datetimes), not an IV/HC rule: a
+        # travel estimate is a non-negative quantity. A provider that reports a negative value
+        # is malformed and must surface as unavailable, never as a negative arc the scheduler
+        # could exploit.
+        if self.duration_seconds < 0 or self.distance_meters < 0:
+            raise ValueError(
+                "TravelEstimate must be non-negative, got "
+                f"duration_seconds={self.duration_seconds}, distance_meters={self.distance_meters}"
+            )
+
 
 @dataclass(frozen=True)
 class SchedulingRequest:
