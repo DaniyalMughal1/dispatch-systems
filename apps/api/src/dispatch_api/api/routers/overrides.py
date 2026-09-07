@@ -32,6 +32,7 @@ from dispatch_api.services.scheduling import simulate_schedule
 from dispatch_api.services.types import CorrelationId, ScheduleCommand
 from dispatch_api.travel import TravelTimeProvider
 
+from ..auth import CallerContext, get_caller_context
 from ..correlation import (
     CORRELATION_ID_HEADER,
     resolve_service_correlation_id,
@@ -146,13 +147,20 @@ def _compute_override_idempotency_fingerprint(
 
 
 def _best_effort_failure_audit(
-    session: Session, *, correlation_id: str, error_code: str, proposal_id: uuid.UUID
+    session: Session,
+    *,
+    caller: CallerContext,
+    correlation_id: str,
+    error_code: str,
+    proposal_id: uuid.UUID,
 ) -> None:
     """Mirrors routers/schedules.py's own best-effort failure-audit helper exactly: a failed
     audit write must never turn an already-determined client error into a misleading 500."""
     try:
         insert_audit_event(
             session,
+            organization_id=caller.organization_id,
+            actor_id=caller.actor_id,
             event_type="manual_override_failed",
             correlation_id=correlation_id,
             api_version=_API_VERSION,
@@ -176,13 +184,16 @@ def simulate_manual_override_endpoint(
     response: Response,
     session: Session = Depends(get_db_session),
     provider: TravelTimeProvider = Depends(get_travel_time_provider),
+    caller: CallerContext = Depends(get_caller_context),
     header_correlation_id: str | None = Depends(resolve_service_correlation_id),
     idempotency_key: str = Header(alias="Idempotency-Key"),
 ) -> ManualOverrideResponseDTO:
     fallback_correlation_id = header_correlation_id or str(uuid.uuid4())
     endpoint_path = f"/v1/schedules/{proposal_id}/overrides/simulate"
 
-    baseline_row = get_proposal(session, proposal_id)
+    baseline_row = get_proposal(
+        session, organization_id=caller.organization_id, proposal_id=proposal_id
+    )
     if baseline_row is None:
         raise baseline_proposal_not_found(
             correlation_id=fallback_correlation_id, proposal_id=str(proposal_id)
@@ -201,6 +212,7 @@ def simulate_manual_override_endpoint(
     try:
         replay = claim_idempotency_key(
             session,
+            organization_id=caller.organization_id,
             idempotency_key=idempotency_key,
             endpoint=endpoint_path,
             request_input_fingerprint=idempotency_fingerprint,
@@ -215,7 +227,11 @@ def simulate_manual_override_endpoint(
         response.headers[CORRELATION_ID_HEADER] = fallback_correlation_id
         return dto
 
-    baseline_request_row = get_scheduling_request(session, baseline_row.input_fingerprint)
+    baseline_request_row = get_scheduling_request(
+        session,
+        organization_id=caller.organization_id,
+        input_fingerprint=baseline_row.input_fingerprint,
+    )
     assert baseline_request_row is not None  # FK to scheduling_requests guarantees this
     baseline_request = scheduling_request_from_json(
         cast(dict[str, object], baseline_request_row.canonical_request_json)
@@ -228,6 +244,7 @@ def simulate_manual_override_endpoint(
         )
         _best_effort_failure_audit(
             session,
+            caller=caller,
             correlation_id=fallback_correlation_id,
             error_code=error.code,
             proposal_id=proposal_id,
@@ -248,6 +265,7 @@ def simulate_manual_override_endpoint(
         error = travel_provider_unidentified(correlation_id=fallback_correlation_id)
         _best_effort_failure_audit(
             session,
+            caller=caller,
             correlation_id=fallback_correlation_id,
             error_code=error.code,
             proposal_id=proposal_id,
@@ -264,7 +282,11 @@ def simulate_manual_override_endpoint(
         else:
             error = map_application_service_error(exc, correlation_id=correlation_id)
         _best_effort_failure_audit(
-            session, correlation_id=correlation_id, error_code=error.code, proposal_id=proposal_id
+            session,
+            caller=caller,
+            correlation_id=correlation_id,
+            error_code=error.code,
+            proposal_id=proposal_id,
         )
         raise error from exc
 
@@ -274,6 +296,7 @@ def simulate_manual_override_endpoint(
         error = routing_snapshot_inconsistent(correlation_id=str(result.metadata.correlation_id))
         _best_effort_failure_audit(
             session,
+            caller=caller,
             correlation_id=str(result.metadata.correlation_id),
             error_code=error.code,
             proposal_id=proposal_id,
@@ -298,12 +321,14 @@ def simulate_manual_override_endpoint(
     try:
         upsert_scheduling_request(
             session,
+            organization_id=caller.organization_id,
             input_fingerprint=result.metadata.input_fingerprint,
             request=application_result.derived_request,
             fingerprint_schema_version=FINGERPRINT_SCHEMA_VERSION,
         )
         insert_proposal(
             session,
+            organization_id=caller.organization_id,
             proposal_id=simulation_proposal_id,
             kind="simulated",
             input_fingerprint=result.metadata.input_fingerprint,
@@ -329,6 +354,7 @@ def simulate_manual_override_endpoint(
             baseline_proposal_fingerprint=body.baseline_proposal_fingerprint,
             resulting_simulation_proposal_id=simulation_proposal_id,
             correlation_id=str(result.metadata.correlation_id),
+            actor_id=caller.actor_id,
             reason=body.reason,
             override_command_json=canonicalize(domain_changes),
             outcome="success",
@@ -336,6 +362,8 @@ def simulate_manual_override_endpoint(
         )
         insert_audit_event(
             session,
+            organization_id=caller.organization_id,
+            actor_id=caller.actor_id,
             event_type="manual_override_simulated",
             correlation_id=str(result.metadata.correlation_id),
             api_version=_API_VERSION,
@@ -347,6 +375,7 @@ def simulate_manual_override_endpoint(
         )
         won = settle_idempotency_key(
             session,
+            organization_id=caller.organization_id,
             idempotency_key=idempotency_key,
             endpoint=endpoint_path,
             response_status=201,
@@ -356,7 +385,10 @@ def simulate_manual_override_endpoint(
         if not won:
             session.rollback()
             settled = get_settled_idempotency_record(
-                session, idempotency_key=idempotency_key, endpoint=endpoint_path
+                session,
+                organization_id=caller.organization_id,
+                idempotency_key=idempotency_key,
+                endpoint=endpoint_path,
             )
             assert settled is not None and settled.response_status is not None
             session.commit()

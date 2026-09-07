@@ -35,14 +35,16 @@ def approve_proposal(
     correlation_id: CorrelationId,
     note: str | None,
     approved_at: datetime,
+    actor_id: str | None = None,
 ) -> ApprovalFact:
     """Pure: no I/O, no scheduling/optimizer call, never recomputes or re-derives the proposal.
     The caller (the HTTP router) has already loaded the canonical proposal identity through the
     repository/application boundary; this function only enforces that the caller's STATED
     expectations exactly match it, then constructs a new, not-yet-persisted ApprovalFact.
 
-    `actor_id` is not a parameter here -- it is always None (docs/specs/approval-workflow.md
-    section 4); a future access-control stage would extend this signature, not overload it.
+    `actor_id` is the authenticated caller's actor label (docs/specs/access-control.md section
+    11) -- the additive extension docs/specs/approval-workflow.md section 4 anticipated. It is
+    recorded, never fabricated: None only when no authenticated caller exists (pure unit tests).
 
     Raises ApprovalPreconditionError, accumulating every mismatch found (not just the first), if
     either expected fingerprint does not match the canonical one.
@@ -64,7 +66,7 @@ def approve_proposal(
         input_fingerprint=canonical_input_fingerprint,
         approved_at=approved_at,
         correlation_id=correlation_id,
-        actor_id=None,
+        actor_id=actor_id,
         note=note,
     )
 

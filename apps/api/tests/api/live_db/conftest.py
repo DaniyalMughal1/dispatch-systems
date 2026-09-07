@@ -17,6 +17,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session, sessionmaker
 
 from dispatch_api.api.persistence.session import build_engine, build_session_factory
+from tests.api.conftest import SeededCredential, seed_credential
 
 pytestmark = pytest.mark.live_db
 
@@ -58,3 +59,14 @@ def migrated_postgres_session_factory(postgres_url: str) -> Iterator[sessionmake
 
     yield build_session_factory(engine)
     engine.dispose()
+
+
+@pytest.fixture
+def postgres_credential(
+    migrated_postgres_session_factory: sessionmaker[Session],
+) -> SeededCredential:
+    """One organization + credential in the live Postgres database (docs/specs/
+    access-control.md); every postgres_client fixture authenticates with it."""
+    return seed_credential(
+        migrated_postgres_session_factory, organization_name="pg-org", actor_id="pg-operator"
+    )

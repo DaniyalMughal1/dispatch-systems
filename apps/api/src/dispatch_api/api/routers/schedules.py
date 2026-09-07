@@ -31,6 +31,7 @@ from dispatch_api.services.types import (
 )
 from dispatch_api.travel import TravelTimeProvider
 
+from ..auth import CallerContext, get_caller_context
 from ..correlation import (
     CORRELATION_ID_HEADER,
     resolve_request_correlation_id,
@@ -96,6 +97,7 @@ def _service_call(
     body: SchedulingRequestDTO,
     session: Session,
     provider: TravelTimeProvider,
+    caller: CallerContext,
     header_correlation_id: str | None,
     idempotency_key: str | None,
     service_fn: _ServiceFn,
@@ -116,6 +118,7 @@ def _service_call(
         try:
             replay = claim_idempotency_key(
                 session,
+                organization_id=caller.organization_id,
                 idempotency_key=idempotency_key,
                 endpoint=endpoint_path,
                 request_input_fingerprint=request_input_fingerprint,
@@ -145,6 +148,7 @@ def _service_call(
         error = travel_provider_unidentified(correlation_id=fallback_correlation_id)
         _best_effort_failure_audit(
             session,
+            caller=caller,
             correlation_id=fallback_correlation_id,
             event_type=f"schedule_{operation_verb}_failed",
             error_code=error.code,
@@ -157,6 +161,7 @@ def _service_call(
         error = map_application_service_error(exc, correlation_id=str(exc.correlation_id))
         _best_effort_failure_audit(
             session,
+            caller=caller,
             correlation_id=str(exc.correlation_id),
             event_type=f"schedule_{operation_verb}_failed",
             error_code=error.code,
@@ -169,6 +174,7 @@ def _service_call(
         error = routing_snapshot_inconsistent(correlation_id=str(result.metadata.correlation_id))
         _best_effort_failure_audit(
             session,
+            caller=caller,
             correlation_id=str(result.metadata.correlation_id),
             event_type=f"schedule_{operation_verb}_failed",
             error_code=error.code,
@@ -183,12 +189,14 @@ def _service_call(
     try:
         upsert_scheduling_request(
             session,
+            organization_id=caller.organization_id,
             input_fingerprint=result.metadata.input_fingerprint,
             request=domain_request,
             fingerprint_schema_version=FINGERPRINT_SCHEMA_VERSION,
         )
         insert_proposal(
             session,
+            organization_id=caller.organization_id,
             proposal_id=proposal_id,
             kind=kind,
             input_fingerprint=result.metadata.input_fingerprint,
@@ -211,6 +219,8 @@ def _service_call(
         )
         insert_audit_event(
             session,
+            organization_id=caller.organization_id,
+            actor_id=caller.actor_id,
             event_type=f"schedule_{operation_verb}_succeeded",
             correlation_id=str(result.metadata.correlation_id),
             api_version=_API_VERSION,
@@ -223,6 +233,7 @@ def _service_call(
         if idempotency_key is not None:
             won = settle_idempotency_key(
                 session,
+                organization_id=caller.organization_id,
                 idempotency_key=idempotency_key,
                 endpoint=endpoint_path,
                 response_status=201,
@@ -232,7 +243,10 @@ def _service_call(
             if not won:
                 session.rollback()
                 settled = get_settled_idempotency_record(
-                    session, idempotency_key=idempotency_key, endpoint=endpoint_path
+                    session,
+                    organization_id=caller.organization_id,
+                    idempotency_key=idempotency_key,
+                    endpoint=endpoint_path,
                 )
                 assert settled is not None and settled.response_status is not None
                 session.commit()
@@ -256,7 +270,12 @@ def _as_json_dict(value: object) -> dict[str, object]:
 
 
 def _best_effort_failure_audit(
-    session: Session, *, correlation_id: str, event_type: str, error_code: str
+    session: Session,
+    *,
+    caller: CallerContext,
+    correlation_id: str,
+    event_type: str,
+    error_code: str,
 ) -> None:
     """Failure-observation auditing is best-effort (docs/specs/scheduling-api.md section 11):
     if this write itself fails, the original application error must still reach the caller
@@ -264,6 +283,8 @@ def _best_effort_failure_audit(
     try:
         insert_audit_event(
             session,
+            organization_id=caller.organization_id,
+            actor_id=caller.actor_id,
             event_type=event_type,
             correlation_id=correlation_id,
             api_version=_API_VERSION,
@@ -286,6 +307,7 @@ def generate_schedule_endpoint(
     response: Response,
     session: Session = Depends(get_db_session),
     provider: TravelTimeProvider = Depends(get_travel_time_provider),
+    caller: CallerContext = Depends(get_caller_context),
     header_correlation_id: str | None = Depends(resolve_service_correlation_id),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ) -> ScheduleProposalResponseDTO:
@@ -296,6 +318,7 @@ def generate_schedule_endpoint(
         body=body,
         session=session,
         provider=provider,
+        caller=caller,
         header_correlation_id=header_correlation_id,
         idempotency_key=idempotency_key,
         service_fn=generate_schedule,
@@ -314,6 +337,7 @@ def simulate_schedule_endpoint(
     response: Response,
     session: Session = Depends(get_db_session),
     provider: TravelTimeProvider = Depends(get_travel_time_provider),
+    caller: CallerContext = Depends(get_caller_context),
     header_correlation_id: str | None = Depends(resolve_service_correlation_id),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ) -> ScheduleProposalResponseDTO:
@@ -324,6 +348,7 @@ def simulate_schedule_endpoint(
         body=body,
         session=session,
         provider=provider,
+        caller=caller,
         header_correlation_id=header_correlation_id,
         idempotency_key=idempotency_key,
         service_fn=simulate_schedule,
@@ -338,14 +363,21 @@ def compare_schedules_endpoint(
     body: CompareRequestDTO,
     response: Response,
     session: Session = Depends(get_db_session),
+    caller: CallerContext = Depends(get_caller_context),
     request_correlation_id: str = Depends(resolve_request_correlation_id),
 ) -> ProposalComparisonResponseDTO:
-    baseline_row = get_proposal(session, body.baseline_proposal_id)
+    # Both comparison inputs must belong to the caller's organization; a foreign proposal is
+    # reported exactly like a nonexistent one (docs/specs/access-control.md section 8).
+    baseline_row = get_proposal(
+        session, organization_id=caller.organization_id, proposal_id=body.baseline_proposal_id
+    )
     if baseline_row is None:
         raise proposal_not_found(
             correlation_id=request_correlation_id, proposal_id=str(body.baseline_proposal_id)
         )
-    candidate_row = get_proposal(session, body.candidate_proposal_id)
+    candidate_row = get_proposal(
+        session, organization_id=caller.organization_id, proposal_id=body.candidate_proposal_id
+    )
     if candidate_row is None:
         raise proposal_not_found(
             correlation_id=request_correlation_id, proposal_id=str(body.candidate_proposal_id)
@@ -382,6 +414,8 @@ def compare_schedules_endpoint(
     try:
         insert_audit_event(
             session,
+            organization_id=caller.organization_id,
+            actor_id=caller.actor_id,
             event_type="schedule_compare_succeeded",
             correlation_id=request_correlation_id,
             api_version=_API_VERSION,

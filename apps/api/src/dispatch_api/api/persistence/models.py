@@ -19,6 +19,7 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Integer,
     PrimaryKeyConstraint,
     Text,
@@ -31,8 +32,42 @@ class Base(DeclarativeBase):
     pass
 
 
+class OrganizationRow(Base):
+    """The tenant boundary (docs/specs/access-control.md section 2). Identity only -- no
+    settings, plans, or configuration. Every operational row belongs to exactly one organization,
+    directly (scheduling_requests, proposals, idempotency_records, audit_events) or through its
+    proposal (routing_snapshots, approvals, exports, manual_overrides)."""
+
+    __tablename__ = "organizations"
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    name: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class ApiCredentialRow(Base):
+    """One bearer credential bound to exactly one organization and one actor label
+    (docs/specs/access-control.md section 3). Only the SHA-256 hex of the token is stored; the
+    raw token exists once, at creation, on the bootstrapping operator's terminal. `disabled_at`
+    set means revoked: it fails authentication exactly like an unknown token."""
+
+    __tablename__ = "api_credentials"
+
+    credential_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("organizations.organization_id"), nullable=False
+    )
+    token_hash: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    actor_id: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class SchedulingRequestRow(Base):
-    """An immutable canonical input version, keyed by content-identity input_fingerprint.
+    """An immutable canonical input version, keyed by content-identity input_fingerprint
+    within one organization (docs/specs/access-control.md section 1: the key is
+    (organization_id, input_fingerprint), so identical content deduplicates per organization and
+    nothing is shared across the tenant boundary).
 
     Identical request content deduplicates to one row (docs/specs/scheduling-api.md section 8);
     a row is never updated in place once written.
@@ -40,6 +75,9 @@ class SchedulingRequestRow(Base):
 
     __tablename__ = "scheduling_requests"
 
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("organizations.organization_id"), primary_key=True
+    )
     input_fingerprint: Mapped[str] = mapped_column(Text, primary_key=True)
     operating_day: Mapped[date] = mapped_column(Date, nullable=False)
     fingerprint_schema_version: Mapped[str] = mapped_column(Text, nullable=False)
@@ -56,11 +94,12 @@ class ProposalRow(Base):
     __tablename__ = "proposals"
 
     proposal_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("organizations.organization_id"), nullable=False
+    )
     proposal_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     kind: Mapped[str] = mapped_column(Text, nullable=False)  # "generated" | "simulated"
-    input_fingerprint: Mapped[str] = mapped_column(
-        Text, ForeignKey("scheduling_requests.input_fingerprint"), nullable=False
-    )
+    input_fingerprint: Mapped[str] = mapped_column(Text, nullable=False)
     proposal_fingerprint: Mapped[str] = mapped_column(Text, nullable=False)
     objective_set: Mapped[str] = mapped_column(Text, nullable=False)
     fingerprint_schema_version: Mapped[str] = mapped_column(Text, nullable=False)
@@ -70,6 +109,14 @@ class ProposalRow(Base):
     canonical_explanation_json: Mapped[object] = mapped_column(JSON, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "input_fingerprint"],
+            ["scheduling_requests.organization_id", "scheduling_requests.input_fingerprint"],
+            name="fk_proposals_organization_request",
+        ),
+    )
+
 
 class IdempotencyRecordRow(Base):
     """Race-safety design: docs/specs/scheduling-api.md section 9. The (idempotency_key,
@@ -78,10 +125,15 @@ class IdempotencyRecordRow(Base):
     settlement race is detected and resolved, never an in-memory check.
 
     24h retention (created_at + 24h = expires_at) with lazy expiry is an explicit MVP
-    operational choice, not a permanent retention policy."""
+    operational choice, not a permanent retention policy. Keyed by organization first
+    (docs/specs/access-control.md section 10): the same key in two organizations is two
+    independent records."""
 
     __tablename__ = "idempotency_records"
 
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("organizations.organization_id"), nullable=False
+    )
     idempotency_key: Mapped[str] = mapped_column(Text, nullable=False)
     endpoint: Mapped[str] = mapped_column(Text, nullable=False)
     request_input_fingerprint: Mapped[str] = mapped_column(Text, nullable=False)
@@ -94,7 +146,11 @@ class IdempotencyRecordRow(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
-    __table_args__ = (PrimaryKeyConstraint("idempotency_key", "endpoint"),)
+    __table_args__ = (
+        PrimaryKeyConstraint(
+            "organization_id", "idempotency_key", "endpoint", name="pk_idempotency_records"
+        ),
+    )
 
 
 class ManualOverrideRow(Base):
@@ -119,7 +175,7 @@ class ManualOverrideRow(Base):
     )
     submitted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     correlation_id: Mapped[str] = mapped_column(Text, nullable=False)
-    actor_id: Mapped[str | None] = mapped_column(Text, nullable=True)  # always NULL, no auth yet
+    actor_id: Mapped[str | None] = mapped_column(Text, nullable=True)  # NULL only on legacy rows
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     override_command_json: Mapped[object] = mapped_column(JSON, nullable=False)
     outcome: Mapped[str] = mapped_column(Text, nullable=False)
@@ -145,7 +201,7 @@ class ApprovalRow(Base):
     input_fingerprint: Mapped[str] = mapped_column(Text, nullable=False)
     approved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     correlation_id: Mapped[str] = mapped_column(Text, nullable=False)
-    actor_id: Mapped[str | None] = mapped_column(Text, nullable=True)  # always NULL, no auth yet
+    actor_id: Mapped[str | None] = mapped_column(Text, nullable=True)  # NULL only on legacy rows
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
@@ -173,6 +229,7 @@ class ExportRow(Base):
     correlation_id: Mapped[str] = mapped_column(Text, nullable=False)
     content_sha256: Mapped[str] = mapped_column(Text, nullable=False)
     outcome: Mapped[str] = mapped_column(Text, nullable=False)  # "success" | "failure"
+    actor_id: Mapped[str | None] = mapped_column(Text, nullable=True)  # NULL only on legacy rows
 
 
 class RoutingSnapshotRow(Base):
@@ -206,12 +263,16 @@ class RoutingSnapshotRow(Base):
 
 class AuditEventRow(Base):
     """One row per request outcome (docs/specs/scheduling-api.md section 10). caller_type is
-    always "http_api" and actor_id is always NULL this stage -- no authenticated identity is
-    fabricated; the column exists, nullable, for a future access-control stage."""
+    always "http_api". organization_id and actor_id come from the authenticated CallerContext
+    (docs/specs/access-control.md section 12): who did what, for which organization, to which
+    proposal. actor_id is NULL only on rows persisted before access control existed."""
 
     __tablename__ = "audit_events"
 
     event_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("organizations.organization_id"), nullable=False
+    )
     event_type: Mapped[str] = mapped_column(Text, nullable=False)
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     correlation_id: Mapped[str] = mapped_column(Text, nullable=False)

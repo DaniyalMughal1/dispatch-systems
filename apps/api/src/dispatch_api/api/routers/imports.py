@@ -9,10 +9,11 @@ FastAPI's existing RequestValidationError path) or a request-size violation
 (PayloadSizeLimitMiddleware in app.py) produces a non-200 status.
 """
 
-from fastapi import APIRouter, File, UploadFile
+from fastapi import APIRouter, Depends, File, UploadFile
 
 from dispatch_api.connectors.csv import columns, import_csv_bundle
 
+from ..auth import CallerContext, get_caller_context
 from ..dto.csv_import import CsvImportResponseDTO, csv_import_response
 
 router = APIRouter(prefix="/v1/imports", tags=["imports"])
@@ -26,7 +27,11 @@ async def import_csv_endpoint(
     drivers: UploadFile | None = File(default=None),
     pairings: UploadFile | None = File(default=None),
     vehicle_type_compatibility: UploadFile | None = File(default=None),
+    caller: CallerContext = Depends(get_caller_context),
 ) -> CsvImportResponseDTO:
+    # Authenticated because operational data is in transit (docs/specs/access-control.md
+    # section 1); nothing is persisted here, so the caller context is required but unused.
+    del caller
     uploads: dict[str, UploadFile | None] = {
         columns.METADATA_FILE: metadata,
         columns.TRIPS_FILE: trips,

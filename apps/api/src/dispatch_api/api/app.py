@@ -113,10 +113,13 @@ def _error_response(
             code=code, message=message, correlation_id=correlation_id, details=details
         )
     )
+    headers = {CORRELATION_ID_HEADER: correlation_id}
+    if status_code == 401:
+        headers["WWW-Authenticate"] = "Bearer"
     return JSONResponse(
         status_code=status_code,
         content=body.model_dump(mode="json"),
-        headers={CORRELATION_ID_HEADER: correlation_id},
+        headers=headers,
     )
 
 

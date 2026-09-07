@@ -53,6 +53,18 @@ class ApiError(Exception):
         super().__init__(message)
 
 
+def unauthenticated(*, correlation_id: str) -> ApiError:
+    """docs/specs/access-control.md section 4: one envelope for every authentication failure
+    (missing header, wrong scheme, empty/unknown/disabled token) so nothing reveals whether a
+    token or organization exists. Never includes the presented token or any lookup detail."""
+    return ApiError(
+        status_code=401,
+        code="UNAUTHENTICATED",
+        message="authentication required",
+        correlation_id=correlation_id,
+    )
+
+
 def request_schema_invalid(*, correlation_id: str, message: str) -> ApiError:
     return ApiError(
         status_code=422,

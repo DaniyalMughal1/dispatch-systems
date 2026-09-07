@@ -33,7 +33,7 @@ from dispatch_api.services.routing_snapshot import (
 from dispatch_api.travel import TravelProviderIdentity, TravelTimeProvider
 from tests.fakes import FAKE_PROVIDER_IDENTITY, FakeTravelTimeProvider
 
-from .conftest import small_request_body
+from .conftest import SeededCredential, small_request_body
 
 _ROUTERS_DIR = Path(__file__).resolve().parents[2] / "src" / "dispatch_api" / "api" / "routers"
 
@@ -225,7 +225,11 @@ def _assert_nothing_persisted(db_session: Session) -> None:
     ids=["snapshot-write-fails", "proposal-write-fails", "audit-write-fails"],
 )
 def test_generate_write_failure_rolls_back_proposal_and_snapshot_together(
-    monkeypatch: pytest.MonkeyPatch, client: TestClient, db_session: Session, target: str
+    monkeypatch: pytest.MonkeyPatch,
+    client: TestClient,
+    db_session: Session,
+    org_a: SeededCredential,
+    target: str,
 ) -> None:
     def failing(*args: object, **kwargs: object) -> None:
         raise RuntimeError("simulated DB outage")
@@ -238,7 +242,9 @@ def test_generate_write_failure_rolls_back_proposal_and_snapshot_together(
     assert response.status_code == 500
     assert response.json()["error"]["code"] == "PERSISTENCE_FAILED"
     _assert_nothing_persisted(db_session)
-    record = db_session.get(IdempotencyRecordRow, ("k-fail", "/v1/schedules/generate"))
+    record = db_session.get(
+        IdempotencyRecordRow, (org_a.organization_id, "k-fail", "/v1/schedules/generate")
+    )
     assert record is not None and record.settled is False
 
     # A retry after the outage re-runs the whole operation and persists proposal + snapshot.

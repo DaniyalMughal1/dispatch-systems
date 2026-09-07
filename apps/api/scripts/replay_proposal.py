@@ -1,9 +1,12 @@
 """Developer CLI: historically replay one persisted proposal from its stored routing snapshot
 (docs/specs/proposal-history.md section 4, decision D7).
 
-    uv run python scripts/replay_proposal.py <proposal_id>
+    uv run python scripts/replay_proposal.py <proposal_id> --organization-id <organization_id>
 
-Reads DISPATCH_DATABASE_URL (same resolution as the API). Prints one JSON object. Exit codes:
+Reads DISPATCH_DATABASE_URL (same resolution as the API). The organization is explicit and
+required (docs/specs/access-control.md section 13): the loader is organization-scoped, so a
+proposal owned by another organization is reported as PROPOSAL_NOT_FOUND, never replayed.
+Prints one JSON object. Exit codes:
 
     0  REPRODUCED -- the current implementation reproduces the stored proposal from the
                      stored inputs, and the stored schedule independently validates.
@@ -57,12 +60,16 @@ def _outcome_json(outcome: ReplayOutcome) -> dict[str, object]:
     }
 
 
-def run(proposal_id: uuid.UUID, database_url: str | None = None) -> tuple[int, dict[str, object]]:
+def run(
+    proposal_id: uuid.UUID, organization_id: uuid.UUID, database_url: str | None = None
+) -> tuple[int, dict[str, object]]:
     engine = build_engine(database_url)
     session = build_session_factory(engine)()
     try:
         try:
-            record = load_replay_record(session, proposal_id)
+            record = load_replay_record(
+                session, organization_id=organization_id, proposal_id=proposal_id
+            )
         except ProposalNotFoundError:
             return 2, {"status": "PROPOSAL_NOT_FOUND", "proposal_id": str(proposal_id)}
         except RoutingSnapshotUnavailableError:
@@ -102,10 +109,16 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("proposal_id", type=uuid.UUID)
     parser.add_argument(
+        "--organization-id",
+        type=uuid.UUID,
+        required=True,
+        help="the organization that owns the proposal; a foreign proposal is PROPOSAL_NOT_FOUND",
+    )
+    parser.add_argument(
         "--database-url", default=None, help="overrides DISPATCH_DATABASE_URL for this run"
     )
     args = parser.parse_args(argv)
-    code, payload = run(args.proposal_id, args.database_url)
+    code, payload = run(args.proposal_id, args.organization_id, args.database_url)
     print(json.dumps(payload, indent=2, sort_keys=True))
     return code
 

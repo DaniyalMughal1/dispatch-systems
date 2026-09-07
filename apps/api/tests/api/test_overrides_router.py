@@ -415,7 +415,9 @@ def test_baseline_proposal_and_scheduling_request_rows_are_never_mutated(
     baseline = _generate_baseline(client)
     proposal_before = db_session.get(ProposalRow, uuid.UUID(baseline["proposal_id"]))
     assert proposal_before is not None
-    request_before = db_session.get(SchedulingRequestRow, proposal_before.input_fingerprint)
+    request_before = db_session.get(
+        SchedulingRequestRow, (proposal_before.organization_id, proposal_before.input_fingerprint)
+    )
     assert request_before is not None
     proposal_snapshot = (
         proposal_before.canonical_schedule_json,
@@ -436,7 +438,9 @@ def test_baseline_proposal_and_scheduling_request_rows_are_never_mutated(
 
     db_session.expire_all()
     proposal_after = db_session.get(ProposalRow, uuid.UUID(baseline["proposal_id"]))
-    request_after = db_session.get(SchedulingRequestRow, proposal_before.input_fingerprint)
+    request_after = db_session.get(
+        SchedulingRequestRow, (proposal_before.organization_id, proposal_before.input_fingerprint)
+    )
     assert proposal_after is not None and request_after is not None
     assert (
         proposal_after.canonical_schedule_json,

@@ -163,7 +163,7 @@ def test_approval_persisted_correctly(client: TestClient, db_session: Session) -
     assert row.proposal_version == 1
     assert row.proposal_fingerprint == baseline["metadata"]["proposal_fingerprint"]
     assert row.input_fingerprint == baseline["metadata"]["input_fingerprint"]
-    assert row.actor_id is None
+    assert row.actor_id == "org-a-operator"  # authenticated caller, never fabricated
     assert row.note == "ok"
 
 

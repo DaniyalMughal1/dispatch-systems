@@ -29,6 +29,7 @@ from dispatch_api.api import create_app
 from dispatch_api.api.dependencies import get_db_session, get_travel_time_provider
 from dispatch_api.api.persistence.models import ExportRow, IdempotencyRecordRow
 from dispatch_api.api.persistence.session import build_engine
+from tests.api.conftest import SeededCredential
 from tests.fakes import FakeTravelTimeProvider
 
 from .. import conftest
@@ -46,6 +47,7 @@ _ALEMBIC_INI = os.path.join(
 @pytest.fixture
 def postgres_client(
     migrated_postgres_session_factory: sessionmaker[Session],
+    postgres_credential: SeededCredential,
 ) -> Iterator[TestClient]:
     """Mirrors tests/api/conftest.py's own `client` fixture, wired to the live Postgres session
     factory instead of SQLite."""
@@ -64,6 +66,7 @@ def postgres_client(
     app.dependency_overrides[get_db_session] = _get_db_session
     app.dependency_overrides[get_travel_time_provider] = _get_travel_time_provider
     with TestClient(app, raise_server_exceptions=False) as test_client:
+        test_client.headers.update(postgres_credential.headers)
         yield test_client
 
 
@@ -132,9 +135,13 @@ def test_migration_0003_to_0004_downgrade_then_upgrade_again(postgres_url: str) 
     command.upgrade(config, "head")
     assert "exports" in _tables()
 
-    command.downgrade(config, "-1")
+    # Explicit revision targets, never "-1"/"head"-relative: the chain now continues past 0004
+    # (0005 routing_snapshots, 0006 organizations), so walking down to 0003 exercises every
+    # later downgrade on real PostgreSQL too (the same maintenance rule earlier stages applied).
+    command.downgrade(config, "0003")
     tables_after_downgrade = _tables()
     assert "exports" not in tables_after_downgrade
+    assert "organizations" not in tables_after_downgrade
     assert "approvals" in tables_after_downgrade
 
     command.upgrade(config, "head")
@@ -199,7 +206,9 @@ def test_exports_approval_fk_is_enforced(
 
 
 def test_successful_export_persists_atomically_with_exact_content_hash(
-    postgres_client: TestClient, migrated_postgres_session_factory: sessionmaker[Session]
+    postgres_client: TestClient,
+    migrated_postgres_session_factory: sessionmaker[Session],
+    postgres_credential: SeededCredential,
 ) -> None:
     baseline = _approved_baseline(postgres_client, key="pg-export-success-approve")
     endpoint = _export_url(baseline["proposal_id"])
@@ -224,7 +233,10 @@ def test_successful_export_persists_atomically_with_exact_content_hash(
         assert rows[0].content_sha256 == hashlib.sha256(response.content).hexdigest()
         assert rows[0].outcome == "success"
 
-        idempotency_row = session.get(IdempotencyRecordRow, ("pg-export-success-key", endpoint))
+        idempotency_row = session.get(
+            IdempotencyRecordRow,
+            (postgres_credential.organization_id, "pg-export-success-key", endpoint),
+        )
         assert idempotency_row is not None
         assert idempotency_row.settled is True
     finally:
@@ -287,6 +299,7 @@ def test_persistence_failure_leaves_no_orphan_export_on_postgres(
     postgres_client: TestClient,
     migrated_postgres_session_factory: sessionmaker[Session],
     monkeypatch: pytest.MonkeyPatch,
+    postgres_credential: SeededCredential,
 ) -> None:
     def failing_insert_export(*args: object, **kwargs: object) -> None:
         raise RuntimeError("simulated DB outage mid-persistence")
@@ -305,7 +318,10 @@ def test_persistence_failure_leaves_no_orphan_export_on_postgres(
     try:
         assert session.execute(select(ExportRow)).scalars().all() == []
 
-        idempotency_row = session.get(IdempotencyRecordRow, ("pg-export-rollback-key", endpoint))
+        idempotency_row = session.get(
+            IdempotencyRecordRow,
+            (postgres_credential.organization_id, "pg-export-rollback-key", endpoint),
+        )
         assert idempotency_row is not None
         assert idempotency_row.settled is False
     finally:

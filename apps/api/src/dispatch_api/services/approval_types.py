@@ -28,8 +28,9 @@ ApprovalId = NewType("ApprovalId", uuid.UUID)
 @dataclass(frozen=True)
 class ApprovalFact:
     """One immutable historical fact: a human explicitly approved one exact, already-computed
-    proposal. `actor_id` is always None until an access-control stage exists -- never
-    fabricated (docs/specs/approval-workflow.md section 4)."""
+    proposal. `actor_id` is the authenticated caller's actor label once access control exists
+    (docs/specs/access-control.md section 11); None only on rows persisted before it did --
+    never fabricated (docs/specs/approval-workflow.md section 4)."""
 
     approval_id: ApprovalId
     proposal_id: uuid.UUID

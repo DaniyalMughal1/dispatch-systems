@@ -17,7 +17,7 @@ from dispatch_api.api.persistence.repository import upsert_scheduling_request
 from dispatch_api.models import SchedulingRequest
 from dispatch_api.services.fingerprint import FINGERPRINT_SCHEMA_VERSION, compute_input_fingerprint
 
-from .conftest import small_request_body
+from .conftest import SeededCredential, small_request_body
 
 
 def test_persistence_failure_leaves_no_proposal_row(
@@ -95,7 +95,7 @@ def _domain_request() -> SchedulingRequest:
 
 
 def test_scheduling_request_dedup_race_yields_exactly_one_row(
-    migrated_session_factory: sessionmaker[Session],
+    migrated_session_factory: sessionmaker[Session], org_a: SeededCredential
 ) -> None:
     """Deterministically interleaves two sessions racing to upsert the same scheduling_request
     -- reuses this project's existing two-session interleaving style
@@ -110,6 +110,7 @@ def test_scheduling_request_dedup_race_yields_exactly_one_row(
     try:
         upsert_scheduling_request(
             session_a,
+            organization_id=org_a.organization_id,
             input_fingerprint=input_fingerprint,
             request=request,
             fingerprint_schema_version=FINGERPRINT_SCHEMA_VERSION,
@@ -124,6 +125,7 @@ def test_scheduling_request_dedup_race_yields_exactly_one_row(
         # project's test suite does not introduce for either race.
         upsert_scheduling_request(
             session_b,
+            organization_id=org_a.organization_id,
             input_fingerprint=input_fingerprint,
             request=request,
             fingerprint_schema_version=FINGERPRINT_SCHEMA_VERSION,

@@ -30,6 +30,8 @@ _TABLES = {
     "approvals",
     "exports",
     "routing_snapshots",
+    "organizations",
+    "api_credentials",
 }
 
 

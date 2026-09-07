@@ -6,6 +6,8 @@ Read-only retrieval of already-persisted proposal facts. These handlers:
 - perform no optimization and call no dispatch_api.services orchestration function
   (generate_schedule/simulate_schedule/compare_proposals are never imported here);
 - call no travel provider (there is no provider dependency on either route);
+- are organization-scoped: every lookup takes the authenticated caller's organization
+  (docs/specs/access-control.md section 8), so another organization's proposal is a 404;
 - write no database row and mutate no audit state merely because a proposal was read
   (no insert_/upsert_/settle_/claim_ primitive is imported here -- pinned by
   tests/api/test_controller_boundary_tripwire.py).
@@ -24,6 +26,7 @@ from sqlalchemy.orm import Session
 
 from dispatch_api.services.comparison import compute_proposal_metrics
 
+from ..auth import CallerContext, get_caller_context
 from ..correlation import CORRELATION_ID_HEADER, resolve_request_correlation_id
 from ..dependencies import get_db_session
 from ..dto.approval import ApprovalResponseDTO
@@ -135,14 +138,21 @@ def get_schedule_proposal_endpoint(
     proposal_id: uuid.UUID,
     response: Response,
     session: Session = Depends(get_db_session),
+    caller: CallerContext = Depends(get_caller_context),
     request_correlation_id: str = Depends(resolve_request_correlation_id),
 ) -> ProposalDetailResponseDTO:
-    proposal_row = get_proposal(session, proposal_id)
+    proposal_row = get_proposal(
+        session, organization_id=caller.organization_id, proposal_id=proposal_id
+    )
     if proposal_row is None:
         raise proposal_not_found(
             correlation_id=request_correlation_id, proposal_id=str(proposal_id)
         )
-    request_row = get_scheduling_request(session, proposal_row.input_fingerprint)
+    request_row = get_scheduling_request(
+        session,
+        organization_id=caller.organization_id,
+        input_fingerprint=proposal_row.input_fingerprint,
+    )
     assert request_row is not None  # FK guarantees this
 
     # D1's trust boundary: reconstructed from the server's own canonical storage, never from
@@ -157,9 +167,15 @@ def get_schedule_proposal_endpoint(
         canonical_schedule_json=_as_json_dict(proposal_row.canonical_schedule_json),
         canonical_explanation_json=_as_json_dict(proposal_row.canonical_explanation_json),
     )
-    approval_row = get_approval_by_proposal_id(session, proposal_id)
-    override_row = get_manual_override_by_result_proposal_id(session, proposal_id)
-    snapshot_row = get_routing_snapshot_by_proposal_id(session, proposal_id)
+    approval_row = get_approval_by_proposal_id(
+        session, organization_id=caller.organization_id, proposal_id=proposal_id
+    )
+    override_row = get_manual_override_by_result_proposal_id(
+        session, organization_id=caller.organization_id, proposal_id=proposal_id
+    )
+    snapshot_row = get_routing_snapshot_by_proposal_id(
+        session, organization_id=caller.organization_id, proposal_id=proposal_id
+    )
 
     response.headers[CORRELATION_ID_HEADER] = request_correlation_id
     return ProposalDetailResponseDTO(
@@ -191,7 +207,9 @@ def get_schedule_proposal_endpoint(
                 content_sha256=row.content_sha256,
                 outcome=row.outcome,
             )
-            for row in list_exports_by_proposal_id(session, proposal_id)
+            for row in list_exports_by_proposal_id(
+                session, organization_id=caller.organization_id, proposal_id=proposal_id
+            )
         ],
         lineage=(
             ProposalLineageDTO(
@@ -212,7 +230,9 @@ def get_schedule_proposal_endpoint(
                 outcome=row.outcome,
                 error_code=row.error_code,
             )
-            for row in list_audit_events_by_proposal_id(session, proposal_id)
+            for row in list_audit_events_by_proposal_id(
+                session, organization_id=caller.organization_id, proposal_id=proposal_id
+            )
         ],
     )
 
@@ -228,9 +248,15 @@ def list_schedule_proposals_endpoint(
     operating_day: date | None = Query(default=None),
     limit: int = Query(default=DEFAULT_PROPOSAL_LIST_LIMIT, ge=1, le=MAX_PROPOSAL_LIST_LIMIT),
     session: Session = Depends(get_db_session),
+    caller: CallerContext = Depends(get_caller_context),
     request_correlation_id: str = Depends(resolve_request_correlation_id),
 ) -> ProposalListResponseDTO:
-    records, truncated = list_proposals(session, operating_day=operating_day, limit=limit)
+    records, truncated = list_proposals(
+        session,
+        organization_id=caller.organization_id,
+        operating_day=operating_day,
+        limit=limit,
+    )
     summaries: list[ProposalSummaryDTO] = []
     for record in records:
         scheduled_count, unscheduled_count = _counts(record.proposal)

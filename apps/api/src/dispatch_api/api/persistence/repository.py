@@ -1,9 +1,17 @@
-"""Persistence primitives (docs/specs/scheduling-api.md sections 7-11).
+"""Persistence primitives (docs/specs/scheduling-api.md sections 7-11; docs/specs/
+access-control.md sections 5-13).
 
-Owns exactly the DB reads/writes the API stage needs: scheduling-request dedup, proposal
-insert, idempotency claim/settle (the database constraint/transaction is the sole concurrency
-authority -- never an in-memory check), and audit-event writes. No business/scheduling logic
-lives here.
+Owns exactly the DB reads/writes the API needs: scheduling-request dedup, proposal insert,
+idempotency claim/settle (the database constraint/transaction is the sole concurrency authority
+-- never an in-memory check), audit-event writes, and the organization-scoped lookups. No
+business/scheduling logic lives here.
+
+Organization isolation is enforced HERE, not in routers: every read of an owned table takes the
+caller's `organization_id` (keyword-only) and filters on it, directly or by joining `proposals`.
+A row owned by another organization returns None exactly like a nonexistent row. Every write of
+an owned row takes the caller's organization/actor. The only lookups without an organization
+are the two that constitute the authentication boundary itself (credential by token hash,
+organization by name). Static tripwires in tests/api/test_access_control_tripwires.py pin this.
 """
 
 import uuid
@@ -24,11 +32,13 @@ from dispatch_api.services.routing_snapshot import (
 )
 
 from .models import (
+    ApiCredentialRow,
     ApprovalRow,
     AuditEventRow,
     ExportRow,
     IdempotencyRecordRow,
     ManualOverrideRow,
+    OrganizationRow,
     ProposalRow,
     RoutingSnapshotRow,
     SchedulingRequestRow,
@@ -59,17 +69,20 @@ def _as_aware_utc(value: datetime) -> datetime:
 def upsert_scheduling_request(
     session: Session,
     *,
+    organization_id: uuid.UUID,
     input_fingerprint: str,
     request: SchedulingRequest,
     fingerprint_schema_version: str,
 ) -> None:
-    """Dedup-insert keyed by input_fingerprint (docs/specs/scheduling-api.md section 8). Race-
-    safe: a concurrent insert of the same fingerprint is caught via a SAVEPOINT and ignored --
-    the row already existing is the success case, not an error."""
-    existing = session.get(SchedulingRequestRow, input_fingerprint)
+    """Dedup-insert keyed by (organization_id, input_fingerprint) (docs/specs/scheduling-api.md
+    section 8; access-control section 1). Race-safe: a concurrent insert of the same key is
+    caught via a SAVEPOINT and ignored -- the row already existing is the success case, not an
+    error."""
+    existing = session.get(SchedulingRequestRow, (organization_id, input_fingerprint))
     if existing is not None:
         return
     row = SchedulingRequestRow(
+        organization_id=organization_id,
         input_fingerprint=input_fingerprint,
         operating_day=request.operating_day,
         fingerprint_schema_version=fingerprint_schema_version,
@@ -92,6 +105,7 @@ def upsert_scheduling_request(
 def insert_proposal(
     session: Session,
     *,
+    organization_id: uuid.UUID,
     proposal_id: uuid.UUID,
     kind: str,
     input_fingerprint: str,
@@ -105,6 +119,7 @@ def insert_proposal(
 ) -> ProposalRow:
     row = ProposalRow(
         proposal_id=proposal_id,
+        organization_id=organization_id,
         proposal_version=1,
         kind=kind,
         input_fingerprint=input_fingerprint,
@@ -122,12 +137,29 @@ def insert_proposal(
     return row
 
 
-def get_proposal(session: Session, proposal_id: uuid.UUID) -> ProposalRow | None:
-    return session.get(ProposalRow, proposal_id)
+def get_proposal(
+    session: Session, *, organization_id: uuid.UUID, proposal_id: uuid.UUID
+) -> ProposalRow | None:
+    """None for a nonexistent proposal AND for another organization's proposal -- the two are
+    deliberately indistinguishable to the caller (docs/specs/access-control.md section 8)."""
+    return session.execute(
+        select(ProposalRow).where(
+            ProposalRow.proposal_id == proposal_id,
+            ProposalRow.organization_id == organization_id,
+        )
+    ).scalar_one_or_none()
 
 
-def get_scheduling_request(session: Session, input_fingerprint: str) -> SchedulingRequestRow | None:
-    return session.get(SchedulingRequestRow, input_fingerprint)
+def get_scheduling_request(
+    session: Session, *, organization_id: uuid.UUID, input_fingerprint: str
+) -> SchedulingRequestRow | None:
+    return session.get(SchedulingRequestRow, (organization_id, input_fingerprint))
+
+
+def _owned_by(organization_id: uuid.UUID) -> Any:
+    """Join clause proving a child row belongs to the caller's organization through its
+    proposal (routing_snapshots, approvals, exports, manual_overrides, audit linkage)."""
+    return ProposalRow.organization_id == organization_id
 
 
 @dataclass(frozen=True)
@@ -147,7 +179,7 @@ MAX_PROPOSAL_LIST_LIMIT = 200
 
 
 def list_proposals(
-    session: Session, *, operating_day: date | None, limit: int
+    session: Session, *, organization_id: uuid.UUID, operating_day: date | None, limit: int
 ) -> tuple[list[ProposalSummaryRecord], bool]:
     """Newest first, bounded. Returns (rows, truncated) where truncated is True iff more rows
     matched than `limit`. No cursor, no free-text search, no sort options -- by design."""
@@ -157,10 +189,12 @@ def list_proposals(
         select(ProposalRow, SchedulingRequestRow.operating_day, ApprovalRow, RoutingSnapshotRow)
         .join(
             SchedulingRequestRow,
-            SchedulingRequestRow.input_fingerprint == ProposalRow.input_fingerprint,
+            (SchedulingRequestRow.input_fingerprint == ProposalRow.input_fingerprint)
+            & (SchedulingRequestRow.organization_id == ProposalRow.organization_id),
         )
         .outerjoin(ApprovalRow, ApprovalRow.proposal_id == ProposalRow.proposal_id)
         .outerjoin(RoutingSnapshotRow, RoutingSnapshotRow.proposal_id == ProposalRow.proposal_id)
+        .where(ProposalRow.organization_id == organization_id)
         .order_by(ProposalRow.created_at.desc(), ProposalRow.proposal_id.desc())
         .limit(limit + 1)
     )
@@ -210,10 +244,13 @@ def insert_routing_snapshot(
 
 
 def get_routing_snapshot_by_proposal_id(
-    session: Session, proposal_id: uuid.UUID
+    session: Session, *, organization_id: uuid.UUID, proposal_id: uuid.UUID
 ) -> RoutingSnapshotRow | None:
+    """Ownership proven through the proposal (docs/specs/access-control.md section 13)."""
     return session.execute(
-        select(RoutingSnapshotRow).where(RoutingSnapshotRow.proposal_id == proposal_id)
+        select(RoutingSnapshotRow)
+        .join(ProposalRow, ProposalRow.proposal_id == RoutingSnapshotRow.proposal_id)
+        .where(RoutingSnapshotRow.proposal_id == proposal_id, _owned_by(organization_id))
     ).scalar_one_or_none()
 
 
@@ -228,6 +265,7 @@ def insert_manual_override(
     baseline_proposal_fingerprint: str,
     resulting_simulation_proposal_id: uuid.UUID,
     correlation_id: str,
+    actor_id: str,
     reason: str | None,
     override_command_json: object,
     outcome: str,
@@ -240,7 +278,7 @@ def insert_manual_override(
         resulting_simulation_proposal_id=resulting_simulation_proposal_id,
         submitted_at=now_utc(),
         correlation_id=correlation_id,
-        actor_id=None,
+        actor_id=actor_id,
         reason=reason,
         override_command_json=override_command_json,
         outcome=outcome,
@@ -283,20 +321,30 @@ def insert_approval(
     return row
 
 
-def get_approval_by_proposal_id(session: Session, proposal_id: uuid.UUID) -> ApprovalRow | None:
+def get_approval_by_proposal_id(
+    session: Session, *, organization_id: uuid.UUID, proposal_id: uuid.UUID
+) -> ApprovalRow | None:
     return session.execute(
-        select(ApprovalRow).where(ApprovalRow.proposal_id == proposal_id)
+        select(ApprovalRow)
+        .join(ProposalRow, ProposalRow.proposal_id == ApprovalRow.proposal_id)
+        .where(ApprovalRow.proposal_id == proposal_id, _owned_by(organization_id))
     ).scalar_one_or_none()
 
 
 def get_manual_override_by_result_proposal_id(
-    session: Session, proposal_id: uuid.UUID
+    session: Session, *, organization_id: uuid.UUID, proposal_id: uuid.UUID
 ) -> ManualOverrideRow | None:
     """The override that produced `proposal_id` as its resulting simulation, if any
-    (proposal lineage for GET retrieval)."""
+    (proposal lineage for GET retrieval). Ownership proven through the resulting proposal."""
     return session.execute(
-        select(ManualOverrideRow).where(
-            ManualOverrideRow.resulting_simulation_proposal_id == proposal_id
+        select(ManualOverrideRow)
+        .join(
+            ProposalRow,
+            ProposalRow.proposal_id == ManualOverrideRow.resulting_simulation_proposal_id,
+        )
+        .where(
+            ManualOverrideRow.resulting_simulation_proposal_id == proposal_id,
+            _owned_by(organization_id),
         )
     ).scalar_one_or_none()
 
@@ -314,6 +362,7 @@ def insert_export(
     export_schema_version: str,
     generated_at: datetime,
     correlation_id: str,
+    actor_id: str,
     content_sha256: str,
     outcome: str,
 ) -> ExportRow:
@@ -327,21 +376,31 @@ def insert_export(
         correlation_id=correlation_id,
         content_sha256=content_sha256,
         outcome=outcome,
+        actor_id=actor_id,
     )
     session.add(row)
     session.flush()
     return row
 
 
-def get_export(session: Session, export_id: uuid.UUID) -> ExportRow | None:
-    return session.get(ExportRow, export_id)
+def get_export(
+    session: Session, *, organization_id: uuid.UUID, export_id: uuid.UUID
+) -> ExportRow | None:
+    return session.execute(
+        select(ExportRow)
+        .join(ProposalRow, ProposalRow.proposal_id == ExportRow.proposal_id)
+        .where(ExportRow.export_id == export_id, _owned_by(organization_id))
+    ).scalar_one_or_none()
 
 
-def list_exports_by_proposal_id(session: Session, proposal_id: uuid.UUID) -> list[ExportRow]:
+def list_exports_by_proposal_id(
+    session: Session, *, organization_id: uuid.UUID, proposal_id: uuid.UUID
+) -> list[ExportRow]:
     return list(
         session.execute(
             select(ExportRow)
-            .where(ExportRow.proposal_id == proposal_id)
+            .join(ProposalRow, ProposalRow.proposal_id == ExportRow.proposal_id)
+            .where(ExportRow.proposal_id == proposal_id, _owned_by(organization_id))
             .order_by(ExportRow.generated_at.asc(), ExportRow.export_id.asc())
         ).scalars()
     )
@@ -353,6 +412,8 @@ def list_exports_by_proposal_id(session: Session, proposal_id: uuid.UUID) -> lis
 def insert_audit_event(
     session: Session,
     *,
+    organization_id: uuid.UUID,
+    actor_id: str,
     event_type: str,
     correlation_id: str,
     api_version: str,
@@ -365,11 +426,12 @@ def insert_audit_event(
 ) -> AuditEventRow:
     row = AuditEventRow(
         event_id=uuid.uuid4(),
+        organization_id=organization_id,
         event_type=event_type,
         occurred_at=now_utc(),
         correlation_id=correlation_id,
         caller_type="http_api",
-        actor_id=None,
+        actor_id=actor_id,
         api_version=api_version,
         input_fingerprint=input_fingerprint,
         proposal_id=proposal_id,
@@ -397,7 +459,12 @@ class IdempotencyConflict(Exception):
 
 
 def claim_idempotency_key(
-    session: Session, *, idempotency_key: str, endpoint: str, request_input_fingerprint: str
+    session: Session,
+    *,
+    organization_id: uuid.UUID,
+    idempotency_key: str,
+    endpoint: str,
+    request_input_fingerprint: str,
 ) -> IdempotencyReplay | None:
     """Returns an IdempotencyReplay if a settled, matching prior response should be replayed
     verbatim (no service call). Returns None if the caller should proceed to execute the
@@ -411,17 +478,18 @@ def claim_idempotency_key(
     non-recursive re-read of authoritative DB state; this function never calls itself.
     """
     now = now_utc()
-    existing = session.get(IdempotencyRecordRow, (idempotency_key, endpoint))
+    key = (organization_id, idempotency_key, endpoint)
+    existing = session.get(IdempotencyRecordRow, key)
 
     if existing is None:
         if _try_insert_new_claim(
-            session, idempotency_key, endpoint, request_input_fingerprint, now
+            session, organization_id, idempotency_key, endpoint, request_input_fingerprint, now
         ):
             return None
         # Lost the first-ever-claim race -- another caller inserted first. Re-read once,
         # non-recursively, and fall through to the branches below.
         session.expire_all()
-        existing = session.get(IdempotencyRecordRow, (idempotency_key, endpoint))
+        existing = session.get(IdempotencyRecordRow, key)
         assert existing is not None
 
     if _as_aware_utc(existing.expires_at) > now:
@@ -429,12 +497,14 @@ def claim_idempotency_key(
 
     # Expired: reclaim atomically in place rather than INSERTing against the still-existing
     # primary key (docs/specs/database-persistence-completion.md section 1's root-cause fix).
-    if _try_reclaim_expired_row(session, idempotency_key, endpoint, request_input_fingerprint, now):
+    if _try_reclaim_expired_row(
+        session, organization_id, idempotency_key, endpoint, request_input_fingerprint, now
+    ):
         return None
     # Lost the reclaim race -- another caller reclaimed it first. Re-read once, non-recursively;
     # its expires_at was just refreshed by the winner, so the unexpired-row branch applies.
     session.expire_all()
-    existing = session.get(IdempotencyRecordRow, (idempotency_key, endpoint))
+    existing = session.get(IdempotencyRecordRow, key)
     assert existing is not None
     return _resolve_unexpired(existing, request_input_fingerprint)
 
@@ -458,6 +528,7 @@ def _resolve_unexpired(
 
 def _try_insert_new_claim(
     session: Session,
+    organization_id: uuid.UUID,
     idempotency_key: str,
     endpoint: str,
     request_input_fingerprint: str,
@@ -465,6 +536,7 @@ def _try_insert_new_claim(
 ) -> bool:
     """True if this call won the first-ever-claim race (no row existed for this key before)."""
     row = IdempotencyRecordRow(
+        organization_id=organization_id,
         idempotency_key=idempotency_key,
         endpoint=endpoint,
         request_input_fingerprint=request_input_fingerprint,
@@ -483,6 +555,7 @@ def _try_insert_new_claim(
 
 def _try_reclaim_expired_row(
     session: Session,
+    organization_id: uuid.UUID,
     idempotency_key: str,
     endpoint: str,
     request_input_fingerprint: str,
@@ -497,6 +570,7 @@ def _try_reclaim_expired_row(
     result = session.execute(
         update(IdempotencyRecordRow)
         .where(
+            IdempotencyRecordRow.organization_id == organization_id,
             IdempotencyRecordRow.idempotency_key == idempotency_key,
             IdempotencyRecordRow.endpoint == endpoint,
             IdempotencyRecordRow.expires_at <= now,
@@ -527,6 +601,7 @@ def _try_reclaim_expired_row(
 def settle_idempotency_key(
     session: Session,
     *,
+    organization_id: uuid.UUID,
     idempotency_key: str,
     endpoint: str,
     response_status: int,
@@ -541,6 +616,7 @@ def settle_idempotency_key(
     result = session.execute(
         update(IdempotencyRecordRow)
         .where(
+            IdempotencyRecordRow.organization_id == organization_id,
             IdempotencyRecordRow.idempotency_key == idempotency_key,
             IdempotencyRecordRow.endpoint == endpoint,
             ~IdempotencyRecordRow.settled,
@@ -557,23 +633,79 @@ def settle_idempotency_key(
 
 
 def list_audit_events_by_proposal_id(
-    session: Session, proposal_id: uuid.UUID
+    session: Session, *, organization_id: uuid.UUID, proposal_id: uuid.UUID
 ) -> list[AuditEventRow]:
     return list(
         session.execute(
             select(AuditEventRow)
-            .where(AuditEventRow.proposal_id == proposal_id)
+            .where(
+                AuditEventRow.proposal_id == proposal_id,
+                AuditEventRow.organization_id == organization_id,
+            )
             .order_by(AuditEventRow.occurred_at.asc(), AuditEventRow.event_id.asc())
         ).scalars()
     )
 
 
 def get_settled_idempotency_record(
-    session: Session, *, idempotency_key: str, endpoint: str
+    session: Session, *, organization_id: uuid.UUID, idempotency_key: str, endpoint: str
 ) -> IdempotencyRecordRow | None:
     return session.execute(
         select(IdempotencyRecordRow).where(
+            IdempotencyRecordRow.organization_id == organization_id,
             IdempotencyRecordRow.idempotency_key == idempotency_key,
             IdempotencyRecordRow.endpoint == endpoint,
         )
+    ).scalar_one_or_none()
+
+
+# --- organizations / api_credentials (docs/specs/access-control.md sections 2-4) ---------------
+
+
+def insert_organization(
+    session: Session, *, organization_id: uuid.UUID, name: str
+) -> OrganizationRow:
+    row = OrganizationRow(organization_id=organization_id, name=name, created_at=now_utc())
+    session.add(row)
+    session.flush()
+    return row
+
+
+def get_organization_by_name(session: Session, name: str) -> OrganizationRow | None:
+    """Authentication-boundary lookup (no organization scope by definition): used only by the
+    credential bootstrap CLI, never by a request handler."""
+    return session.execute(
+        select(OrganizationRow).where(OrganizationRow.name == name)
+    ).scalar_one_or_none()
+
+
+def insert_api_credential(
+    session: Session,
+    *,
+    credential_id: uuid.UUID,
+    organization_id: uuid.UUID,
+    token_hash: str,
+    actor_id: str,
+) -> ApiCredentialRow:
+    """Stores the hash only. The caller (the bootstrap CLI) holds the raw token exactly once."""
+    row = ApiCredentialRow(
+        credential_id=credential_id,
+        organization_id=organization_id,
+        token_hash=token_hash,
+        actor_id=actor_id,
+        created_at=now_utc(),
+        disabled_at=None,
+    )
+    session.add(row)
+    session.flush()
+    return row
+
+
+def find_api_credential_by_token_hash(session: Session, token_hash: str) -> ApiCredentialRow | None:
+    """Authentication-boundary lookup (no organization scope by definition): this is the one
+    read that turns a presented secret into an organization. Returns the row whether or not it
+    is disabled -- the caller decides, so a disabled credential fails identically to an unknown
+    one without a second query shape."""
+    return session.execute(
+        select(ApiCredentialRow).where(ApiCredentialRow.token_hash == token_hash)
     ).scalar_one_or_none()

@@ -8,6 +8,7 @@ existing deterministic two-session interleaving style
 than real threads/a thread pool.
 """
 
+import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -19,7 +20,7 @@ from dispatch_api.api.persistence.repository import _try_reclaim_expired_row, cl
 from dispatch_api.models import SchedulingRequest
 from dispatch_api.services.fingerprint import compute_input_fingerprint
 
-from .conftest import first_trip, small_request_body
+from .conftest import SeededCredential, first_trip, small_request_body
 
 _ENDPOINT = "/v1/schedules/generate"
 
@@ -31,18 +32,22 @@ def _domain_request() -> SchedulingRequest:
 
 
 def _backdate_expiry(
-    db_session: Session, *, idempotency_key: str, endpoint: str = _ENDPOINT
+    db_session: Session,
+    *,
+    organization_id: uuid.UUID,
+    idempotency_key: str,
+    endpoint: str = _ENDPOINT,
 ) -> None:
     """Directly sets an existing idempotency_records row's expires_at into the past, simulating
     elapsed retention time without waiting 24 real hours (D5, approved)."""
-    row = db_session.get(IdempotencyRecordRow, (idempotency_key, endpoint))
+    row = db_session.get(IdempotencyRecordRow, (organization_id, idempotency_key, endpoint))
     assert row is not None
     row.expires_at = datetime.now(UTC) - timedelta(hours=1)
     db_session.commit()
 
 
 def test_settled_expired_key_is_reclaimed_not_replayed(
-    client: TestClient, db_session: Session
+    client: TestClient, db_session: Session, org_a: SeededCredential
 ) -> None:
     key = "expiry-settled-key"
     headers = {"Idempotency-Key": key}
@@ -52,7 +57,7 @@ def test_settled_expired_key_is_reclaimed_not_replayed(
     assert original.status_code == 201
     original_proposal_id = original.json()["proposal_id"]
 
-    _backdate_expiry(db_session, idempotency_key=key)
+    _backdate_expiry(db_session, organization_id=org_a.organization_id, idempotency_key=key)
 
     new_body = small_request_body()
     first_trip(new_body)["passenger_count"] = 2  # different content -> different fingerprint
@@ -78,7 +83,10 @@ def test_settled_expired_key_is_reclaimed_not_replayed(
 
 
 def test_unsettled_expired_key_is_reclaimed(
-    monkeypatch: pytest.MonkeyPatch, client: TestClient, db_session: Session
+    monkeypatch: pytest.MonkeyPatch,
+    client: TestClient,
+    db_session: Session,
+    org_a: SeededCredential,
 ) -> None:
     key = "expiry-unsettled-key"
     headers = {"Idempotency-Key": key}
@@ -94,11 +102,11 @@ def test_unsettled_expired_key_is_reclaimed(
     assert abandoned.status_code == 500
     monkeypatch.undo()
 
-    row = db_session.get(IdempotencyRecordRow, (key, _ENDPOINT))
+    row = db_session.get(IdempotencyRecordRow, (org_a.organization_id, key, _ENDPOINT))
     assert row is not None
     assert row.settled is False
 
-    _backdate_expiry(db_session, idempotency_key=key)
+    _backdate_expiry(db_session, organization_id=org_a.organization_id, idempotency_key=key)
 
     fresh_body = small_request_body()
     first_trip(fresh_body)["passenger_count"] = 2
@@ -121,7 +129,7 @@ def test_unsettled_expired_key_is_reclaimed(
 
 
 def test_expired_reclaim_race_mechanism_yields_exactly_one_winner(
-    migrated_session_factory: sessionmaker[Session],
+    migrated_session_factory: sessionmaker[Session], org_a: SeededCredential
 ) -> None:
     """Direct, mechanism-level proof of the reclaim race -- mirrors exactly how the existing
     settlement race (test_idempotency's own
@@ -137,6 +145,7 @@ def test_expired_reclaim_race_mechanism_yields_exactly_one_winner(
     try:
         setup_session.add(
             IdempotencyRecordRow(
+                organization_id=org_a.organization_id,
                 idempotency_key=key,
                 endpoint=_ENDPOINT,
                 request_input_fingerprint="stale-fp",
@@ -156,14 +165,18 @@ def test_expired_reclaim_race_mechanism_yields_exactly_one_winner(
     session_b = migrated_session_factory()
     try:
         now = datetime.now(UTC)
-        won_a = _try_reclaim_expired_row(session_a, key, _ENDPOINT, "fingerprint-a", now)
+        won_a = _try_reclaim_expired_row(
+            session_a, org_a.organization_id, key, _ENDPOINT, "fingerprint-a", now
+        )
         assert won_a is True
         session_a.commit()
 
         # Session B's conditional UPDATE targets the same (idempotency_key, endpoint) row,
         # which A's commit has already moved out of the expired window -- B's WHERE clause
         # (expires_at <= now) correctly matches zero rows.
-        won_b = _try_reclaim_expired_row(session_b, key, _ENDPOINT, "fingerprint-b", now)
+        won_b = _try_reclaim_expired_row(
+            session_b, org_a.organization_id, key, _ENDPOINT, "fingerprint-b", now
+        )
         assert won_b is False
         session_b.rollback()
     finally:
@@ -172,7 +185,7 @@ def test_expired_reclaim_race_mechanism_yields_exactly_one_winner(
 
     verify_session = migrated_session_factory()
     try:
-        row = verify_session.get(IdempotencyRecordRow, (key, _ENDPOINT))
+        row = verify_session.get(IdempotencyRecordRow, (org_a.organization_id, key, _ENDPOINT))
         assert row is not None
         assert row.request_input_fingerprint == "fingerprint-a"  # A's claim, never B's
         assert row.settled is False
@@ -181,7 +194,7 @@ def test_expired_reclaim_race_mechanism_yields_exactly_one_winner(
 
 
 def test_expired_reclaim_race_outcome_converges_on_one_operation(
-    migrated_session_factory: sessionmaker[Session],
+    migrated_session_factory: sessionmaker[Session], org_a: SeededCredential
 ) -> None:
     """Outcome-level proof through the public claim_idempotency_key entry point: two logically
     concurrent callers targeting the same expired key converge on exactly one owner, and the
@@ -195,6 +208,7 @@ def test_expired_reclaim_race_outcome_converges_on_one_operation(
     try:
         setup_session.add(
             IdempotencyRecordRow(
+                organization_id=org_a.organization_id,
                 idempotency_key=key,
                 endpoint=_ENDPOINT,
                 request_input_fingerprint="stale-fp",
@@ -215,6 +229,7 @@ def test_expired_reclaim_race_outcome_converges_on_one_operation(
     try:
         replay_a = claim_idempotency_key(
             session_a,
+            organization_id=org_a.organization_id,
             idempotency_key=key,
             endpoint=_ENDPOINT,
             request_input_fingerprint=input_fingerprint,
@@ -224,6 +239,7 @@ def test_expired_reclaim_race_outcome_converges_on_one_operation(
 
         replay_b = claim_idempotency_key(
             session_b,
+            organization_id=org_a.organization_id,
             idempotency_key=key,
             endpoint=_ENDPOINT,
             request_input_fingerprint=input_fingerprint,
@@ -251,7 +267,7 @@ def test_expired_reclaim_race_outcome_converges_on_one_operation(
 
 
 def test_expired_reclaim_never_leaves_duplicate_proposals(
-    client: TestClient, db_session: Session
+    client: TestClient, db_session: Session, org_a: SeededCredential
 ) -> None:
     """End-to-end: a settled-expired reclaim followed by a real settle must leave exactly the
     new proposal durable, never the stale one re-surfacing as a second row."""
@@ -261,7 +277,7 @@ def test_expired_reclaim_never_leaves_duplicate_proposals(
     original = client.post(_ENDPOINT, json=small_request_body(), headers=headers)
     assert original.status_code == 201
 
-    _backdate_expiry(db_session, idempotency_key=key)
+    _backdate_expiry(db_session, organization_id=org_a.organization_id, idempotency_key=key)
 
     new_body = small_request_body()
     first_trip(new_body)["passenger_count"] = 2

@@ -28,7 +28,7 @@ from dispatch_api.services.scheduling import generate_schedule
 from dispatch_api.services.types import ScheduleCommand
 from tests.fakes import FakeTravelTimeProvider
 
-from .conftest import first_trip, small_request_body
+from .conftest import SeededCredential, first_trip, small_request_body
 
 
 def test_same_key_same_body_replays_without_recomputation(
@@ -109,7 +109,7 @@ def _domain_request() -> SchedulingRequest:
 
 
 def test_concurrent_settlement_race_yields_exactly_one_durable_proposal(
-    migrated_session_factory: sessionmaker[Session],
+    migrated_session_factory: sessionmaker[Session], org_a: SeededCredential
 ) -> None:
     """Deterministically interleaves two sessions racing to settle the same idempotency key --
     the database-level conditional UPDATE, not an in-memory guard, must ensure exactly one
@@ -127,6 +127,7 @@ def test_concurrent_settlement_race_yields_exactly_one_durable_proposal(
         # unsettled (never inserts a second placeholder).
         replay_a = claim_idempotency_key(
             session_a,
+            organization_id=org_a.organization_id,
             idempotency_key=key,
             endpoint=endpoint,
             request_input_fingerprint=input_fingerprint,
@@ -136,6 +137,7 @@ def test_concurrent_settlement_race_yields_exactly_one_durable_proposal(
 
         replay_b = claim_idempotency_key(
             session_b,
+            organization_id=org_a.organization_id,
             idempotency_key=key,
             endpoint=endpoint,
             request_input_fingerprint=input_fingerprint,
@@ -151,12 +153,14 @@ def test_concurrent_settlement_race_yields_exactly_one_durable_proposal(
 
         upsert_scheduling_request(
             session_a,
+            organization_id=org_a.organization_id,
             input_fingerprint=result_a.metadata.input_fingerprint,
             request=request,
             fingerprint_schema_version=FINGERPRINT_SCHEMA_VERSION,
         )
         insert_proposal(
             session_a,
+            organization_id=org_a.organization_id,
             proposal_id=proposal_id_a,
             kind="generated",
             input_fingerprint=result_a.metadata.input_fingerprint,
@@ -171,6 +175,7 @@ def test_concurrent_settlement_race_yields_exactly_one_durable_proposal(
         # Session A wins the settlement race (its UPDATE runs and commits first).
         won_a = settle_idempotency_key(
             session_a,
+            organization_id=org_a.organization_id,
             idempotency_key=key,
             endpoint=endpoint,
             response_status=201,
@@ -182,12 +187,14 @@ def test_concurrent_settlement_race_yields_exactly_one_durable_proposal(
 
         upsert_scheduling_request(
             session_b,
+            organization_id=org_a.organization_id,
             input_fingerprint=result_b.metadata.input_fingerprint,
             request=request,
             fingerprint_schema_version=FINGERPRINT_SCHEMA_VERSION,
         )
         insert_proposal(
             session_b,
+            organization_id=org_a.organization_id,
             proposal_id=proposal_id_b,
             kind="generated",
             input_fingerprint=result_b.metadata.input_fingerprint,
@@ -202,6 +209,7 @@ def test_concurrent_settlement_race_yields_exactly_one_durable_proposal(
         # Session B's settlement attempt must lose -- A already flipped settled=true.
         won_b = settle_idempotency_key(
             session_b,
+            organization_id=org_a.organization_id,
             idempotency_key=key,
             endpoint=endpoint,
             response_status=201,
@@ -211,7 +219,9 @@ def test_concurrent_settlement_race_yields_exactly_one_durable_proposal(
         assert won_b is False
         session_b.rollback()  # B's own proposal insert must never survive
 
-        settled = get_settled_idempotency_record(session_b, idempotency_key=key, endpoint=endpoint)
+        settled = get_settled_idempotency_record(
+            session_b, organization_id=org_a.organization_id, idempotency_key=key, endpoint=endpoint
+        )
         assert settled is not None
         assert settled.proposal_id == proposal_id_a  # the winner's proposal, not B's
     finally:

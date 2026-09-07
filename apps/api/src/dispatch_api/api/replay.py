@@ -56,14 +56,22 @@ class RoutingSnapshotUnavailableError(Exception):
         )
 
 
-def load_replay_record(session: Session, proposal_id: uuid.UUID) -> ReplayRecord:
-    proposal_row = get_proposal(session, proposal_id)
+def load_replay_record(
+    session: Session, *, organization_id: uuid.UUID, proposal_id: uuid.UUID
+) -> ReplayRecord:
+    """Organization-scoped (docs/specs/access-control.md section 13): another organization's
+    proposal is ProposalNotFoundError, exactly like a nonexistent one."""
+    proposal_row = get_proposal(session, organization_id=organization_id, proposal_id=proposal_id)
     if proposal_row is None:
         raise ProposalNotFoundError(proposal_id)
-    snapshot_row = get_routing_snapshot_by_proposal_id(session, proposal_id)
+    snapshot_row = get_routing_snapshot_by_proposal_id(
+        session, organization_id=organization_id, proposal_id=proposal_id
+    )
     if snapshot_row is None:
         raise RoutingSnapshotUnavailableError(proposal_id)
-    request_row = get_scheduling_request(session, proposal_row.input_fingerprint)
+    request_row = get_scheduling_request(
+        session, organization_id=organization_id, input_fingerprint=proposal_row.input_fingerprint
+    )
     assert request_row is not None  # FK guarantees this
 
     try:

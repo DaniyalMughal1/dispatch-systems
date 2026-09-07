@@ -27,6 +27,7 @@ from dispatch_api.services.routing_snapshot import RoutingSnapshotCorruptError
 from scripts.replay_proposal import run as replay_cli
 from tests.fakes import FakeTravelTimeProvider
 
+from .conftest import SeededCredential
 from .test_routing_snapshot_persistence import ClientFactory
 
 _DRIFT_SCALE = 1.6
@@ -71,7 +72,7 @@ def _snapshot_bytes(row: RoutingSnapshotRow) -> str:
 
 
 def test_vendor_drift_does_not_change_history_and_new_generation_is_distinct(
-    client_factory: ClientFactory, db_session: Session
+    client_factory: ClientFactory, db_session: Session, org_a: SeededCredential
 ) -> None:
     # 1. normalized operating-day request R
     request_body = _request_body()
@@ -109,7 +110,11 @@ def test_vendor_drift_does_not_change_history_and_new_generation_is_distinct(
     assert provider_a.call_count == calls_a
 
     # 6. historical replay of P-A uses A only
-    record = load_replay_record(db_session, uuid.UUID(proposal_a["proposal_id"]))
+    record = load_replay_record(
+        db_session,
+        organization_id=org_a.organization_id,
+        proposal_id=uuid.UUID(proposal_a["proposal_id"]),
+    )
     assert record.routing_snapshot_fingerprint == fingerprint_a
     outcome = replay_proposal(record)
     assert provider_b.call_count == 0
@@ -160,14 +165,18 @@ def test_vendor_drift_does_not_change_history_and_new_generation_is_distinct(
 
     # Both proposals still replay from their own snapshots after the drift.
     outcome_b = replay_proposal(
-        load_replay_record(db_session, uuid.UUID(proposal_b["proposal_id"]))
+        load_replay_record(
+            db_session,
+            organization_id=org_a.organization_id,
+            proposal_id=uuid.UUID(proposal_b["proposal_id"]),
+        )
     )
     assert outcome_b.status is ReplayStatus.REPRODUCED
     assert replay_proposal(record).status is ReplayStatus.REPRODUCED
 
 
 def test_replay_of_a_legacy_proposal_is_explicitly_unavailable_and_never_fetches(
-    client_factory: ClientFactory, db_session: Session
+    client_factory: ClientFactory, db_session: Session, org_a: SeededCredential
 ) -> None:
     provider = FakeTravelTimeProvider()
     client = client_factory(provider)
@@ -177,38 +186,52 @@ def test_replay_of_a_legacy_proposal_is_explicitly_unavailable_and_never_fetches
     calls = provider.call_count
 
     with pytest.raises(RoutingSnapshotUnavailableError):
-        load_replay_record(db_session, uuid.UUID(proposal["proposal_id"]))
+        load_replay_record(
+            db_session,
+            organization_id=org_a.organization_id,
+            proposal_id=uuid.UUID(proposal["proposal_id"]),
+        )
     assert provider.call_count == calls
 
     with pytest.raises(ProposalNotFoundError):
-        load_replay_record(db_session, uuid.uuid4())
+        load_replay_record(
+            db_session, organization_id=org_a.organization_id, proposal_id=uuid.uuid4()
+        )
 
 
 def test_replay_of_a_corrupt_snapshot_row_fails_closed(
-    client: TestClient, db_session: Session
+    client: TestClient, db_session: Session, org_a: SeededCredential
 ) -> None:
     proposal = _generate(client, _request_body())
     row = _snapshot_row(db_session, proposal["proposal_id"])
     row.routing_snapshot_fingerprint = "0" * 64
     db_session.commit()
     with pytest.raises(RoutingSnapshotCorruptError):
-        load_replay_record(db_session, uuid.UUID(proposal["proposal_id"]))
+        load_replay_record(
+            db_session,
+            organization_id=org_a.organization_id,
+            proposal_id=uuid.UUID(proposal["proposal_id"]),
+        )
 
     row = _snapshot_row(db_session, proposal["proposal_id"])
     legs = cast(list[dict[str, object]], row.canonical_legs_json)
     row.canonical_legs_json = legs[:-1]  # incomplete: a leg silently dropped
     db_session.commit()
     with pytest.raises(RoutingSnapshotCorruptError):
-        load_replay_record(db_session, uuid.UUID(proposal["proposal_id"]))
+        load_replay_record(
+            db_session,
+            organization_id=org_a.organization_id,
+            proposal_id=uuid.UUID(proposal["proposal_id"]),
+        )
 
 
 def test_replay_cli_reports_reproduced_diverged_and_unavailable(
-    client: TestClient, db_session: Session, db_url: str, tmp_path: Path
+    client: TestClient, db_session: Session, org_a: SeededCredential, db_url: str, tmp_path: Path
 ) -> None:
     proposal = _generate(client, _request_body())
     proposal_id = uuid.UUID(proposal["proposal_id"])
 
-    code, payload = replay_cli(proposal_id, db_url)
+    code, payload = replay_cli(proposal_id, org_a.organization_id, db_url)
     assert code == 0
     assert payload["status"] == "REPRODUCED"
     assert payload["fingerprint_match"] is True
@@ -222,17 +245,17 @@ def test_replay_cli_reports_reproduced_diverged_and_unavailable(
     assert row is not None
     row.proposal_fingerprint = "f" * 64
     db_session.commit()
-    code, payload = replay_cli(proposal_id, db_url)
+    code, payload = replay_cli(proposal_id, org_a.organization_id, db_url)
     assert code == 1
     assert payload["status"] == "DIVERGED"
     assert payload["fingerprint_match"] is False
 
     db_session.query(RoutingSnapshotRow).delete()
     db_session.commit()
-    code, payload = replay_cli(proposal_id, db_url)
+    code, payload = replay_cli(proposal_id, org_a.organization_id, db_url)
     assert code == 2
     assert payload["status"] == "ROUTING_SNAPSHOT_UNAVAILABLE"
 
-    code, payload = replay_cli(uuid.uuid4(), db_url)
+    code, payload = replay_cli(uuid.uuid4(), org_a.organization_id, db_url)
     assert code == 2
     assert payload["status"] == "PROPOSAL_NOT_FOUND"

@@ -30,6 +30,7 @@ from dispatch_api.api import create_app
 from dispatch_api.api.dependencies import get_db_session, get_travel_time_provider
 from dispatch_api.api.persistence.models import ApprovalRow, AuditEventRow, IdempotencyRecordRow
 from dispatch_api.api.persistence.session import build_engine
+from tests.api.conftest import SeededCredential
 from tests.fakes import FakeTravelTimeProvider
 
 from .. import conftest
@@ -47,6 +48,7 @@ _ALEMBIC_INI = os.path.join(
 @pytest.fixture
 def postgres_client(
     migrated_postgres_session_factory: sessionmaker[Session],
+    postgres_credential: SeededCredential,
 ) -> Iterator[TestClient]:
     """Mirrors tests/api/conftest.py's own `client` fixture, wired to the live Postgres session
     factory instead of SQLite."""
@@ -65,6 +67,7 @@ def postgres_client(
     app.dependency_overrides[get_db_session] = _get_db_session
     app.dependency_overrides[get_travel_time_provider] = _get_travel_time_provider
     with TestClient(app, raise_server_exceptions=False) as test_client:
+        test_client.headers.update(postgres_credential.headers)
         yield test_client
 
 
@@ -201,7 +204,9 @@ def test_approvals_proposal_id_unique_constraint_is_enforced(
 
 
 def test_successful_approval_persists_atomically_on_postgres(
-    postgres_client: TestClient, migrated_postgres_session_factory: sessionmaker[Session]
+    postgres_client: TestClient,
+    migrated_postgres_session_factory: sessionmaker[Session],
+    postgres_credential: SeededCredential,
 ) -> None:
     baseline = _generate_baseline(postgres_client)
     endpoint = _approve_url(baseline["proposal_id"])
@@ -227,7 +232,9 @@ def test_successful_approval_persists_atomically_on_postgres(
         )
         assert len(audit_rows) == 1
 
-        idempotency_row = session.get(IdempotencyRecordRow, ("pg-success-key", endpoint))
+        idempotency_row = session.get(
+            IdempotencyRecordRow, (postgres_credential.organization_id, "pg-success-key", endpoint)
+        )
         assert idempotency_row is not None
         assert idempotency_row.settled is True
     finally:
@@ -307,6 +314,7 @@ def test_persistence_failure_leaves_no_orphan_row_on_postgres(
     postgres_client: TestClient,
     migrated_postgres_session_factory: sessionmaker[Session],
     monkeypatch: pytest.MonkeyPatch,
+    postgres_credential: SeededCredential,
 ) -> None:
     def failing_insert_approval(*args: object, **kwargs: object) -> None:
         raise RuntimeError("simulated DB outage mid-persistence")
@@ -327,7 +335,9 @@ def test_persistence_failure_leaves_no_orphan_row_on_postgres(
     try:
         assert session.execute(select(ApprovalRow)).scalars().all() == []
 
-        idempotency_row = session.get(IdempotencyRecordRow, ("pg-rollback-key", endpoint))
+        idempotency_row = session.get(
+            IdempotencyRecordRow, (postgres_credential.organization_id, "pg-rollback-key", endpoint)
+        )
         assert idempotency_row is not None
         assert idempotency_row.settled is False
         assert idempotency_row.proposal_id is None

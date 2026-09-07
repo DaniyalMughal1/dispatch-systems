@@ -34,6 +34,7 @@ from dispatch_api.api.persistence.models import (
     ProposalRow,
     SchedulingRequestRow,
 )
+from tests.api.conftest import SeededCredential
 from tests.fakes import FakeTravelTimeProvider
 
 pytestmark = pytest.mark.live_db
@@ -48,6 +49,7 @@ _OVERRIDE_NEW_WINDOW = {
 @pytest.fixture
 def postgres_client(
     migrated_postgres_session_factory: sessionmaker[Session],
+    postgres_credential: SeededCredential,
 ) -> Iterator[TestClient]:
     """Mirrors tests/api/conftest.py's own `client` fixture, wired to the live Postgres session
     factory instead of SQLite."""
@@ -66,6 +68,7 @@ def postgres_client(
     app.dependency_overrides[get_db_session] = _get_db_session
     app.dependency_overrides[get_travel_time_provider] = _get_travel_time_provider
     with TestClient(app, raise_server_exceptions=False) as test_client:
+        test_client.headers.update(postgres_credential.headers)
         yield test_client
 
 
@@ -75,7 +78,9 @@ def _pilot_request_body() -> dict[str, Any]:
 
 
 def test_pilot_workflow_persistence_continuity_on_postgres(
-    postgres_client: TestClient, migrated_postgres_session_factory: sessionmaker[Session]
+    postgres_client: TestClient,
+    migrated_postgres_session_factory: sessionmaker[Session],
+    postgres_credential: SeededCredential,
 ) -> None:
     generate_response = postgres_client.post("/v1/schedules/generate", json=_pilot_request_body())
     assert generate_response.status_code == 201, generate_response.text
@@ -127,7 +132,11 @@ def test_pilot_workflow_persistence_continuity_on_postgres(
     session = migrated_postgres_session_factory()
     try:
         assert (
-            session.get(SchedulingRequestRow, baseline["metadata"]["input_fingerprint"]) is not None
+            session.get(
+                SchedulingRequestRow,
+                (postgres_credential.organization_id, baseline["metadata"]["input_fingerprint"]),
+            )
+            is not None
         )
 
         proposal_rows = session.execute(select(ProposalRow)).scalars().all()

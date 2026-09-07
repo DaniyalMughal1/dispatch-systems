@@ -27,11 +27,16 @@ from sqlalchemy.orm import Session, sessionmaker
 
 import sample_data
 from dispatch_api.api import create_app
+from dispatch_api.api.auth import generate_api_token, hash_api_token
 from dispatch_api.api.correlation import CORRELATION_ID_HEADER
 from dispatch_api.api.dependencies import get_db_session, get_travel_time_provider
 from dispatch_api.api.dto.schedule_result import proposal_row_to_domain_result
 from dispatch_api.api.dto.scheduling_request import SchedulingRequestDTO
-from dispatch_api.api.persistence.repository import get_proposal
+from dispatch_api.api.persistence.repository import (
+    get_proposal,
+    insert_api_credential,
+    insert_organization,
+)
 from dispatch_api.api.persistence.session import build_engine, build_session_factory
 from dispatch_api.explanations import SchedulingExplanation
 from dispatch_api.independent_validator import validate_schedule
@@ -171,9 +176,37 @@ def _build_database(
     return build_session_factory(build_engine(url)), url
 
 
+SHADOW_PILOT_ORGANIZATION_NAME = "shadow-pilot"
+SHADOW_PILOT_ACTOR_ID = "shadow-pilot-runner"
+
+
+def _bootstrap_credential(session_factory: sessionmaker[Session]) -> tuple[uuid.UUID, str]:
+    """Creates the runner's own organization and one credential in the throwaway run database
+    (docs/specs/access-control.md section 3). The raw token lives only in this process's memory
+    for the duration of the run -- never in the report, the artifacts, or a log line."""
+    organization_id = uuid.uuid4()
+    token = generate_api_token()
+    session = session_factory()
+    try:
+        insert_organization(
+            session, organization_id=organization_id, name=SHADOW_PILOT_ORGANIZATION_NAME
+        )
+        insert_api_credential(
+            session,
+            credential_id=uuid.uuid4(),
+            organization_id=organization_id,
+            token_hash=hash_api_token(token),
+            actor_id=SHADOW_PILOT_ACTOR_ID,
+        )
+        session.commit()
+    finally:
+        session.close()
+    return organization_id, token
+
+
 def _build_client(
     session_factory: sessionmaker[Session], provider: TravelTimeProvider
-) -> TestClient:
+) -> tuple[TestClient, uuid.UUID]:
     app = create_app()
 
     def _get_db_session() -> Iterator[Session]:
@@ -188,7 +221,10 @@ def _build_client(
 
     app.dependency_overrides[get_db_session] = _get_db_session
     app.dependency_overrides[get_travel_time_provider] = _get_provider
-    return TestClient(app, raise_server_exceptions=False)
+    organization_id, token = _bootstrap_credential(session_factory)
+    client = TestClient(app, raise_server_exceptions=False)
+    client.headers.update({"Authorization": f"Bearer {token}"})
+    return client, organization_id
 
 
 def _error_envelope(status_code: int, body: object) -> dict[str, object]:
@@ -271,11 +307,13 @@ def _proposal_info(body: dict[str, object]) -> rpt.ProposalInfo:
 
 
 def _load_persisted_proposal(
-    session_factory: sessionmaker[Session], proposal_id: str
+    session_factory: sessionmaker[Session], organization_id: uuid.UUID, proposal_id: str
 ) -> tuple[SchedulingResult, SchedulingExplanation]:
     session = session_factory()
     try:
-        row = get_proposal(session, uuid.UUID(proposal_id))
+        row = get_proposal(
+            session, organization_id=organization_id, proposal_id=uuid.UUID(proposal_id)
+        )
         if row is None:
             raise _StageFailure(
                 "generate", {"code": "PROPOSAL_NOT_PERSISTED", "message": proposal_id}
@@ -449,7 +487,7 @@ def run_shadow_pilot(options: ShadowPilotOptions) -> rpt.ShadowPilotReport:
 
         session_factory, database_url = _build_database(options, out_dir)
         database = _database_kind(database_url)
-        client = _build_client(session_factory, provider)
+        client, organization_id = _build_client(session_factory, provider)
 
         with client:
             started = perf_counter()
@@ -502,7 +540,9 @@ def run_shadow_pilot(options: ShadowPilotOptions) -> rpt.ShadowPilotReport:
                 other_proposal_fingerprint=second.proposal_fingerprint,
             )
 
-            result, explanation = _load_persisted_proposal(session_factory, proposal.proposal_id)
+            result, explanation = _load_persisted_proposal(
+                session_factory, organization_id, proposal.proposal_id
+            )
 
             started = perf_counter()
             validation_result = validate_schedule(request, result, provider)

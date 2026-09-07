@@ -23,7 +23,7 @@ def test_successful_generate_writes_one_success_audit_row(
     assert row.event_type == "schedule_generate_succeeded"
     assert row.outcome == "success"
     assert row.caller_type == "http_api"
-    assert row.actor_id is None
+    assert row.actor_id == "org-a-operator"  # the authenticated credential's actor label
     assert row.proposal_id is not None
     assert row.error_code is None
 
@@ -43,7 +43,7 @@ def test_iv_failure_writes_one_failure_audit_row_with_no_proposal(
     assert row.outcome == "failure"
     assert row.proposal_id is None
     assert row.error_code == "SCHEDULE_COMMAND_INVALID"
-    assert row.actor_id is None
+    assert row.actor_id == "org-a-operator"
 
 
 def test_audit_write_failure_on_definitive_client_error_does_not_change_the_response(

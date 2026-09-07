@@ -24,6 +24,7 @@ from dispatch_api.services.canonical import sha256_hex
 from dispatch_api.services.errors import ApprovalPreconditionError
 from dispatch_api.services.types import CorrelationId
 
+from ..auth import CallerContext, get_caller_context
 from ..correlation import CORRELATION_ID_HEADER, resolve_service_correlation_id
 from ..dependencies import get_db_session
 from ..dto.approval import ApprovalResponseDTO, ApproveProposalRequestDTO, approval_response
@@ -68,7 +69,12 @@ def _map_precondition_error(exc: ApprovalPreconditionError, *, correlation_id: s
 
 
 def _best_effort_failure_audit(
-    session: Session, *, correlation_id: str, error_code: str, proposal_id: uuid.UUID
+    session: Session,
+    *,
+    caller: CallerContext,
+    correlation_id: str,
+    error_code: str,
+    proposal_id: uuid.UUID,
 ) -> None:
     """Mirrors routers/schedules.py's/overrides.py's own best-effort failure-audit helper: a
     failed audit write must never turn an already-determined client error into a misleading
@@ -76,6 +82,8 @@ def _best_effort_failure_audit(
     try:
         insert_audit_event(
             session,
+            organization_id=caller.organization_id,
+            actor_id=caller.actor_id,
             event_type="proposal_approval_failed",
             correlation_id=correlation_id,
             api_version=_API_VERSION,
@@ -99,13 +107,16 @@ def approve_proposal_endpoint(
     body: ApproveProposalRequestDTO,
     response: Response,
     session: Session = Depends(get_db_session),
+    caller: CallerContext = Depends(get_caller_context),
     header_correlation_id: str | None = Depends(resolve_service_correlation_id),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ) -> ApprovalResponseDTO:
     fallback_correlation_id = header_correlation_id or str(uuid.uuid4())
     endpoint_path = f"/v1/schedules/{proposal_id}/approve"
 
-    proposal_row = get_proposal(session, proposal_id)
+    proposal_row = get_proposal(
+        session, organization_id=caller.organization_id, proposal_id=proposal_id
+    )
     if proposal_row is None:
         raise proposal_not_found(
             correlation_id=fallback_correlation_id, proposal_id=str(proposal_id)
@@ -126,6 +137,7 @@ def approve_proposal_endpoint(
     try:
         replay = claim_idempotency_key(
             session,
+            organization_id=caller.organization_id,
             idempotency_key=idempotency_key,
             endpoint=endpoint_path,
             request_input_fingerprint=idempotency_fingerprint,
@@ -140,7 +152,9 @@ def approve_proposal_endpoint(
         response.headers[CORRELATION_ID_HEADER] = fallback_correlation_id
         return dto
 
-    existing_approval = get_approval_by_proposal_id(session, proposal_id)
+    existing_approval = get_approval_by_proposal_id(
+        session, organization_id=caller.organization_id, proposal_id=proposal_id
+    )
     if existing_approval is not None:
         error = proposal_already_approved(
             correlation_id=fallback_correlation_id,
@@ -151,6 +165,7 @@ def approve_proposal_endpoint(
         )
         _best_effort_failure_audit(
             session,
+            caller=caller,
             correlation_id=fallback_correlation_id,
             error_code=error.code,
             proposal_id=proposal_id,
@@ -175,6 +190,7 @@ def approve_proposal_endpoint(
             correlation_id=correlation_id,
             note=body.note,
             approved_at=datetime.now(UTC),
+            actor_id=caller.actor_id,
         )
     except ApprovalPreconditionError as exc:
         raise _map_precondition_error(exc, correlation_id=fallback_correlation_id) from exc
@@ -198,6 +214,8 @@ def approve_proposal_endpoint(
         )
         insert_audit_event(
             session,
+            organization_id=caller.organization_id,
+            actor_id=caller.actor_id,
             event_type="proposal_approved",
             correlation_id=str(fact.correlation_id),
             api_version=_API_VERSION,
@@ -209,6 +227,7 @@ def approve_proposal_endpoint(
         )
         won = settle_idempotency_key(
             session,
+            organization_id=caller.organization_id,
             idempotency_key=idempotency_key,
             endpoint=endpoint_path,
             response_status=201,
@@ -218,7 +237,10 @@ def approve_proposal_endpoint(
         if not won:
             session.rollback()
             settled = get_settled_idempotency_record(
-                session, idempotency_key=idempotency_key, endpoint=endpoint_path
+                session,
+                organization_id=caller.organization_id,
+                idempotency_key=idempotency_key,
+                endpoint=endpoint_path,
             )
             assert settled is not None and settled.response_status is not None
             session.commit()

@@ -44,6 +44,7 @@ from dispatch_api.services.exports_types import EXPORT_SCHEMA_VERSION, EXPORT_TY
 from dispatch_api.services.exports_zip import build_export_zip
 from dispatch_api.services.types import CorrelationId
 
+from ..auth import CallerContext, get_caller_context
 from ..correlation import CORRELATION_ID_HEADER, resolve_service_correlation_id
 from ..dependencies import get_db_session
 from ..dto.exports import ExportRequestDTO
@@ -111,13 +112,20 @@ def _as_aware_utc(value: datetime) -> datetime:
 
 
 def _best_effort_failure_audit(
-    session: Session, *, correlation_id: str, error_code: str, proposal_id: uuid.UUID
+    session: Session,
+    *,
+    caller: CallerContext,
+    correlation_id: str,
+    error_code: str,
+    proposal_id: uuid.UUID,
 ) -> None:
     """Mirrors approval.py's own best-effort failure-audit helper: a failed audit write must
     never turn an already-determined client error into a misleading 500."""
     try:
         insert_audit_event(
             session,
+            organization_id=caller.organization_id,
+            actor_id=caller.actor_id,
             event_type="schedule_export_failed",
             correlation_id=correlation_id,
             api_version=_API_VERSION,
@@ -197,16 +205,23 @@ def _zip_response(
 def _regenerate_from_export_id(
     session: Session,
     *,
+    caller: CallerContext,
     export_id: uuid.UUID,
     proposal_row: ProposalRow,
     proposal_id: uuid.UUID,
     fallback_correlation_id: str,
 ) -> bytes:
-    export_row = get_export(session, export_id)
+    export_row = get_export(session, organization_id=caller.organization_id, export_id=export_id)
     assert export_row is not None
-    approval_row = get_approval_by_proposal_id(session, proposal_id)
+    approval_row = get_approval_by_proposal_id(
+        session, organization_id=caller.organization_id, proposal_id=proposal_id
+    )
     assert approval_row is not None
-    request_row = get_scheduling_request(session, proposal_row.input_fingerprint)
+    request_row = get_scheduling_request(
+        session,
+        organization_id=caller.organization_id,
+        input_fingerprint=proposal_row.input_fingerprint,
+    )
     assert request_row is not None
     try:
         return _build_zip_bytes(
@@ -229,13 +244,16 @@ def export_schedule_endpoint(
     proposal_id: uuid.UUID,
     body: ExportRequestDTO,
     session: Session = Depends(get_db_session),
+    caller: CallerContext = Depends(get_caller_context),
     header_correlation_id: str | None = Depends(resolve_service_correlation_id),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ) -> Response:
     fallback_correlation_id = header_correlation_id or str(uuid.uuid4())
     endpoint_path = f"/v1/schedules/{proposal_id}/exports"
 
-    proposal_row = get_proposal(session, proposal_id)
+    proposal_row = get_proposal(
+        session, organization_id=caller.organization_id, proposal_id=proposal_id
+    )
     if proposal_row is None:
         raise proposal_not_found(
             correlation_id=fallback_correlation_id, proposal_id=str(proposal_id)
@@ -255,6 +273,7 @@ def export_schedule_endpoint(
     try:
         replay = claim_idempotency_key(
             session,
+            organization_id=caller.organization_id,
             idempotency_key=idempotency_key,
             endpoint=endpoint_path,
             request_input_fingerprint=idempotency_fingerprint,
@@ -272,6 +291,7 @@ def export_schedule_endpoint(
         assert isinstance(pointer, dict)
         zip_bytes = _regenerate_from_export_id(
             session,
+            caller=caller,
             export_id=uuid.UUID(str(pointer["export_id"])),
             proposal_row=proposal_row,
             proposal_id=proposal_id,
@@ -295,11 +315,14 @@ def export_schedule_endpoint(
     if body.expected_input_fingerprint != proposal_row.input_fingerprint:
         raise input_fingerprint_mismatch(correlation_id=fallback_correlation_id, details={})
 
-    approval_row = get_approval_by_proposal_id(session, proposal_id)
+    approval_row = get_approval_by_proposal_id(
+        session, organization_id=caller.organization_id, proposal_id=proposal_id
+    )
     if approval_row is None:
         error = proposal_not_approved(correlation_id=fallback_correlation_id)
         _best_effort_failure_audit(
             session,
+            caller=caller,
             correlation_id=fallback_correlation_id,
             error_code=error.code,
             proposal_id=proposal_id,
@@ -332,7 +355,11 @@ def export_schedule_endpoint(
         # here means persisted state has been corrupted.
         raise export_invalid_approval_state(correlation_id=fallback_correlation_id) from exc
 
-    request_row = get_scheduling_request(session, proposal_row.input_fingerprint)
+    request_row = get_scheduling_request(
+        session,
+        organization_id=caller.organization_id,
+        input_fingerprint=proposal_row.input_fingerprint,
+    )
     assert request_row is not None  # FK to scheduling_requests guarantees this
 
     export_id = uuid.uuid4()
@@ -360,11 +387,14 @@ def export_schedule_endpoint(
             export_schema_version=EXPORT_SCHEMA_VERSION,
             generated_at=generated_at,
             correlation_id=str(correlation_id),
+            actor_id=caller.actor_id,
             content_sha256=content_sha256,
             outcome="success",
         )
         insert_audit_event(
             session,
+            organization_id=caller.organization_id,
+            actor_id=caller.actor_id,
             event_type="schedule_exported",
             correlation_id=str(correlation_id),
             api_version=_API_VERSION,
@@ -376,6 +406,7 @@ def export_schedule_endpoint(
         )
         won = settle_idempotency_key(
             session,
+            organization_id=caller.organization_id,
             idempotency_key=idempotency_key,
             endpoint=endpoint_path,
             response_status=200,
@@ -385,7 +416,10 @@ def export_schedule_endpoint(
         if not won:
             session.rollback()
             settled = get_settled_idempotency_record(
-                session, idempotency_key=idempotency_key, endpoint=endpoint_path
+                session,
+                organization_id=caller.organization_id,
+                idempotency_key=idempotency_key,
+                endpoint=endpoint_path,
             )
             assert settled is not None and settled.response_status is not None
             pointer = settled.response_body_json
@@ -393,6 +427,7 @@ def export_schedule_endpoint(
             session.commit()
             zip_bytes = _regenerate_from_export_id(
                 session,
+                caller=caller,
                 export_id=uuid.UUID(str(pointer["export_id"])),
                 proposal_row=proposal_row,
                 proposal_id=proposal_id,

@@ -30,6 +30,7 @@ from dispatch_api.models import SchedulingRequest
 from dispatch_api.services.fingerprint import FINGERPRINT_SCHEMA_VERSION, compute_input_fingerprint
 from dispatch_api.services.scheduling import generate_schedule, simulate_schedule
 from dispatch_api.services.types import ScheduleCommand
+from tests.api.conftest import SeededCredential
 from tests.fakes import FakeTravelTimeProvider
 
 from .. import conftest
@@ -74,12 +75,15 @@ def test_migration_applies_cleanly_to_a_clean_postgres_database(postgres_url: st
         "idempotency_records",
         "audit_events",
         "manual_overrides",
+        "routing_snapshots",
+        "organizations",
+        "api_credentials",
     } <= tables
     engine.dispose()
 
 
 def test_generate_persistence_transaction_succeeds(
-    migrated_postgres_session_factory: sessionmaker[Session],
+    migrated_postgres_session_factory: sessionmaker[Session], postgres_credential: SeededCredential
 ) -> None:
     session = migrated_postgres_session_factory()
     try:
@@ -88,6 +92,7 @@ def test_generate_persistence_transaction_succeeds(
 
         upsert_scheduling_request(
             session,
+            organization_id=postgres_credential.organization_id,
             input_fingerprint=result.metadata.input_fingerprint,
             request=request,
             fingerprint_schema_version=FINGERPRINT_SCHEMA_VERSION,
@@ -95,6 +100,7 @@ def test_generate_persistence_transaction_succeeds(
         proposal_id = uuid.uuid4()
         insert_proposal(
             session,
+            organization_id=postgres_credential.organization_id,
             proposal_id=proposal_id,
             kind="generated",
             input_fingerprint=result.metadata.input_fingerprint,
@@ -108,6 +114,8 @@ def test_generate_persistence_transaction_succeeds(
         )
         insert_audit_event(
             session,
+            organization_id=postgres_credential.organization_id,
+            actor_id=postgres_credential.actor_id,
             event_type="schedule_generate_succeeded",
             correlation_id=str(result.metadata.correlation_id),
             api_version="v1",
@@ -123,7 +131,7 @@ def test_generate_persistence_transaction_succeeds(
 
 
 def test_simulate_persistence_transaction_succeeds(
-    migrated_postgres_session_factory: sessionmaker[Session],
+    migrated_postgres_session_factory: sessionmaker[Session], postgres_credential: SeededCredential
 ) -> None:
     session = migrated_postgres_session_factory()
     try:
@@ -132,6 +140,7 @@ def test_simulate_persistence_transaction_succeeds(
 
         upsert_scheduling_request(
             session,
+            organization_id=postgres_credential.organization_id,
             input_fingerprint=result.metadata.input_fingerprint,
             request=request,
             fingerprint_schema_version=FINGERPRINT_SCHEMA_VERSION,
@@ -139,6 +148,7 @@ def test_simulate_persistence_transaction_succeeds(
         proposal_id = uuid.uuid4()
         insert_proposal(
             session,
+            organization_id=postgres_credential.organization_id,
             proposal_id=proposal_id,
             kind="simulated",
             input_fingerprint=result.metadata.input_fingerprint,
@@ -160,7 +170,7 @@ def test_simulate_persistence_transaction_succeeds(
 
 
 def test_idempotency_uniqueness_conflict_and_race_behavior(
-    migrated_postgres_session_factory: sessionmaker[Session],
+    migrated_postgres_session_factory: sessionmaker[Session], postgres_credential: SeededCredential
 ) -> None:
     """proposal_id on idempotency_records is a real foreign key against proposals (enforced by
     Postgres, unlike SQLite's default-off FK enforcement) -- each side's own proposal row must
@@ -176,6 +186,7 @@ def test_idempotency_uniqueness_conflict_and_race_behavior(
         assert (
             claim_idempotency_key(
                 session_a,
+                organization_id=postgres_credential.organization_id,
                 idempotency_key=key,
                 endpoint=endpoint,
                 request_input_fingerprint=input_fingerprint,
@@ -189,6 +200,7 @@ def test_idempotency_uniqueness_conflict_and_race_behavior(
         assert (
             claim_idempotency_key(
                 session_b,
+                organization_id=postgres_credential.organization_id,
                 idempotency_key=key,
                 endpoint=endpoint,
                 request_input_fingerprint=input_fingerprint,
@@ -200,6 +212,7 @@ def test_idempotency_uniqueness_conflict_and_race_behavior(
         result_a = generate_schedule(ScheduleCommand(request=request), FakeTravelTimeProvider())
         upsert_scheduling_request(
             session_a,
+            organization_id=postgres_credential.organization_id,
             input_fingerprint=result_a.metadata.input_fingerprint,
             request=request,
             fingerprint_schema_version=FINGERPRINT_SCHEMA_VERSION,
@@ -207,6 +220,7 @@ def test_idempotency_uniqueness_conflict_and_race_behavior(
         proposal_id_a = uuid.uuid4()
         insert_proposal(
             session_a,
+            organization_id=postgres_credential.organization_id,
             proposal_id=proposal_id_a,
             kind="generated",
             input_fingerprint=result_a.metadata.input_fingerprint,
@@ -220,6 +234,7 @@ def test_idempotency_uniqueness_conflict_and_race_behavior(
         )
         won_a = settle_idempotency_key(
             session_a,
+            organization_id=postgres_credential.organization_id,
             idempotency_key=key,
             endpoint=endpoint,
             response_status=201,
@@ -232,6 +247,7 @@ def test_idempotency_uniqueness_conflict_and_race_behavior(
         result_b = generate_schedule(ScheduleCommand(request=request), FakeTravelTimeProvider())
         upsert_scheduling_request(
             session_b,
+            organization_id=postgres_credential.organization_id,
             input_fingerprint=result_b.metadata.input_fingerprint,
             request=request,
             fingerprint_schema_version=FINGERPRINT_SCHEMA_VERSION,
@@ -239,6 +255,7 @@ def test_idempotency_uniqueness_conflict_and_race_behavior(
         proposal_id_b = uuid.uuid4()
         insert_proposal(
             session_b,
+            organization_id=postgres_credential.organization_id,
             proposal_id=proposal_id_b,
             kind="generated",
             input_fingerprint=result_b.metadata.input_fingerprint,
@@ -252,6 +269,7 @@ def test_idempotency_uniqueness_conflict_and_race_behavior(
         )
         won_b = settle_idempotency_key(
             session_b,
+            organization_id=postgres_credential.organization_id,
             idempotency_key=key,
             endpoint=endpoint,
             response_status=201,
@@ -261,7 +279,12 @@ def test_idempotency_uniqueness_conflict_and_race_behavior(
         assert won_b is False
         session_b.rollback()  # B's own proposal insert must never survive
 
-        settled = get_settled_idempotency_record(session_b, idempotency_key=key, endpoint=endpoint)
+        settled = get_settled_idempotency_record(
+            session_b,
+            organization_id=postgres_credential.organization_id,
+            idempotency_key=key,
+            endpoint=endpoint,
+        )
         assert settled is not None
         assert settled.proposal_id == proposal_id_a
     finally:
@@ -270,7 +293,7 @@ def test_idempotency_uniqueness_conflict_and_race_behavior(
 
 
 def test_audit_and_proposal_transaction_atomicity(
-    migrated_postgres_session_factory: sessionmaker[Session],
+    migrated_postgres_session_factory: sessionmaker[Session], postgres_credential: SeededCredential
 ) -> None:
     """A forced mid-transaction failure leaves zero rows -- real Postgres transaction
     rollback, not SQLite's coarser locking, is the authority here."""
@@ -281,12 +304,14 @@ def test_audit_and_proposal_transaction_atomicity(
 
         upsert_scheduling_request(
             session,
+            organization_id=postgres_credential.organization_id,
             input_fingerprint=result.metadata.input_fingerprint,
             request=request,
             fingerprint_schema_version=FINGERPRINT_SCHEMA_VERSION,
         )
         insert_proposal(
             session,
+            organization_id=postgres_credential.organization_id,
             proposal_id=uuid.uuid4(),
             kind="generated",
             input_fingerprint=result.metadata.input_fingerprint,
