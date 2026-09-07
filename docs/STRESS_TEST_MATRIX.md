@@ -484,7 +484,11 @@ stand and need no change; recorded expected fingerprints for datasets with ties 
 pairs) are expected to move when the solver changes and must be re-recorded deliberately, never
 silently. The pilot live baseline (`65051327…`, recorded 2026-09-04 for the `pilot` dataset under
 the previous solver) is therefore superseded by this stage and must be re-measured before it is
-cited again.
+cited again. Re-measured 2026-09-07 at `d2a3c51` (docs/PILOT_READINESS.md, "Live Google Routes
+verification v2 (2026-09-07)"): 21/2, SO2 2137 s, validator valid, fingerprint `507eaf90…`. The
+`0f4f0f9` code returns the identical `507eaf90…` against the same-day live estimates, so this stage
+did not move the pilot's live fingerprint after all; the movement from `65051327…` is Google's
+routing data changing between the two dates.
 
 ### 10.9 Secondary hardenings
 
@@ -809,8 +813,9 @@ than the reduced arm's and some small cases now solve under `DENSE_EXACT` unredu
 status, objective, validator verdict or explanation); the extra fingerprint movement is the
 same equal-optimum tie-break effect described in 11.8, now with two exact search paths instead of
 one. Opt-in suites needing external resources (`live_db` PostgreSQL, `live_provider` Google
-Routes) were not run; the first is out of scope for a solver change, the second is blocked
-(docs/PILOT_READINESS.md, "Solver-configuration stages (2026-09-06)").
+Routes) were not run; the first is out of scope for a solver change, the second was blocked at
+the time (docs/PILOT_READINESS.md, "Solver-configuration stages (2026-09-06)") and was run on
+2026-09-07 — PASS, baseline v2 recorded there.
 
 ### 11.10 Practical V1 envelope (measured with the shipped selector, 30 s guard, this machine)
 

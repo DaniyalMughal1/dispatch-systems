@@ -1007,7 +1007,12 @@ not close the stage.
   truthful (`google-routes-v1` / `TRAFFIC_UNAWARE`), two fresh processes produced the same
   proposal fingerprint, and a byte-level sweep found no key material in any artifact. The
   `pilot` dataset's live baseline is 21 scheduled / 2 unresolved (`docs/PILOT_READINESS.md`,
-  "Live Google Routes verification (2026-09-04)").
+  "Live Google Routes verification (2026-09-04)"). **Re-measured 2026-09-07** at `d2a3c51` after
+  the solver-configuration stages: PASS, still 21 / 2, validator valid, `STANDARD_EXACT`,
+  fingerprint `507eaf90…` recorded as versioned baseline v2 next to the unchanged 2026-09-04
+  record; a control run of the `0f4f0f9` code against the same-day estimates returns the same
+  `507eaf90…`, attributing the movement to Google's routing data, not to the product
+  (`docs/PILOT_READINESS.md`, "Live Google Routes verification v2 (2026-09-07)").
 
 ### Post-MVP external agent access
 

@@ -197,7 +197,7 @@ to record, not something to approximate.
 
 | Dataset | Size | Use |
 |---|---|---|
-| `pilot` | 23 trips / 6 pairings | pilot-readiness verification dataset; measured 22/1 with the synthetic provider, **21/2 live** against Google Routes (`google-routes-v1`, 2026-09-04 at `0f4f0f9`, fingerprint `65051327…`, see `docs/PILOT_READINESS.md`); the solver stages of 2026-09-06 may move that fingerprint by tie-break, and a second live baseline is pending (same document) |
+| `pilot` | 23 trips / 6 pairings | pilot-readiness verification dataset; measured 22/1 with the synthetic provider, **21/2 live** against Google Routes (`google-routes-v1`, 2026-09-04 at `0f4f0f9`, fingerprint `65051327…`, see `docs/PILOT_READINESS.md`); re-measured 2026-09-07 at `d2a3c51` after the solver stages: still **21/2 live**, fingerprint `507eaf90…` (baseline v2, same document) — the movement from `65051327…` is Google's estimates changing between the dates, not the solver: the `0f4f0f9` code returns `507eaf90…` against the same-day estimates |
 | `shadow` | 42 trips / 8 pairings | realistic day shape: mixed shifts, wheelchair dwell, HC7/HC13 fields, tight appointments, three constructed unschedulable trips; measured 39/3, ~1.5s solve |
 
 Measured on the development machine, `--dataset shadow --fresh-process --approve`: ~7s wall

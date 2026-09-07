@@ -471,9 +471,10 @@ fingerprint `c12b379175f39019b7a764076d1e640fa7dac6f2eaaed6adaca056a6ce4d597a` (
 dataset is unchanged), synthetic-provider proposal fingerprint
 `ce2633395a5ab361b3b8a5c9fb67a4d596928b7f58d831f794624800256f93b3`.
 
-**Live re-baseline status: NOT RUN — BLOCKED, `DISPATCH_GOOGLE_ROUTES_API_KEY` is not present in
-this environment** (checked in the process environment, a login shell, the usual shell profiles
-and the macOS keychain; nothing was printed or persisted). Exactly as on 2026-09-01, the run is
+**Live re-baseline status (as recorded on 2026-09-06; superseded — see "Live Google Routes
+verification v2 (2026-09-07)" below, which records the PASS): NOT RUN — BLOCKED,
+`DISPATCH_GOOGLE_ROUTES_API_KEY` is not present in this environment** (checked in the process
+environment, a login shell, the usual shell profiles and the macOS keychain; nothing was printed or persisted). Exactly as on 2026-09-01, the run is
 external-credential-gated, not product-gated. To record the new baseline:
 
 ```bash
@@ -482,14 +483,129 @@ cd apps/api
 uv run pytest tests/test_pilot_live_provider.py -v -m live_provider -s
 ```
 
-Then add a new table under this heading, "Live baseline v2 for the `pilot` dataset (commit,
-date, `google-routes-v1`, `TRAFFIC_UNAWARE`, solver profile and `mutual_pair_ratio` from
-`SolveDiagnostics`)", with the same rows as the 2026-09-04 table (scheduled / unresolved,
-proposal fingerprint from both processes, input fingerprint, bundle fingerprint, objective set,
-SO2 detail, travel totals, timings, unresolved-trip reasons) plus the old fingerprint next to the
-new one and an explanation of any proposal difference (tie-break with identical objectives, or
-a real change in scheduled/unresolved trips or lateness, which would be a defect to investigate).
-The 2026-09-04 table is never modified.
+The resulting versioned table is recorded in the next section as the 2026-09-07 baseline v2,
+together with the old fingerprint next to the new one and the attribution of the difference. The
+2026-09-04 table is never modified.
+
+### Live Google Routes verification v2 (2026-09-07) — PASS, versioned live baseline v2 for the `pilot` dataset
+
+Section 11 step 3 re-run at `d2a3c51` (HEAD of the exact-solver configuration stage, clean
+working tree) on 2026-09-07 local time, run timestamps 2026-09-07T20:06:05Z to 20:06:14Z. macOS,
+Python 3.12.14, pytest 9.1.1. The credential was present in the shell environment only (existence
+check; never printed, logged, passed in argv, or written to any file). An earlier run the same day
+at the same commit (report timestamps 20:02:11Z to 20:02:21Z, `1 passed in 11.18s`) returned the
+identical proposal fingerprint, objective values and travel totals; its report artifact was
+inspected, not re-derived. Before the first run the development environment quirk already
+documented in `apps/api/README.md` ("Troubleshooting") recurred — `apps/api/.venv` carried the
+macOS `hidden` flag and pytest failed with `ModuleNotFoundError: No module named 'dispatch_api'`
+— and was cleared the documented way (`chflags -R nohidden .venv`); the flag reappeared once more
+later the same day, before the post-documentation test run, and was cleared the same way. No
+product, test or dataset change was made to obtain this result.
+
+| Check | Result |
+|---|---|
+| `uv run pytest tests/test_pilot_live_provider.py -v -m live_provider -s` | **PASS** (1 passed, 10.18s; runner outcome `ok`) |
+| Real Compute Route Matrix requests reach Google | **PASS** — 48 legs of assigned sequences estimated by the real provider, 0 `unavailable_legs`, in both processes |
+| No fabricated `TravelEstimate` | **PASS** — zero `travel_estimate_unavailable` reasons; every pilot location routed |
+| `validate_schedule()` against real routing | **PASS** (`valid=True`, 0 violations, both processes) |
+| `PROVIDER_VERSION` / `ROUTING_MODE` truthful | **PASS** (`google-routes` / `google-routes-v1` / `TRAFFIC_UNAWARE`, `synthetic=false`, both reports) |
+| No secret in any log, error, or artifact | **PASS** — test assertion over every `.json`/`.md`/`.csv`; separate byte-level sweep of all 36 files produced this day (the pytest run's 22 artifacts across parent and child, including both SQLite databases, plus the control run's artifacts and the captured outputs) found 0 occurrences; captured pytest output 0 occurrences |
+| Two fresh processes agree | **PASS** — parent (random `PYTHONHASHSEED`) and child (`PYTHONHASHSEED=4242`) produced the identical proposal fingerprint; the in-process repeat also matched |
+
+**Live baseline v2 for the `pilot` dataset** (commit `d2a3c51`, 2026-09-07, provider
+`google-routes` / `google-routes-v1`, routing mode `TRAFFIC_UNAWARE`, solver profile
+`STANDARD_EXACT`):
+
+| Fact | Value |
+|---|---|
+| Commit / solver configuration | `d2a3c51`; CP-SAT profile `STANDARD_EXACT` selected structurally (`SolveDiagnostics.mutual_pair_ratio` **0.0058** under live estimates, below the 0.09 `DENSE_EXACT` threshold); single worker, fixed seed, OPTIMAL-only |
+| Solver diagnostics (one in-process `schedule()` call at `d2a3c51` against the same live estimates, assignments identical to the runner's) | 23 trips, 6 pairings, 82 statically eligible pairs; 1,380 between-arcs considered, 550 kept (R3 pruned 678 before travel and 152 after), 82/82 depot arcs kept, 0 symmetry groups; 846 CP variables, 2,406 constraints; phase A `OPTIMAL` objective 21 = bound 21 (0.13s); phase B `OPTIMAL` objective 2137 = bound 2137 (0.35s); build 3.79s including the provider fetch; 888 provider lookups |
+| Provider | `google-routes`, version `google-routes-v1`, `TRAFFIC_UNAWARE`, `synthetic=false` |
+| Total / scheduled / unresolved | **23 / 21 / 2** (91.3% coverage) |
+| Pairing usage | 6 of 6 pairings used (6 vehicles, 6 drivers); per-pairing trips 3 / 5 / 4 / 6 / 1 / 2 (`amb-0..3`, `wc-0`, `wc-1`) |
+| Objective set | `dispatch-scheduling-so1-so2-v1` |
+| SO1 | 21 assigned |
+| SO2 | 7 trips with an appointment, 6 assigned; total lateness **2137s**, max 2137s, 1 late trip (`pilot-trip-0`, appointment 16:22:00Z, dropoff 16:57:37Z); `pilot-trip-9`, `-7`, `-17`, `-15`, `-10` met their appointments (0s) |
+| Exception summary | 2 unresolved trips, reason codes `global_scheduling_contention` 1, `insufficient_wheelchair_capacity` 1, `no_compatible_vehicle` 1, `trip_qualification_unmet` 1 (detail table below) |
+| Independent validator | `valid=True`, 0 violations, both processes |
+| Proposal fingerprint (parent, in-process repeat, fresh child) | `507eaf90720109aa29ddf4aeadd1112eeceba86ebc88226e05f967b6be01ab68` |
+| Proposal fingerprint, 2026-09-04 baseline at `0f4f0f9` (for comparison, unchanged record above) | `65051327a68633324e3fb52365065e11f187909daa88d282ab4e0e2ffc101432` |
+| Input fingerprint | `c12b379175f39019b7a764076d1e640fa7dac6f2eaaed6adaca056a6ce4d597a` (unchanged from 2026-09-04) |
+| Bundle fingerprint | `c8b809d7a975b3aec66e65c1857d97d60364fd3a0234eb7c73a8ab76464c3187` (unchanged from 2026-09-04) |
+| Fresh-process reproducibility | identical (`PYTHONHASHSEED=4242` child, 4.12s wall clock); in-process repeat identical |
+| Travel (provider estimates, not an objective) | loaded 9h44m (35,065s) / 262.6 km over 21 legs; deadhead 9h18m (33,536s) / 224.3 km over 27 legs; total 19h03m / 486.9 km; 0 unavailable legs |
+| Timings | import 0.007s, generate 4.28s (cold cache), repeat 0.46s (warm cache), fresh-process check 4.60s |
+
+Unresolved-trip reasons, both structured and deterministic, the same two trips with the same
+reason codes and messages as on 2026-09-04:
+
+| Trip | Reason codes | Reason text |
+|---|---|---|
+| `pilot-trip-wc-overcapacity` | `insufficient_wheelchair_capacity` (+ `no_compatible_vehicle`, `trip_qualification_unmet` against the AMBULATORY pairings) | `trip.wheelchair_passenger_count (3) exceeds vehicle.wheelchair_capacity (2)` against the wheelchair pairings; capacity (0), vehicle-type and `WHEELCHAIR_SERVICE` qualification messages against the four ambulatory pairings |
+| `pilot-trip-11` | `global_scheduling_contention` | `trip 'pilot-trip-11' had at least one statically eligible pairing but was not selected in the optimal solution due to resource contention with other trips` (constraint type `resource_contention`) |
+
+The developer runner's Markdown "Reasons" column still renders `pilot-trip-11`'s message blank
+(the report-presentation gap recorded on 2026-09-04); the message is present in `proposal.json`
+and `shadow_report.json`. Unchanged, not fixed in this pass.
+
+**Comparison against the 2026-09-04 baseline** (`0f4f0f9`, same dataset, same provider and
+routing mode):
+
+| Fact | 2026-09-04 at `0f4f0f9` | 2026-09-07 at `d2a3c51` | Δ |
+|---|---|---|---|
+| Scheduled / unresolved | 21 / 2 | 21 / 2 | none |
+| Unresolved trips and reason codes | `pilot-trip-wc-overcapacity`, `pilot-trip-11` | same | none |
+| SO1 assigned | 21 | 21 | none |
+| SO2 total lateness (late trip) | 2514s (`pilot-trip-0`) | 2137s (`pilot-trip-0`) | −377s |
+| Validator | `valid=True`, 0 violations | `valid=True`, 0 violations | none |
+| Proposal fingerprint | `65051327…` | `507eaf90…` | **differs** |
+| Input / bundle fingerprint | `c12b3791…` / `c8b809d7…` | same | none |
+| Loaded travel (21 legs, identical trip set) | 10h03m / 256.3 km | 9h44m / 262.6 km | −19m / +6.3 km |
+| Deadhead travel (27 legs) | 8h59m / 235.8 km | 9h18m / 224.3 km | +19m / −11.5 km |
+| Solver profile | (not yet named; the parameters `STANDARD_EXACT` now states) | `STANDARD_EXACT` | same parameters |
+
+**Why the fingerprint differs — Google's estimates changed, not the schedule logic.** Two
+independent facts settle the attribution:
+
+1. *The provider's answers moved.* The 21 loaded legs are the pickup→dropoff pairs of the 21
+   assigned trips, and the assigned trip set is identical to 2026-09-04. Under `TRAFFIC_UNAWARE`
+   the request and cache key carry no departure time, and `shadow_pilot/metrics.py`,
+   `production_travel/provider.py`, the `pilot` dataset and the fingerprint code are byte-identical
+   between `0f4f0f9` and `d2a3c51` (the only change under `production_travel/` is `client.py`
+   rejecting negative values, which cannot alter a positive estimate). The loaded totals can
+   therefore differ only if Google returned different durations/distances for the same
+   origin–destination pairs on 2026-09-07 than on 2026-09-04. They did: about 19 minutes less and
+   6.3 km more over the same 21 pairs.
+2. *Control run: the old code reproduces the new fingerprint.* The `0f4f0f9` tree was checked out
+   into a separate worktree with its own `uv sync` environment and run the same day
+   (2026-09-07T20:11:46Z) through the same product path against the live provider
+   (`python -m shadow_pilot --dataset pilot --out … --provider google`, one cold run plus the
+   in-process repeat). Result: outcome `ok`, 21 / 2, SO2 2137s, validator `valid=True`,
+   identical travel totals (35,065s / 262,586 m loaded; 33,536s / 224,306 m deadhead), in-process
+   repeat identical, proposal fingerprint **`507eaf90720109aa29ddf4aeadd1112eeceba86ebc88226e05f967b6be01ab68`**
+   — the same fingerprint `d2a3c51` produces. None of the 27 commits between `0f4f0f9` and
+   `d2a3c51` (arc pruning, symmetry breaking, the HC13 prefetch changes, the exact-solver
+   profiles, the window rounding, the route-order and explanation fixes) changed the `pilot`
+   dataset's live proposal.
+
+Against the four questions the 2026-09-06 stage posed: (1) the schedule's timings and SO2 value
+changed, as the correct optimal response to changed travel inputs — the split, the unresolved
+trips, SO1 and the validator verdict did not; whether individual assignments moved relative to
+2026-09-04 cannot be stated because that run's `proposal.json` was not retained (only the
+documented totals were), and that is recorded as a limit rather than guessed; (2) it is not an
+equal-optimum tie-break — the SO2 optimum itself is different because the inputs are; (3) exception
+content did not change; (4) no versioned implementation change explains it — the control run
+excludes every commit in the range. The 2026-09-04 record stays exactly as written; it is
+evidence of the schedule Google's 2026-09-04 data produced at `0f4f0f9`.
+
+Consequence for this baseline: because no persisted routing snapshot exists (the honest limit
+stated in `services/fingerprint.py`), a live proposal fingerprint is reproducible only while the
+vendor's routing data is stable. This record therefore carries the leg totals so a future
+movement can be attributed the same way: an identical assigned-trip set with different loaded
+totals is provider drift; identical loaded totals with a different fingerprint would point at the
+product. The runner still does not count billed matrix elements (same limit as 2026-09-04); this
+day made four cold runs against the live API in total (two in the pytest run, one diagnostics
+solve, one control run).
 
 ## Real operator/dispatcher review status
 
@@ -636,9 +752,11 @@ re-verified live; none of the remaining items is a product defect.
    baseline (21/2, fingerprint `65051327…`) is recorded above. Optional, not a gate: the
    supervised browser click-through past CSV import (section 12) with the same key, ideally as
    part of the first dispatcher review session rather than as a separate exercise.
-4. Pending after the 2026-09-06 solver stages: re-run the same live procedure and record a
-   second, versioned live baseline next to the 2026-09-04 one (see "Solver-configuration stages
-   (2026-09-06)"). Blocked in the development environment by the absent key, not by the product.
+4. Done 2026-09-07 — the live procedure was re-run at `d2a3c51` and the versioned baseline v2
+   (21/2, fingerprint `507eaf90…`, `STANDARD_EXACT`) is recorded next to the 2026-09-04 one; the
+   fingerprint movement is attributed to changed Google estimates by a control run of the
+   `0f4f0f9` code (see "Live Google Routes verification v2 (2026-09-07)"). Nothing remains open
+   from the solver stages.
 
 No other work is required to close the `pilot` BUILD_PLAN stage once items 1 and 2 are
 satisfied — this report identifies no product-side blocker.
