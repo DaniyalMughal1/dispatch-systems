@@ -29,6 +29,7 @@ _TABLES = {
     "manual_overrides",
     "approvals",
     "exports",
+    "routing_snapshots",
 }
 
 

@@ -1,5 +1,6 @@
-"""SQLAlchemy ORM models for the api stage's four persisted tables
-(docs/specs/scheduling-api.md section 7).
+"""SQLAlchemy ORM models for the persisted tables (docs/specs/scheduling-api.md section 7 for
+the original four; manual-overrides, approval-workflow, exports, and proposal-history specs for
+the later ones).
 
 Deliberately independent of HTTP DTOs (dispatch_api.api.dto), domain models
 (dispatch_api.models), and application-service types (dispatch_api.services.types) -- storage
@@ -172,6 +173,35 @@ class ExportRow(Base):
     correlation_id: Mapped[str] = mapped_column(Text, nullable=False)
     content_sha256: Mapped[str] = mapped_column(Text, nullable=False)
     outcome: Mapped[str] = mapped_column(Text, nullable=False)  # "success" | "failure"
+
+
+class RoutingSnapshotRow(Base):
+    """Exactly one immutable routing snapshot per proposal (docs/specs/proposal-history.md
+    section 5, decision D2): the canonical resolved travel facts the deterministic core consumed
+    to produce that proposal, plus truthful provider identity. `proposal_id` is UNIQUE and the
+    FK points from the snapshot to its proposal (the same direction as approvals/exports), so a
+    proposal persisted before this table existed simply has no row here -- never a fabricated
+    or backfilled one (decision D5). Never updated or deleted once written.
+
+    Persists only normalized scheduling facts: canonical coordinates, availability, duration,
+    distance, provider name/version/routing mode, resolution time, schema version. Never an API
+    key, auth header, raw vendor payload, or Location.label."""
+
+    __tablename__ = "routing_snapshots"
+
+    routing_snapshot_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    proposal_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("proposals.proposal_id"), nullable=False, unique=True
+    )
+    routing_snapshot_fingerprint: Mapped[str] = mapped_column(Text, nullable=False)
+    routing_snapshot_schema_version: Mapped[str] = mapped_column(Text, nullable=False)
+    provider_name: Mapped[str] = mapped_column(Text, nullable=False)
+    provider_version: Mapped[str] = mapped_column(Text, nullable=False)
+    routing_mode: Mapped[str] = mapped_column(Text, nullable=False)
+    leg_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    unavailable_leg_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    canonical_legs_json: Mapped[object] = mapped_column(JSON, nullable=False)
+    resolved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
 class AuditEventRow(Base):

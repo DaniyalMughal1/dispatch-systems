@@ -8,7 +8,7 @@ lives here.
 
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, cast
 
 from sqlalchemy import CursorResult, select, update
@@ -17,6 +17,11 @@ from sqlalchemy.orm import Session
 
 from dispatch_api.models import SchedulingRequest
 from dispatch_api.services.canonical import canonicalize
+from dispatch_api.services.routing_snapshot import (
+    RoutingSnapshot,
+    compute_routing_snapshot_fingerprint,
+    routing_legs_to_canonical_json,
+)
 
 from .models import (
     ApprovalRow,
@@ -25,6 +30,7 @@ from .models import (
     IdempotencyRecordRow,
     ManualOverrideRow,
     ProposalRow,
+    RoutingSnapshotRow,
     SchedulingRequestRow,
 )
 
@@ -124,6 +130,93 @@ def get_scheduling_request(session: Session, input_fingerprint: str) -> Scheduli
     return session.get(SchedulingRequestRow, input_fingerprint)
 
 
+@dataclass(frozen=True)
+class ProposalSummaryRecord:
+    """One bounded-history row (docs/specs/proposal-history.md section 7.2): the proposal, its
+    operating day (from scheduling_requests), its approval if any, and its snapshot if any --
+    read together, never recomputed."""
+
+    proposal: ProposalRow
+    operating_day: date
+    approval: ApprovalRow | None
+    routing_snapshot: RoutingSnapshotRow | None
+
+
+MAX_PROPOSAL_LIST_LIMIT = 200
+"""Bound on GET /v1/schedules?limit= (docs/specs/proposal-history.md decision D10)."""
+
+
+def list_proposals(
+    session: Session, *, operating_day: date | None, limit: int
+) -> tuple[list[ProposalSummaryRecord], bool]:
+    """Newest first, bounded. Returns (rows, truncated) where truncated is True iff more rows
+    matched than `limit`. No cursor, no free-text search, no sort options -- by design."""
+    if limit < 1 or limit > MAX_PROPOSAL_LIST_LIMIT:
+        raise ValueError(f"limit must be between 1 and {MAX_PROPOSAL_LIST_LIMIT}")
+    statement = (
+        select(ProposalRow, SchedulingRequestRow.operating_day, ApprovalRow, RoutingSnapshotRow)
+        .join(
+            SchedulingRequestRow,
+            SchedulingRequestRow.input_fingerprint == ProposalRow.input_fingerprint,
+        )
+        .outerjoin(ApprovalRow, ApprovalRow.proposal_id == ProposalRow.proposal_id)
+        .outerjoin(RoutingSnapshotRow, RoutingSnapshotRow.proposal_id == ProposalRow.proposal_id)
+        .order_by(ProposalRow.created_at.desc(), ProposalRow.proposal_id.desc())
+        .limit(limit + 1)
+    )
+    if operating_day is not None:
+        statement = statement.where(SchedulingRequestRow.operating_day == operating_day)
+    rows = session.execute(statement).all()
+    truncated = len(rows) > limit
+    records = [
+        ProposalSummaryRecord(
+            proposal=proposal, operating_day=day, approval=approval, routing_snapshot=snapshot
+        )
+        for proposal, day, approval, snapshot in rows[:limit]
+    ]
+    return records, truncated
+
+
+# --- routing_snapshots (docs/specs/proposal-history.md section 5) ---------------------------
+
+
+def insert_routing_snapshot(
+    session: Session,
+    *,
+    routing_snapshot_id: uuid.UUID,
+    proposal_id: uuid.UUID,
+    snapshot: RoutingSnapshot,
+    resolved_at: datetime,
+) -> RoutingSnapshotRow:
+    """One immutable snapshot per proposal; the UNIQUE(proposal_id) constraint is the authority.
+    Must be called inside the same transaction as insert_proposal for that proposal_id -- a
+    proposal is never durably visible without its snapshot (decision D6)."""
+    row = RoutingSnapshotRow(
+        routing_snapshot_id=routing_snapshot_id,
+        proposal_id=proposal_id,
+        routing_snapshot_fingerprint=compute_routing_snapshot_fingerprint(snapshot),
+        routing_snapshot_schema_version=snapshot.routing_snapshot_schema_version,
+        provider_name=snapshot.provider.provider_name,
+        provider_version=snapshot.provider.provider_version,
+        routing_mode=snapshot.provider.routing_mode,
+        leg_count=snapshot.leg_count,
+        unavailable_leg_count=snapshot.unavailable_leg_count,
+        canonical_legs_json=routing_legs_to_canonical_json(snapshot),
+        resolved_at=resolved_at,
+    )
+    session.add(row)
+    session.flush()
+    return row
+
+
+def get_routing_snapshot_by_proposal_id(
+    session: Session, proposal_id: uuid.UUID
+) -> RoutingSnapshotRow | None:
+    return session.execute(
+        select(RoutingSnapshotRow).where(RoutingSnapshotRow.proposal_id == proposal_id)
+    ).scalar_one_or_none()
+
+
 # --- manual_overrides (docs/specs/manual-overrides.md section 10) --------------------------
 
 
@@ -196,6 +289,18 @@ def get_approval_by_proposal_id(session: Session, proposal_id: uuid.UUID) -> App
     ).scalar_one_or_none()
 
 
+def get_manual_override_by_result_proposal_id(
+    session: Session, proposal_id: uuid.UUID
+) -> ManualOverrideRow | None:
+    """The override that produced `proposal_id` as its resulting simulation, if any
+    (proposal lineage for GET retrieval)."""
+    return session.execute(
+        select(ManualOverrideRow).where(
+            ManualOverrideRow.resulting_simulation_proposal_id == proposal_id
+        )
+    ).scalar_one_or_none()
+
+
 # --- exports (docs/specs/exports.md section 10) --------------------------------------------
 
 
@@ -230,6 +335,16 @@ def insert_export(
 
 def get_export(session: Session, export_id: uuid.UUID) -> ExportRow | None:
     return session.get(ExportRow, export_id)
+
+
+def list_exports_by_proposal_id(session: Session, proposal_id: uuid.UUID) -> list[ExportRow]:
+    return list(
+        session.execute(
+            select(ExportRow)
+            .where(ExportRow.proposal_id == proposal_id)
+            .order_by(ExportRow.generated_at.asc(), ExportRow.export_id.asc())
+        ).scalars()
+    )
 
 
 # --- audit_events --------------------------------------------------------------------------
@@ -439,6 +554,18 @@ def settle_idempotency_key(
     )
     rowcount: int = cast(CursorResult[Any], result).rowcount
     return rowcount == 1
+
+
+def list_audit_events_by_proposal_id(
+    session: Session, proposal_id: uuid.UUID
+) -> list[AuditEventRow]:
+    return list(
+        session.execute(
+            select(AuditEventRow)
+            .where(AuditEventRow.proposal_id == proposal_id)
+            .order_by(AuditEventRow.occurred_at.asc(), AuditEventRow.event_id.asc())
+        ).scalars()
+    )
 
 
 def get_settled_idempotency_record(
