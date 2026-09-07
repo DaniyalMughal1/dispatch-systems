@@ -8,9 +8,29 @@ docs/ARCHITECTURE.md's Phase 3C decision log entry).
 """
 
 from collections.abc import Iterable
+from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
 from dispatch_api.models import Location, TravelEstimate
+
+
+@dataclass(frozen=True)
+class TravelProviderIdentity:
+    """Truthful, provider-supplied description of what produced a set of travel estimates
+    (docs/specs/proposal-history.md section 3.2). Persisted verbatim on every routing snapshot
+    so a historical proposal can say which provider, version, and routing mode it consumed.
+    Never fabricated: a provider that cannot describe itself simply does not implement
+    DescribedTravelTimeProvider, and persistence-generating paths fail closed."""
+
+    provider_name: str
+    provider_version: str
+    routing_mode: str
+
+    def __post_init__(self) -> None:
+        for field_name in ("provider_name", "provider_version", "routing_mode"):
+            value = getattr(self, field_name)
+            if not value or not value.strip():
+                raise ValueError(f"TravelProviderIdentity.{field_name} must not be blank")
 
 
 class TravelTimeUnavailableError(Exception):
@@ -63,4 +83,19 @@ class BatchTravelTimeProvider(Protocol):
         get_travel_estimate call for that exact pair, exactly as if prefetch had never been
         called at all. Never fabricates a value for a pair it could not resolve.
         """
+        ...
+
+
+@runtime_checkable
+class DescribedTravelTimeProvider(Protocol):
+    """Additive, optional capability a TravelTimeProvider MAY also implement (docs/specs/
+    proposal-history.md decision D4) so the routing-snapshot recorder can persist truthful
+    provider metadata. The core scheduling contract (get_travel_estimate) is unchanged; this
+    Protocol exists only so provenance is supplied by the provider itself rather than assumed.
+    """
+
+    def describe(self) -> TravelProviderIdentity:
+        """Return this provider's stable identity. Must be a constant fact about the
+        implementation (name, implementation/API version, routing mode), never a per-request
+        value."""
         ...

@@ -15,7 +15,7 @@ from time import sleep as real_sleep
 import httpx
 
 from dispatch_api.models import Location, TravelEstimate
-from dispatch_api.travel import TravelTimeUnavailableError
+from dispatch_api.travel import TravelProviderIdentity, TravelTimeUnavailableError
 
 from .cache import TravelEstimateCache, cache_key
 from .client import (
@@ -26,6 +26,7 @@ from .client import (
 )
 from .config import GoogleRoutesConfig, load_config
 
+PROVIDER_NAME = "google-routes"
 PROVIDER_VERSION = "google-routes-v1"
 ROUTING_MODE = "TRAFFIC_UNAWARE"
 MAX_ELEMENTS_PER_REQUEST = 625
@@ -133,6 +134,16 @@ class GoogleRoutesTravelTimeProvider:
 
     def close(self) -> None:
         self._client.close()
+
+    def describe(self) -> TravelProviderIdentity:
+        """dispatch_api.travel.DescribedTravelTimeProvider: the same module constants the
+        cache key and the shadow-pilot report already use, now persisted on every routing
+        snapshot (docs/specs/proposal-history.md decision D4)."""
+        return TravelProviderIdentity(
+            provider_name=PROVIDER_NAME,
+            provider_version=PROVIDER_VERSION,
+            routing_mode=ROUTING_MODE,
+        )
 
     def get_travel_estimate(self, origin: Location, destination: Location) -> TravelEstimate:
         key = cache_key(origin, destination, ROUTING_MODE, PROVIDER_VERSION)

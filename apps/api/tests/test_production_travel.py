@@ -684,3 +684,24 @@ def test_negative_duration_element_degrades_to_an_unavailable_pair() -> None:
         {"condition": "ROUTE_EXISTS", "status": {}, "duration": "0s"}, 0, 0
     )
     assert ok.ok and ok.duration_seconds == 0 and ok.distance_meters == 0
+
+
+# --- DescribedTravelTimeProvider (docs/specs/proposal-history.md section 3.2, decision D4) ------
+
+
+def test_google_provider_describes_itself_from_its_own_constants() -> None:
+    from dispatch_api.production_travel.provider import (
+        PROVIDER_NAME,
+        PROVIDER_VERSION,
+        ROUTING_MODE,
+    )
+    from dispatch_api.travel import DescribedTravelTimeProvider
+
+    provider = _provider(lambda request: httpx.Response(500))
+    assert isinstance(provider, DescribedTravelTimeProvider)
+    identity = provider.describe()
+    assert identity.provider_name == PROVIDER_NAME == "google-routes"
+    assert identity.provider_version == PROVIDER_VERSION == "google-routes-v1"
+    assert identity.routing_mode == ROUTING_MODE == "TRAFFIC_UNAWARE"
+    # describe() is a constant fact, never a network call.
+    assert provider.describe() == identity

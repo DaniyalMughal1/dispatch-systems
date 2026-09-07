@@ -11,10 +11,19 @@ be a real routing engine.
 import math
 
 from dispatch_api.models import Location, TravelEstimate
-from dispatch_api.travel import TravelTimeUnavailableError
+from dispatch_api.travel import TravelProviderIdentity, TravelTimeUnavailableError
 
 _EARTH_RADIUS_METERS = 6_371_000
 _ASSUMED_SPEED_METERS_PER_SECOND = 11.0  # ~40 km/h, a rough urban-driving average
+
+SAMPLE_PROVIDER_IDENTITY = TravelProviderIdentity(
+    provider_name="sample-haversine",
+    provider_version="sample-v1",
+    routing_mode="STRAIGHT_LINE",
+)
+"""Truthful metadata for this synthetic provider (docs/specs/proposal-history.md decision D4)
+-- a routing snapshot recorded from it says so explicitly, never claiming a real routing
+engine."""
 
 
 class SampleTravelTimeProvider:
@@ -27,6 +36,9 @@ class SampleTravelTimeProvider:
 
     def __init__(self, unavailable_locations: frozenset[Location] = frozenset()) -> None:
         self._unavailable_locations = unavailable_locations
+
+    def describe(self) -> TravelProviderIdentity:
+        return SAMPLE_PROVIDER_IDENTITY
 
     def get_travel_estimate(self, origin: Location, destination: Location) -> TravelEstimate:
         if origin in self._unavailable_locations or destination in self._unavailable_locations:
