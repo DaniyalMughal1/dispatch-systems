@@ -36,9 +36,14 @@ describe("static checks (docs/specs/frontend.md section 18, test-list items 22-2
   });
 
   it("the API client is the only normal HTTP boundary used by UI components", () => {
-    const allowedFile = path.join(SRC_ROOT, "lib", "api", "client.ts");
+    // The server-side proxy route handler is the one other fetch() site: it runs on the Next.js
+    // server, never in the browser (docs/specs/access-control.md section 18).
+    const allowedFiles = new Set([
+      path.join(SRC_ROOT, "lib", "api", "client.ts"),
+      path.join(SRC_ROOT, "app", "api", "[...path]", "route.ts"),
+    ]);
     for (const file of sourceFiles) {
-      if (file === allowedFile) continue;
+      if (allowedFiles.has(file)) continue;
       const content = readFileSync(file, "utf-8");
       expect(content, `${file} calls fetch() directly`).not.toMatch(/\bfetch\(/);
     }
@@ -63,6 +68,18 @@ describe("static checks (docs/specs/frontend.md section 18, test-list items 22-2
       expect(content, `${file} uses localStorage`).not.toMatch(/\blocalStorage\b/);
       expect(content, `${file} uses sessionStorage`).not.toMatch(/\bsessionStorage\b/);
       expect(content, `${file} uses IndexedDB`).not.toMatch(/\bindexedDB\b/);
+    }
+  });
+
+  it("the backend credential never reaches browser code (docs/specs/access-control.md section 18)", () => {
+    const serverOnly = path.join(SRC_ROOT, "app", "api", "[...path]", "route.ts");
+    for (const file of sourceFiles) {
+      const content = readFileSync(file, "utf-8");
+      expect(content, `${file} exposes a public token variable`).not.toMatch(/NEXT_PUBLIC_[A-Z_]*(TOKEN|SECRET|KEY)/);
+      if (file === serverOnly) continue;
+      expect(content, `${file} reads the API credential`).not.toMatch(/DISPATCH_API_BEARER_TOKEN/);
+      expect(content, `${file} sets an Authorization header in browser code`).not.toMatch(/["']authorization["']\s*:/i);
+      expect(content, `${file} builds a Bearer header in browser code`).not.toMatch(/Bearer\s/);
     }
   });
 

@@ -1,20 +1,11 @@
 import type { NextConfig } from "next";
 
-// docs/specs/frontend.md section 7/16: browser calls hit same-origin /api/..., proxied here to
-// the real backend. BACKEND_URL is read at the Next.js server (never exposed to the browser --
-// never a NEXT_PUBLIC_* variable), so no CORS middleware is needed on the FastAPI side and the
-// backend's real URL/port is never visible client-side.
-const BACKEND_URL = process.env.BACKEND_URL ?? "http://localhost:8000";
-
-const nextConfig: NextConfig = {
-  async rewrites() {
-    return [
-      {
-        source: "/api/:path*",
-        destination: `${BACKEND_URL}/:path*`,
-      },
-    ];
-  },
-};
+// docs/specs/access-control.md section 18: browser calls hit same-origin /api/..., served by the
+// route handler at src/app/api/[...path]/route.ts, which forwards them to BACKEND_URL with the
+// server-only API credential attached. The previous header-less rewrites() proxy was removed
+// deliberately: it would have forwarded unauthenticated requests. BACKEND_URL and
+// DISPATCH_API_BEARER_TOKEN are read at the Next.js server only (never NEXT_PUBLIC_*), so the
+// backend's real URL and the credential are never visible client-side.
+const nextConfig: NextConfig = {};
 
 export default nextConfig;
