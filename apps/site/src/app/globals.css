@@ -1,0 +1,127 @@
+/* Dispatch Systems demo: dark-first operational console. One accent (white) for actions,
+   vehicle colours for identity, amber for lateness (a soft objective), red only for hard
+   violations and unscheduled trips. */
+:root {
+  --bg: #0a0c0f;
+  --surface-1: #101317;
+  --surface-2: #14181d;
+  --surface-3: #1a1f25;
+  --line: rgba(255, 255, 255, 0.07);
+  --line-strong: rgba(255, 255, 255, 0.13);
+  --text-1: #eceef1;
+  --text-2: #a7afba;
+  --text-3: #6d7580;
+  --ok: #46c37b;
+  --ok-soft: rgba(70, 195, 123, 0.12);
+  --warn: #e0a83a;
+  --warn-soft: rgba(224, 168, 58, 0.12);
+  --critical: #e5484d;
+  --critical-soft: rgba(229, 72, 77, 0.12);
+  --focus: #8fb4ff;
+  --radius-s: 5px;
+  --radius-m: 8px;
+  --radius-l: 12px;
+  --sans: var(--font-geist-sans), ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: var(--font-geist-mono), ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  background: var(--bg);
+  color: var(--text-1);
+  font-family: var(--sans);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  scroll-behavior: smooth;
+  scroll-padding-top: 72px;
+}
+
+body {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.55;
+  min-height: 100vh;
+}
+
+a {
+  color: inherit;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+::selection {
+  background: rgba(143, 180, 255, 0.3);
+}
+
+.mono {
+  font-family: var(--mono);
+  font-feature-settings: "tnum" 1, "zero" 1;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+.visually-hidden {
+  position: absolute !important;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* MapLibre chrome, tuned to the console. */
+.maplibregl-ctrl-group {
+  background: var(--surface-2) !important;
+  border: 1px solid var(--line-strong);
+  box-shadow: none !important;
+}
+.maplibregl-ctrl-group button + button {
+  border-top: 1px solid var(--line) !important;
+}
+.maplibregl-ctrl-group button .maplibregl-ctrl-icon {
+  filter: invert(0.85);
+}
+.maplibregl-ctrl-attrib {
+  background: rgba(10, 12, 15, 0.75) !important;
+  color: var(--text-3) !important;
+  font-size: 10.5px;
+}
+.maplibregl-ctrl-attrib a {
+  color: var(--text-2) !important;
+}
+.maplibregl-ctrl-attrib-button {
+  filter: invert(0.8);
+}
+.maplibregl-cooperative-gesture-screen {
+  background: rgba(10, 12, 15, 0.55) !important;
+  color: var(--text-1) !important;
+  font-family: var(--sans) !important;
+  font-size: 13px !important;
+}
