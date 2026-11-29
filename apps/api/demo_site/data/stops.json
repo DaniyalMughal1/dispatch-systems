@@ -1,0 +1,629 @@
+{
+ "schema": "dispatch-demo-stops/v1",
+ "stops": [
+  {
+   "stop_id": "dep-etobicoke",
+   "kind": "depot",
+   "label": "Depot \u00b7 Etobicoke",
+   "area": "Etobicoke",
+   "lat": 43.621523,
+   "lng": -79.51851
+  },
+  {
+   "stop_id": "dep-downsview",
+   "kind": "depot",
+   "label": "Depot \u00b7 Downsview",
+   "area": "North York",
+   "lat": 43.75605,
+   "lng": -79.479103
+  },
+  {
+   "stop_id": "dep-scarborough",
+   "kind": "depot",
+   "label": "Depot \u00b7 Scarborough",
+   "area": "Scarborough",
+   "lat": 43.772772,
+   "lng": -79.256829
+  },
+  {
+   "stop_id": "fac-downtown",
+   "kind": "facility",
+   "label": "Hospital \u00b7 Downtown",
+   "area": "Downtown",
+   "lat": 43.659053,
+   "lng": -79.388838
+  },
+  {
+   "stop_id": "fac-midtown",
+   "kind": "facility",
+   "label": "Hospital \u00b7 Midtown",
+   "area": "Midtown",
+   "lat": 43.722137,
+   "lng": -79.375479
+  },
+  {
+   "stop_id": "fac-northyork",
+   "kind": "facility",
+   "label": "Hospital \u00b7 North York",
+   "area": "North York",
+   "lat": 43.769346,
+   "lng": -79.363339
+  },
+  {
+   "stop_id": "fac-scarborough",
+   "kind": "facility",
+   "label": "Hospital \u00b7 Scarborough",
+   "area": "Scarborough",
+   "lat": 43.75494,
+   "lng": -79.247215
+  },
+  {
+   "stop_id": "fac-northwest",
+   "kind": "facility",
+   "label": "Hospital \u00b7 Northwest",
+   "area": "North York",
+   "lat": 43.724897,
+   "lng": -79.488089
+  },
+  {
+   "stop_id": "fac-eastyork",
+   "kind": "facility",
+   "label": "Hospital \u00b7 East York",
+   "area": "East York",
+   "lat": 43.690384,
+   "lng": -79.325514
+  },
+  {
+   "stop_id": "fac-lakeshore",
+   "kind": "facility",
+   "label": "Hospital \u00b7 Lakeshore",
+   "area": "Parkdale",
+   "lat": 43.64023,
+   "lng": -79.449785
+  },
+  {
+   "stop_id": "fac-dialysis-west",
+   "kind": "facility",
+   "label": "Dialysis clinic \u00b7 Etobicoke",
+   "area": "Etobicoke",
+   "lat": 43.612499,
+   "lng": -79.555986
+  },
+  {
+   "stop_id": "fac-dayprogram-east",
+   "kind": "facility",
+   "label": "Day program \u00b7 Scarborough",
+   "area": "Scarborough",
+   "lat": 43.776586,
+   "lng": -79.231869
+  },
+  {
+   "stop_id": "home-01",
+   "kind": "home",
+   "label": "Rider home \u00b7 Rexdale",
+   "area": "Rexdale",
+   "lat": 43.7336,
+   "lng": -79.560864
+  },
+  {
+   "stop_id": "home-02",
+   "kind": "home",
+   "label": "Rider home \u00b7 Rexdale",
+   "area": "Rexdale",
+   "lat": 43.733975,
+   "lng": -79.560802
+  },
+  {
+   "stop_id": "home-03",
+   "kind": "home",
+   "label": "Rider home \u00b7 Rexdale",
+   "area": "Rexdale",
+   "lat": 43.731214,
+   "lng": -79.561659
+  },
+  {
+   "stop_id": "home-04",
+   "kind": "home",
+   "label": "Rider home \u00b7 Etobicoke Centre",
+   "area": "Etobicoke Centre",
+   "lat": 43.643579,
+   "lng": -79.525689
+  },
+  {
+   "stop_id": "home-05",
+   "kind": "home",
+   "label": "Rider home \u00b7 Etobicoke Centre",
+   "area": "Etobicoke Centre",
+   "lat": 43.647993,
+   "lng": -79.523128
+  },
+  {
+   "stop_id": "home-06",
+   "kind": "home",
+   "label": "Rider home \u00b7 Etobicoke Centre",
+   "area": "Etobicoke Centre",
+   "lat": 43.648456,
+   "lng": -79.524729
+  },
+  {
+   "stop_id": "home-07",
+   "kind": "home",
+   "label": "Rider home \u00b7 Mimico",
+   "area": "Mimico",
+   "lat": 43.615367,
+   "lng": -79.496604
+  },
+  {
+   "stop_id": "home-08",
+   "kind": "home",
+   "label": "Rider home \u00b7 Mimico",
+   "area": "Mimico",
+   "lat": 43.618081,
+   "lng": -79.500786
+  },
+  {
+   "stop_id": "home-09",
+   "kind": "home",
+   "label": "Rider home \u00b7 Mimico",
+   "area": "Mimico",
+   "lat": 43.610325,
+   "lng": -79.503109
+  },
+  {
+   "stop_id": "home-10",
+   "kind": "home",
+   "label": "Rider home \u00b7 Parkdale",
+   "area": "Parkdale",
+   "lat": 43.63566,
+   "lng": -79.438645
+  },
+  {
+   "stop_id": "home-11",
+   "kind": "home",
+   "label": "Rider home \u00b7 Parkdale",
+   "area": "Parkdale",
+   "lat": 43.645089,
+   "lng": -79.443002
+  },
+  {
+   "stop_id": "home-12",
+   "kind": "home",
+   "label": "Rider home \u00b7 Parkdale",
+   "area": "Parkdale",
+   "lat": 43.644088,
+   "lng": -79.433902
+  },
+  {
+   "stop_id": "home-13",
+   "kind": "home",
+   "label": "Rider home \u00b7 The Junction",
+   "area": "The Junction",
+   "lat": 43.668275,
+   "lng": -79.476813
+  },
+  {
+   "stop_id": "home-14",
+   "kind": "home",
+   "label": "Rider home \u00b7 The Junction",
+   "area": "The Junction",
+   "lat": 43.660023,
+   "lng": -79.472663
+  },
+  {
+   "stop_id": "home-15",
+   "kind": "home",
+   "label": "Rider home \u00b7 The Junction",
+   "area": "The Junction",
+   "lat": 43.668353,
+   "lng": -79.46355
+  },
+  {
+   "stop_id": "home-16",
+   "kind": "home",
+   "label": "Rider home \u00b7 Weston",
+   "area": "Weston",
+   "lat": 43.695059,
+   "lng": -79.521701
+  },
+  {
+   "stop_id": "home-17",
+   "kind": "home",
+   "label": "Rider home \u00b7 Weston",
+   "area": "Weston",
+   "lat": 43.699412,
+   "lng": -79.519937
+  },
+  {
+   "stop_id": "home-18",
+   "kind": "home",
+   "label": "Rider home \u00b7 Weston",
+   "area": "Weston",
+   "lat": 43.706639,
+   "lng": -79.512978
+  },
+  {
+   "stop_id": "home-19",
+   "kind": "home",
+   "label": "Rider home \u00b7 Downsview",
+   "area": "Downsview",
+   "lat": 43.745105,
+   "lng": -79.487524
+  },
+  {
+   "stop_id": "home-20",
+   "kind": "home",
+   "label": "Rider home \u00b7 Downsview",
+   "area": "Downsview",
+   "lat": 43.746196,
+   "lng": -79.491334
+  },
+  {
+   "stop_id": "home-21",
+   "kind": "home",
+   "label": "Rider home \u00b7 Downsview",
+   "area": "Downsview",
+   "lat": 43.736673,
+   "lng": -79.481065
+  },
+  {
+   "stop_id": "home-22",
+   "kind": "home",
+   "label": "Rider home \u00b7 Willowdale",
+   "area": "Willowdale",
+   "lat": 43.764523,
+   "lng": -79.423557
+  },
+  {
+   "stop_id": "home-23",
+   "kind": "home",
+   "label": "Rider home \u00b7 Willowdale",
+   "area": "Willowdale",
+   "lat": 43.767662,
+   "lng": -79.420154
+  },
+  {
+   "stop_id": "home-24",
+   "kind": "home",
+   "label": "Rider home \u00b7 Willowdale",
+   "area": "Willowdale",
+   "lat": 43.775086,
+   "lng": -79.421084
+  },
+  {
+   "stop_id": "home-25",
+   "kind": "home",
+   "label": "Rider home \u00b7 Don Mills",
+   "area": "Don Mills",
+   "lat": 43.739587,
+   "lng": -79.346643
+  },
+  {
+   "stop_id": "home-26",
+   "kind": "home",
+   "label": "Rider home \u00b7 Don Mills",
+   "area": "Don Mills",
+   "lat": 43.733162,
+   "lng": -79.336576
+  },
+  {
+   "stop_id": "home-27",
+   "kind": "home",
+   "label": "Rider home \u00b7 Don Mills",
+   "area": "Don Mills",
+   "lat": 43.730907,
+   "lng": -79.340949
+  },
+  {
+   "stop_id": "home-28",
+   "kind": "home",
+   "label": "Rider home \u00b7 Thorncliffe Park",
+   "area": "Thorncliffe Park",
+   "lat": 43.703168,
+   "lng": -79.355709
+  },
+  {
+   "stop_id": "home-29",
+   "kind": "home",
+   "label": "Rider home \u00b7 Thorncliffe Park",
+   "area": "Thorncliffe Park",
+   "lat": 43.704563,
+   "lng": -79.347887
+  },
+  {
+   "stop_id": "home-30",
+   "kind": "home",
+   "label": "Rider home \u00b7 Thorncliffe Park",
+   "area": "Thorncliffe Park",
+   "lat": 43.708065,
+   "lng": -79.345149
+  },
+  {
+   "stop_id": "home-31",
+   "kind": "home",
+   "label": "Rider home \u00b7 East York",
+   "area": "East York",
+   "lat": 43.695461,
+   "lng": -79.328543
+  },
+  {
+   "stop_id": "home-32",
+   "kind": "home",
+   "label": "Rider home \u00b7 East York",
+   "area": "East York",
+   "lat": 43.698819,
+   "lng": -79.329095
+  },
+  {
+   "stop_id": "home-33",
+   "kind": "home",
+   "label": "Rider home \u00b7 East York",
+   "area": "East York",
+   "lat": 43.69757,
+   "lng": -79.327169
+  },
+  {
+   "stop_id": "home-34",
+   "kind": "home",
+   "label": "Rider home \u00b7 Leslieville",
+   "area": "Leslieville",
+   "lat": 43.661032,
+   "lng": -79.337137
+  },
+  {
+   "stop_id": "home-35",
+   "kind": "home",
+   "label": "Rider home \u00b7 Leslieville",
+   "area": "Leslieville",
+   "lat": 43.671332,
+   "lng": -79.335517
+  },
+  {
+   "stop_id": "home-36",
+   "kind": "home",
+   "label": "Rider home \u00b7 Leslieville",
+   "area": "Leslieville",
+   "lat": 43.658992,
+   "lng": -79.337293
+  },
+  {
+   "stop_id": "home-37",
+   "kind": "home",
+   "label": "Rider home \u00b7 St. James Town",
+   "area": "St. James Town",
+   "lat": 43.667729,
+   "lng": -79.373935
+  },
+  {
+   "stop_id": "home-38",
+   "kind": "home",
+   "label": "Rider home \u00b7 St. James Town",
+   "area": "St. James Town",
+   "lat": 43.663757,
+   "lng": -79.36505
+  },
+  {
+   "stop_id": "home-39",
+   "kind": "home",
+   "label": "Rider home \u00b7 St. James Town",
+   "area": "St. James Town",
+   "lat": 43.664467,
+   "lng": -79.377358
+  },
+  {
+   "stop_id": "home-40",
+   "kind": "home",
+   "label": "Rider home \u00b7 The Annex",
+   "area": "The Annex",
+   "lat": 43.667655,
+   "lng": -79.398235
+  },
+  {
+   "stop_id": "home-41",
+   "kind": "home",
+   "label": "Rider home \u00b7 The Annex",
+   "area": "The Annex",
+   "lat": 43.675225,
+   "lng": -79.41245
+  },
+  {
+   "stop_id": "home-42",
+   "kind": "home",
+   "label": "Rider home \u00b7 The Annex",
+   "area": "The Annex",
+   "lat": 43.665344,
+   "lng": -79.407222
+  },
+  {
+   "stop_id": "home-43",
+   "kind": "home",
+   "label": "Rider home \u00b7 Scarborough Village",
+   "area": "Scarborough Village",
+   "lat": 43.733527,
+   "lng": -79.221691
+  },
+  {
+   "stop_id": "home-44",
+   "kind": "home",
+   "label": "Rider home \u00b7 Scarborough Village",
+   "area": "Scarborough Village",
+   "lat": 43.74403,
+   "lng": -79.218156
+  },
+  {
+   "stop_id": "home-45",
+   "kind": "home",
+   "label": "Rider home \u00b7 Scarborough Village",
+   "area": "Scarborough Village",
+   "lat": 43.741318,
+   "lng": -79.21101
+  },
+  {
+   "stop_id": "home-46",
+   "kind": "home",
+   "label": "Rider home \u00b7 Malvern",
+   "area": "Malvern",
+   "lat": 43.805342,
+   "lng": -79.225882
+  },
+  {
+   "stop_id": "home-47",
+   "kind": "home",
+   "label": "Rider home \u00b7 Malvern",
+   "area": "Malvern",
+   "lat": 43.798789,
+   "lng": -79.214662
+  },
+  {
+   "stop_id": "home-48",
+   "kind": "home",
+   "label": "Rider home \u00b7 Malvern",
+   "area": "Malvern",
+   "lat": 43.805642,
+   "lng": -79.217829
+  },
+  {
+   "stop_id": "home-49",
+   "kind": "home",
+   "label": "Rider home \u00b7 Agincourt",
+   "area": "Agincourt",
+   "lat": 43.782272,
+   "lng": -79.284895
+  },
+  {
+   "stop_id": "home-50",
+   "kind": "home",
+   "label": "Rider home \u00b7 Agincourt",
+   "area": "Agincourt",
+   "lat": 43.780654,
+   "lng": -79.286958
+  },
+  {
+   "stop_id": "home-51",
+   "kind": "home",
+   "label": "Rider home \u00b7 Agincourt",
+   "area": "Agincourt",
+   "lat": 43.786337,
+   "lng": -79.287225
+  },
+  {
+   "stop_id": "home-52",
+   "kind": "home",
+   "label": "Rider home \u00b7 Wexford",
+   "area": "Wexford",
+   "lat": 43.750406,
+   "lng": -79.30307
+  },
+  {
+   "stop_id": "home-53",
+   "kind": "home",
+   "label": "Rider home \u00b7 Wexford",
+   "area": "Wexford",
+   "lat": 43.746318,
+   "lng": -79.290255
+  },
+  {
+   "stop_id": "home-54",
+   "kind": "home",
+   "label": "Rider home \u00b7 Wexford",
+   "area": "Wexford",
+   "lat": 43.74771,
+   "lng": -79.29765
+  },
+  {
+   "stop_id": "home-55",
+   "kind": "home",
+   "label": "Rider home \u00b7 Birchcliff",
+   "area": "Birchcliff",
+   "lat": 43.692921,
+   "lng": -79.260321
+  },
+  {
+   "stop_id": "home-56",
+   "kind": "home",
+   "label": "Rider home \u00b7 Birchcliff",
+   "area": "Birchcliff",
+   "lat": 43.699908,
+   "lng": -79.262921
+  },
+  {
+   "stop_id": "home-57",
+   "kind": "home",
+   "label": "Rider home \u00b7 Birchcliff",
+   "area": "Birchcliff",
+   "lat": 43.691028,
+   "lng": -79.261611
+  },
+  {
+   "stop_id": "home-58",
+   "kind": "home",
+   "label": "Rider home \u00b7 Lawrence Heights",
+   "area": "Lawrence Heights",
+   "lat": 43.721845,
+   "lng": -79.432148
+  },
+  {
+   "stop_id": "home-59",
+   "kind": "home",
+   "label": "Rider home \u00b7 Lawrence Heights",
+   "area": "Lawrence Heights",
+   "lat": 43.718004,
+   "lng": -79.431528
+  },
+  {
+   "stop_id": "home-60",
+   "kind": "home",
+   "label": "Rider home \u00b7 Lawrence Heights",
+   "area": "Lawrence Heights",
+   "lat": 43.718213,
+   "lng": -79.434352
+  },
+  {
+   "stop_id": "home-61",
+   "kind": "home",
+   "label": "Rider home \u00b7 Davisville",
+   "area": "Davisville",
+   "lat": 43.69651,
+   "lng": -79.395276
+  },
+  {
+   "stop_id": "home-62",
+   "kind": "home",
+   "label": "Rider home \u00b7 Davisville",
+   "area": "Davisville",
+   "lat": 43.703587,
+   "lng": -79.3921
+  },
+  {
+   "stop_id": "home-63",
+   "kind": "home",
+   "label": "Rider home \u00b7 Davisville",
+   "area": "Davisville",
+   "lat": 43.706245,
+   "lng": -79.388526
+  },
+  {
+   "stop_id": "home-64",
+   "kind": "home",
+   "label": "Rider home \u00b7 Bloor West Village",
+   "area": "Bloor West Village",
+   "lat": 43.643861,
+   "lng": -79.488976
+  },
+  {
+   "stop_id": "home-65",
+   "kind": "home",
+   "label": "Rider home \u00b7 Bloor West Village",
+   "area": "Bloor West Village",
+   "lat": 43.654581,
+   "lng": -79.47544
+  },
+  {
+   "stop_id": "home-66",
+   "kind": "home",
+   "label": "Rider home \u00b7 Bloor West Village",
+   "area": "Bloor West Village",
+   "lat": 43.646926,
+   "lng": -79.487165
+  }
+ ]
+}
