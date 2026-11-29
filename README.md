@@ -6,14 +6,17 @@ Dispatch Systems turns a day's trips, drivers, vehicles, and operating rules int
 schedule that a dispatcher can inspect, revise, and approve. It works beside an existing dispatch
 system and never dispatches anything on its own.
 
-**[Example](#a-worked-example)** · **[Quickstart](#quickstart)** ·
-**[How it works](#how-it-works)** · **[Documentation](#documentation)**
+**[Interactive demo](#try-the-interactive-demo)** · **[Example](#a-worked-example)** ·
+**[Quickstart](#quickstart)** · **[How it works](#how-it-works)** ·
+**[Documentation](#documentation)**
 
-![The Dispatch Systems operator workspace showing a stored proposal: a summary block with 22 scheduled, 1 unresolved, 23 total trips and straight-line routing provenance, followed by scheduled trips grouped under each driver and vehicle pairing with pickup, drop-off, lateness, and fact columns.](docs/assets/readme/operator-workspace-schedule.png)
+[![Animated demo: 50 synthetic trip requests appear across Toronto, the engine's proven-optimal plan draws each vehicle's road route and fills one timeline lane per vehicle, then van W3 goes off the road at 11:00, the day is solved again, and the one trip that can no longer be served is explained with its reason code.](docs/assets/readme/dispatchs-demo.gif)](docs/assets/readme/dispatchs-demo.mp4)
 
-<sub>A stored proposal for the synthetic <code>pilot</code> day, reopened in the operator
-workspace: 22 of 23 trips scheduled, grouped by driver and vehicle. Captured locally with
-synthetic straight-line travel times, as the Routing line shows.</sub>
+<sub>Every state above is real engine output on synthetic data: a 50-trip Toronto day solved to
+proven optimality (48 of 50 placed), then the same day with van W3 off the road at 11:00 (47 of
+50, with trip T20R reported as <code>no_feasible_pairing</code>). Travel times and routes come from
+OSRM on OpenStreetMap. [MP4](docs/assets/readme/dispatchs-demo.mp4) ·
+[still image](docs/assets/readme/dispatchs-demo.png)</sub>
 
 ## The problem
 
@@ -22,6 +25,32 @@ wheelchair position, and some trips need a driver trained for wheelchair service
 vehicles are available for only part of the day, and every leg takes real travel time.
 Dispatchers reconcile these rules by hand. Dispatch Systems reads the same day as CSV, proposes a
 schedule, explains what it could not place, and leaves the decision with the dispatcher.
+
+## Try the interactive demo
+
+A public demo site is being prepared for **[dispatchs.ca](https://dispatchs.ca)**. It is not
+deployed yet. Until it is, it runs locally with no API key and no backend:
+
+```bash
+cd apps/site
+pnpm install
+pnpm dev            # http://localhost:3000
+```
+
+It has three parts, all driven by recorded engine output:
+
+- **Dispatch a Day.** A synthetic Toronto weekday: 50 trips, 21 in wheelchairs, 8 vehicles, on a
+  map with one timeline lane per vehicle. Inspect any trip's hard-constraint facts. Apply one of
+  the engine's nine typed what-if edits (50 recorded variants) and compare the result with the
+  original plan. With the optional live solver running, custom edits are solved on demand.
+- **You vs. CP-SAT.** Assign and order ten trips across three vans by hand. The repository's own
+  independent validator checks every move, running in the browser through Pyodide. Then the
+  solver reveals its proven maximum, scored by the same function.
+- **The Envelope.** The 21 recorded benchmark runs, showing where the exact solver proves
+  optimality within its 30-second guard and where it stops: 96 full-day requests are proven
+  optimal, while 40 requests in one 15-minute window are not.
+
+How the data is produced, what runs live, and how to deploy it: [apps/site/README.md](apps/site/README.md).
 
 ## A worked example
 
@@ -58,6 +87,12 @@ Lateness is a secondary objective, not a hard rule. Coverage comes first, so the
 late arrival rather than dropping a trip.
 
 ## What a dispatcher can do
+
+![The Dispatch Systems operator workspace showing a stored proposal: a summary block with 22 scheduled, 1 unresolved, 23 total trips and straight-line routing provenance, followed by scheduled trips grouped under each driver and vehicle pairing with pickup, drop-off, lateness, and fact columns.](docs/assets/readme/operator-workspace-schedule.png)
+
+<sub>A stored proposal for the synthetic <code>pilot</code> day, reopened in the operator
+workspace: 22 of 23 trips scheduled, grouped by driver and vehicle. Captured locally with
+synthetic straight-line travel times, as the Routing line shows.</sub>
 
 | | |
 |---|---|
@@ -165,8 +200,14 @@ development-only synthetic-routing setup used for the images above.
   [design partner handoff](docs/DESIGN_PARTNER_HANDOFF.md) describes that step.
 - **Model scope.** Fixed driver/vehicle pairings, two vehicle types, one driver qualification,
   and coordinates rather than addresses. No ride pooling, mileage minimization, or same-day
-  re-planning. Re-solving after an edit can move trips the edit did not touch. Evidenced range:
-  roughly 20–45 trips and 5–10 pairings per day.
+  re-planning. Re-solving after an edit can move trips the edit did not touch, because many
+  plans are equally optimal and plan stability is not an objective. Evidenced range: roughly
+  20–45 trips and 5–10 pairings per day.
+- **Measured solver limits.** With a 30-second guard per phase, optimality is proven up to 75
+  spread-out trips on 12 pairings and 96 full-day DARP requests on 8. Dense demand, with every
+  pickup in one 15-minute window, stops at about 25 trips on 5 pairings. Beyond that the engine
+  returns no schedule rather than an unproven one
+  ([stress-test matrix](docs/STRESS_TEST_MATRIX.md), section 11.10).
 - **No execution.** Exports are files. Nothing dispatches, notifies drivers, or writes back to an
   operator's system.
 - **No agent interface.** No MCP server or external agent integration exists.
@@ -180,11 +221,14 @@ development-only synthetic-routing setup used for the images above.
 |---|---|
 | [`apps/api`](apps/api) | Optimizer, validator, explanations, services, API, persistence, CSV connector, CLI runner |
 | [`apps/web`](apps/web) | Operator workspace |
+| [`apps/site`](apps/site) | Public interactive demo (dispatchs.ca): map, timelines, challenge, benchmarks |
+| [`apps/api/demo_site`](apps/api/demo_site) | Demo data pipeline over the real services, recorded OSRM routing, optional live solver |
 | [`sample-data`](sample-data) | Synthetic scenarios and what each one tests |
 | [`docs`](docs) | Architecture, evaluation, and operational guides |
 
 Built with Python, OR-Tools CP-SAT, FastAPI, PostgreSQL (SQLite locally) with SQLAlchemy and
-Alembic, Next.js, React, and TypeScript.
+Alembic, Next.js, React, and TypeScript. The demo adds MapLibre, OSRM on OpenStreetMap, and
+Pyodide.
 
 ## Documentation
 
@@ -194,3 +238,7 @@ Alembic, Next.js, React, and TypeScript.
 - [Design partner handoff](docs/DESIGN_PARTNER_HANDOFF.md): what a first operator pilot needs
 - [Local setup](docs/LOCAL_SETUP.md): configuration and troubleshooting
 - [Project decisions](docs/PROJECT_DECISIONS.md): settled design decisions
+- [Public demo spec](docs/specs/public-demo.md) and [demo site guide](apps/site/README.md): scope,
+  data provenance, deployment
+- [Google Routes terms review](docs/GOOGLE_ROUTES_TERMS_REVIEW.md): an open compliance question
+  about stored travel times
