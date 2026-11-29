@@ -1,6 +1,6 @@
 {
  "verified_at": "2026-11-29",
- "engine_commit": "db86b3a5ab9d+uncommitted",
+ "engine_commit": "98e080811c0b",
  "machine": "Apple M5 \u00b7 Darwin",
  "runs": [
   {
@@ -14,15 +14,15 @@
     "status": "OPTIMAL",
     "objective": 96.0,
     "bound": 96.0,
-    "seconds": 12.79
+    "seconds": 13.83
    },
    "phase_b": {
     "status": "OPTIMAL",
     "objective": 0.0,
-    "seconds": 17.66
+    "seconds": 18.57
    },
-   "build_seconds": 0.24,
-   "wall_seconds": 30.7
+   "build_seconds": 0.22,
+   "wall_seconds": 32.6
   },
   {
    "run_id": "dense-40",
@@ -42,7 +42,7 @@
     "objective": null,
     "seconds": 0.0
    },
-   "build_seconds": 0.06,
+   "build_seconds": 0.07,
    "wall_seconds": 30.1
   }
  ]
