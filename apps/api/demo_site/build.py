@@ -11,6 +11,7 @@ except for timing and timestamp fields; proposal fingerprints are reproducible.
 import argparse
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -60,13 +61,23 @@ ENGINE_FILES = (
 )
 
 
+CODE_PATHSPECS = (":(glob)src/**/*.py", ":(glob)demo_site/**/*.py")
+
+
 def git_commit() -> str:
+    """The engine commit the data was produced from, marked when engine code is uncommitted.
+
+    Only Python sources count (src/ and demo_site/); regenerated data files do not. A container
+    without git can pass the commit in DEMO_ENGINE_COMMIT.
+    """
+    if os.environ.get("DEMO_ENGINE_COMMIT"):
+        return os.environ["DEMO_ENGINE_COMMIT"]
     try:
         sha = subprocess.run(
             ["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True, cwd=API_ROOT
         ).stdout.strip()
         dirty = subprocess.run(
-            ["git", "status", "--porcelain", "--", "src", "demo_site"],
+            ["git", "status", "--porcelain", "--", *CODE_PATHSPECS],
             capture_output=True,
             text=True,
             check=True,
