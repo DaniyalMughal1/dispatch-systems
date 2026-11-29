@@ -114,6 +114,13 @@ host such as Google Cloud Run fits: concurrency 1, 1 vCPU, 1 GiB, max instances 
 | `DEMO_CACHE_SIZE` | `256` | Cached results, keyed by input fingerprint |
 | `DEMO_TRUST_PROXY` | unset | Use the first `X-Forwarded-For` address as the client |
 
+**Platform note, measured 2026-11-29.** The container (Linux, aarch64, OR-Tools 9.15.6755) was
+given the same input as a recorded what-if (the input fingerprints matched). It returned the same
+proven objective values, 47 trips and zero lateness, but a different optimal assignment from the
+macOS build machine: 33 trips were on different vehicles. CP-SAT's determinism holds on one
+platform, not across operating-system builds. So a live answer can differ from the recorded one
+for the same edit; both are labelled with where they were solved.
+
 For heavier public traffic, put Cloudflare Turnstile and a shared rate limiter (for example Upstash)
 in front; both have free tiers.
 

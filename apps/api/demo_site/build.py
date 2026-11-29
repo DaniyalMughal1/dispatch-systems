@@ -42,8 +42,9 @@ from .whatifs import WhatIf, catalogue, encode_change, late_booking_items
 
 Json = dict[str, Any]
 API_ROOT = Path(__file__).resolve().parents[1]
-REPO_ROOT = API_ROOT.parents[1]
-DEFAULT_OUT = REPO_ROOT / "apps" / "site" / "public"
+# apps/api -> apps/site/public. Resolved from the immediate parent so this module also imports
+# where apps/api is the filesystem root's child (the live-solver container's /app).
+DEFAULT_OUT = API_ROOT.parent / "site" / "public"
 
 # Files the browser loads into Pyodide for the challenge. Copied verbatim; a test asserts that
 # each copy is byte-identical to its source, so the browser runs the real validator.

@@ -61,6 +61,9 @@ validator, and the measured limits of the exact solver.
 * The objectives (SO1 coverage, then SO2 lateness) have many equally optimal answers and the
   engine has no plan-stability objective, so a small edit can reassign many trips.
 * Empty mileage is reported, not optimized; there are no shared rides; pairings are fixed.
+* Determinism is per platform: the Linux container returned the same objective values as the
+  macOS build machine for the same input, but a different optimal assignment. Live results are
+  labelled as live, recorded ones with their machine.
 * The Envelope timings come from one development machine; two headline runs were re-verified on
   the build machine and the date is shown.
 
