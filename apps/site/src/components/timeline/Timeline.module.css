@@ -1,0 +1,161 @@
+.wrap {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  user-select: none;
+}
+
+.svg {
+  display: block;
+}
+
+.grid {
+  stroke: rgba(255, 255, 255, 0.05);
+  stroke-width: 1;
+}
+
+.axisLabel {
+  fill: var(--text-3);
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+
+.axisHit {
+  cursor: ew-resize;
+}
+
+.lane {
+  transition: opacity 180ms var(--ease);
+}
+
+.laneHit {
+  cursor: pointer;
+}
+
+.laneLabel {
+  cursor: pointer;
+}
+
+.vehicleId {
+  fill: var(--text-1);
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+
+.vehicleMeta {
+  fill: var(--text-3);
+  font-family: var(--mono);
+  font-size: 10px;
+}
+
+.shiftLine {
+  stroke: rgba(255, 255, 255, 0.06);
+  stroke-width: 1;
+}
+
+.shiftEdge {
+  stroke: rgba(255, 255, 255, 0.22);
+  stroke-width: 1;
+}
+
+.shiftEdgeReduced {
+  stroke: var(--critical);
+  stroke-width: 1.5;
+}
+
+.ride {
+  cursor: pointer;
+}
+
+.rideLabel {
+  fill: rgba(10, 12, 15, 0.92);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 600;
+}
+
+.travel {
+  cursor: default;
+}
+
+.wait {
+  stroke: rgba(255, 255, 255, 0.28);
+  stroke-width: 1.4;
+  stroke-dasharray: 0.5 3;
+  stroke-linecap: round;
+}
+
+.unscheduledLabel {
+  fill: var(--critical);
+  font-size: 11px;
+}
+
+.unscheduledTrip {
+  fill: var(--critical);
+  font-family: var(--mono);
+  font-size: 10px;
+}
+
+.window {
+  fill: rgba(143, 180, 255, 0.08);
+  stroke: rgba(143, 180, 255, 0.7);
+  stroke-width: 1;
+  stroke-dasharray: 3 2;
+}
+
+.windowDropoff {
+  fill: rgba(143, 180, 255, 0.04);
+  stroke: rgba(143, 180, 255, 0.45);
+  stroke-width: 1;
+  stroke-dasharray: 1 2;
+}
+
+.windowLabel {
+  fill: rgba(143, 180, 255, 0.85);
+  font-family: var(--mono);
+  font-size: 9px;
+}
+
+.appointment {
+  stroke: var(--warn);
+  stroke-width: 1.4;
+}
+
+.cursor {
+  stroke: rgba(236, 238, 241, 0.55);
+  stroke-width: 1;
+}
+
+.cursorTag {
+  fill: var(--text-1);
+}
+
+.cursorText {
+  fill: var(--bg);
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.tip {
+  position: absolute;
+  z-index: 5;
+  pointer-events: none;
+  min-width: 180px;
+  max-width: 280px;
+  padding: 8px 10px;
+  background: rgba(20, 24, 29, 0.97);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-s);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-2);
+}
+
+.tipTitle {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--text-1);
+  margin-bottom: 2px;
+}

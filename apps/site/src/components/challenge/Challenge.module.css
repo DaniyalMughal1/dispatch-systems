@@ -1,0 +1,516 @@
+.frame {
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-l);
+  background: var(--surface-1);
+  overflow: hidden;
+}
+
+.goal {
+  display: flex;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 16px 18px;
+  border-bottom: 1px solid var(--line);
+}
+
+.goalTitle {
+  margin: 0;
+  font-weight: 500;
+}
+
+.goalText {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: var(--text-3);
+  max-width: 72ch;
+}
+
+.score {
+  display: flex;
+  gap: 24px;
+  flex-shrink: 0;
+}
+
+.score > div {
+  display: grid;
+  justify-items: end;
+}
+
+.scoreLabel {
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.scoreValue {
+  font-size: 26px;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+
+.scoreOf {
+  font-size: 14px;
+  color: var(--text-3);
+}
+
+.scoreOk {
+  font-size: 11.5px;
+  color: var(--ok);
+}
+
+.scoreBad {
+  font-size: 11.5px;
+  color: var(--critical);
+}
+
+.scoreMuted {
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  border-bottom: 1px solid var(--line);
+}
+
+.board {
+  padding: 14px 16px 16px;
+  border-right: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.trayHead {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--text-2);
+  flex-wrap: wrap;
+}
+
+.validator {
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.bad {
+  color: var(--critical);
+}
+
+.tray {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-height: 46px;
+  padding: 8px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-m);
+}
+
+.trayEmpty {
+  font-size: 12px;
+  color: var(--text-3);
+  align-self: center;
+}
+
+.chip,
+.chipPicked {
+  display: grid;
+  grid-template-columns: auto auto 1fr;
+  grid-template-rows: auto auto;
+  column-gap: 6px;
+  row-gap: 1px;
+  align-items: baseline;
+  text-align: left;
+  padding: 6px 9px;
+  border-radius: var(--radius-s);
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+  cursor: grab;
+  min-width: 150px;
+}
+
+.chip:hover {
+  border-color: rgba(236, 238, 241, 0.35);
+}
+
+.chipPicked {
+  border-color: var(--text-1);
+  background: var(--surface-3);
+}
+
+.chipId {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--text-1);
+}
+
+.wc {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  color: var(--text-2);
+  border: 1px solid var(--line-strong);
+  border-radius: 3px;
+  padding: 0 4px;
+}
+
+.chipWindow {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-2);
+  justify-self: end;
+}
+
+.chipRoute {
+  grid-column: 1 / -1;
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.lane {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-m);
+  padding: 8px 10px 10px;
+}
+
+.laneHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  flex-wrap: wrap;
+}
+
+.swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+}
+
+.laneName {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.laneMeta {
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+
+.slots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: stretch;
+}
+
+.slot,
+.slotBad {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto auto auto 1fr;
+  grid-template-rows: auto auto;
+  column-gap: 6px;
+  align-items: baseline;
+  padding: 6px 9px 6px 8px;
+  border-radius: var(--radius-s);
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+  cursor: grab;
+  min-width: 150px;
+}
+
+.slotBad {
+  border-color: var(--critical);
+  background: var(--critical-soft);
+}
+
+.slotOrder {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--text-3);
+}
+
+.slotTime {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+.slotDest {
+  grid-column: 1 / 4;
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.slotMark {
+  justify-self: end;
+  font-size: 12px;
+  color: var(--ok);
+}
+
+.slotBad .slotMark {
+  color: var(--critical);
+}
+
+.slotActions {
+  grid-column: 4;
+  grid-row: 2;
+  justify-self: end;
+  display: flex;
+  gap: 2px;
+  opacity: 0.35;
+  transition: opacity 120ms var(--ease);
+}
+
+.slot:hover .slotActions,
+.slotBad:hover .slotActions,
+.slotActions:focus-within {
+  opacity: 1;
+}
+
+.slotActions button {
+  background: transparent;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  width: 20px;
+  height: 18px;
+  line-height: 1;
+  font-size: 12px;
+  color: var(--text-2);
+  cursor: pointer;
+  padding: 0;
+}
+
+.slotActions button:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.assignIdle,
+.assignHere {
+  flex: 1;
+  min-width: 140px;
+  min-height: 44px;
+  border-radius: var(--radius-s);
+  font-size: 11.5px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.assignIdle {
+  border: 1px dashed var(--line);
+  color: var(--text-3);
+  cursor: default;
+}
+
+.assignHere {
+  border: 1px dashed var(--text-1);
+  color: var(--text-1);
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.primary {
+  background: var(--text-1);
+  color: var(--bg);
+  border: 0;
+  border-radius: var(--radius-s);
+  padding: 8px 14px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.secondary {
+  background: transparent;
+  color: var(--text-2);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-s);
+  padding: 7px 12px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.segmented {
+  display: inline-flex;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-s);
+  overflow: hidden;
+  margin-left: auto;
+}
+
+.segmented button {
+  background: transparent;
+  border: 0;
+  padding: 5px 12px;
+  font-size: 12px;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.segmented button[aria-pressed="true"] {
+  background: var(--surface-3);
+  color: var(--text-1);
+}
+
+.side {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.map {
+  height: 360px;
+  flex: 1;
+  min-height: 300px;
+}
+
+.verdict {
+  border-top: 1px solid var(--line);
+  padding: 12px 16px 14px;
+  font-size: 12.5px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.verdictOk {
+  margin: 0;
+  color: var(--text-2);
+}
+
+.verdictIdle {
+  margin: 0;
+  color: var(--text-3);
+}
+
+.violations {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.violations li {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  gap: 8px;
+}
+
+.violations p {
+  margin: 0 0 2px;
+  color: var(--text-1);
+}
+
+.code {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--critical);
+}
+
+.timeline {
+  padding: 10px 4px 6px;
+  overflow-x: auto;
+}
+
+.timeline > div {
+  min-width: 760px;
+}
+
+.reveal {
+  border-top: 1px solid var(--line);
+  padding: 16px 18px 18px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 24px;
+}
+
+.revealVerdict {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 500;
+}
+
+.revealProof {
+  margin: 6px 0 0;
+  font-size: 12.5px;
+  color: var(--text-3);
+}
+
+.revealTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.revealTable th {
+  text-align: left;
+  font-weight: 500;
+  font-size: 11px;
+  color: var(--text-3);
+  padding: 4px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.revealTable td {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.revealTable th.num,
+.revealTable td.num {
+  text-align: right;
+  padding-left: 12px;
+}
+
+.note {
+  color: var(--text-3);
+  font-size: 11.5px;
+}
+
+@media (max-width: 1000px) {
+  .grid {
+    grid-template-columns: 1fr;
+  }
+  .board {
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .reveal {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 600px) {
+  .goal {
+    flex-direction: column;
+  }
+  .score {
+    justify-content: flex-start;
+  }
+  .score > div {
+    justify-items: start;
+  }
+  .chip,
+  .chipPicked,
+  .slot,
+  .slotBad {
+    min-width: 0;
+    width: 100%;
+  }
+  .slotActions {
+    opacity: 1;
+  }
+}

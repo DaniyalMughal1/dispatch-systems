@@ -1,0 +1,49 @@
+{
+ "verified_at": "2026-11-29",
+ "engine_commit": "98e080811c0b",
+ "machine": "Apple M5 \u00b7 Darwin",
+ "runs": [
+  {
+   "run_id": "cordeau-a8-96",
+   "trips": 96,
+   "pairings": 8,
+   "outcome": "OPTIMAL 96/96",
+   "profile": "STANDARD_EXACT",
+   "mutual_pair_ratio": 0.0,
+   "phase_a": {
+    "status": "OPTIMAL",
+    "objective": 96.0,
+    "bound": 96.0,
+    "seconds": 13.83
+   },
+   "phase_b": {
+    "status": "OPTIMAL",
+    "objective": 0.0,
+    "seconds": 18.57
+   },
+   "build_seconds": 0.22,
+   "wall_seconds": 32.6
+  },
+  {
+   "run_id": "dense-40",
+   "trips": 40,
+   "pairings": 8,
+   "outcome": "OptimizerInternalError (no schedule returned)",
+   "profile": "DENSE_EXACT",
+   "mutual_pair_ratio": 0.25,
+   "phase_a": {
+    "status": "FEASIBLE",
+    "objective": 20.0,
+    "bound": 40.0,
+    "seconds": 30.0
+   },
+   "phase_b": {
+    "status": "",
+    "objective": null,
+    "seconds": 0.0
+   },
+   "build_seconds": 0.07,
+   "wall_seconds": 30.1
+  }
+ ]
+}

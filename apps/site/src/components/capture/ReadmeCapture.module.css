@@ -1,0 +1,141 @@
+.stage {
+  width: 1280px;
+  height: 720px;
+  background: var(--bg);
+  display: grid;
+  grid-template-rows: 44px minmax(0, 1fr) auto;
+  overflow: hidden;
+}
+
+.top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 0 24px;
+  border-bottom: 1px solid var(--line);
+}
+
+.brand {
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.topMeta {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+
+.main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 360px;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.map {
+  height: 100%;
+}
+
+.side {
+  overflow: hidden;
+  min-height: 0;
+  border-left: 1px solid var(--line);
+  padding: 22px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--surface-1);
+}
+
+.kicker {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+
+.title {
+  margin: 0;
+  font-size: 26px;
+  line-height: 1.15;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.body {
+  margin: 0;
+  font-size: 14px;
+  color: var(--text-2);
+  line-height: 1.5;
+}
+
+.metrics {
+  margin: 14px 0 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border-top: 1px solid var(--line);
+  border-left: 1px solid var(--line);
+}
+
+.metrics div {
+  padding: 10px 12px;
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.metrics dt {
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.metrics dd {
+  margin: 2px 0 0;
+  font-size: 22px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.metrics dd span {
+  font-size: 13px;
+  color: var(--text-3);
+}
+
+.delta {
+  font-style: normal;
+  font-size: 13px;
+  color: var(--critical);
+  font-family: var(--mono);
+}
+
+.ok {
+  color: var(--ok);
+}
+
+.reasonCard {
+  margin-top: 6px;
+  border: 1px solid rgba(229, 72, 77, 0.45);
+  background: var(--critical-soft);
+  border-radius: var(--radius-s);
+  padding: 10px 12px;
+  display: grid;
+  gap: 2px;
+}
+
+.reasonCode {
+  font-family: var(--mono);
+  color: var(--critical);
+  font-size: 13px;
+}
+
+.reasonTrip {
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+
+.lanes {
+  border-top: 1px solid var(--line);
+  padding: 6px 8px 4px;
+}

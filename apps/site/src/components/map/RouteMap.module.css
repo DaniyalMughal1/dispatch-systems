@@ -1,0 +1,59 @@
+.wrap {
+  position: relative;
+  min-height: 0;
+  background: #0c0f13;
+  overflow: hidden;
+}
+
+.map {
+  position: absolute;
+  inset: 0;
+}
+
+.loading,
+.failed {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  gap: 4px;
+  text-align: center;
+  color: var(--text-3);
+  font-size: 13px;
+  padding: 24px;
+}
+
+.failed p {
+  margin: 0;
+  color: var(--text-2);
+}
+
+.failedDetail {
+  color: var(--text-3) !important;
+  font-size: 12px;
+}
+
+.tooltip {
+  position: absolute;
+  z-index: 5;
+  pointer-events: none;
+  max-width: 280px;
+  padding: 8px 10px;
+  background: rgba(20, 24, 29, 0.96);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-s);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.tooltipTitle {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--text-1);
+  margin-bottom: 2px;
+}
+
+.tooltipLine {
+  color: var(--text-2);
+}
